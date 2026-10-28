@@ -1,0 +1,25 @@
+[package]
+name = "ukoo-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "ukoo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+cpal = "0.18.2"
+futures-util = "0.3"
+jiff = "0.2.38"
+libc = "0.2.191"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "io-std", "io-util", "signal", "sync"] }
+tokio-tungstenite = "0.30"

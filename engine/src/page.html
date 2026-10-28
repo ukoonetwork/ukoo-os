@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble</title>
+<style>
+  :root {
+    --bg: #090a0c; --panel: rgba(255, 255, 255, .025); --edge: rgba(232, 184, 103, .15); --edge-hi: rgba(232, 184, 103, .45);
+    --ink: #ece8e1; --muted: #8e8a83; --amber: #e8b867; --light: #fff1d6; --ok: #7fd1a8; --bad: #e8875f;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(ellipse 70% 60% at 50% 38%, #1a1b1f 0%, var(--bg) 70%);
+    color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .app {
+    display: grid; height: 100vh; gap: 14px; padding: 14px;
+    grid-template-columns: minmax(230px, 280px) 1fr minmax(300px, 400px); grid-template-rows: auto 1fr;
+  }
+  header { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 6px; }
+  .brand { display: flex; align-items: center; gap: 10px; font: 600 13px var(--mono); letter-spacing: .22em; }
+  .brand i { width: 10px; height: 10px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+  .brand span { color: var(--muted); font-weight: 400; }
+  .clock { font: 13px var(--mono); color: var(--muted); letter-spacing: .08em; text-align: center; }
+  .clock b { display: block; color: var(--ink); font-size: 18px; font-weight: 500; letter-spacing: .06em; }
+  .link { font: 12px var(--mono); letter-spacing: .12em; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .link i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  body.offline .link i { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+
+  .panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 14px; padding: 14px 16px; min-height: 0; }
+  .label { font: 11px var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--amber); margin-bottom: 10px; }
+  .side { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 14px; }
+  dt { color: var(--muted); font: 12px var(--mono); letter-spacing: .08em; padding-top: 2px; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .metric { border: 1px solid var(--edge); border-radius: 10px; padding: 8px 10px; }
+  .metric small { display: block; color: var(--muted); font: 11px var(--mono); letter-spacing: .1em; }
+  .metric b { font: 500 18px var(--mono); }
+  .activity { flex: 1; display: flex; flex-direction: column; min-height: 120px; }
+  #activity { flex: 1; overflow-y: auto; font: 12px/1.5 var(--mono); color: var(--muted); }
+  #activity div { padding: 2px 0; border-bottom: 1px solid rgba(255, 255, 255, .03); overflow-wrap: anywhere; }
+  #activity time { color: rgba(232, 184, 103, .6); margin-right: 8px; }
+
+  .stage { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; perspective: 1100px; }
+  .rig { position: relative; width: min(460px, 90%); aspect-ratio: 1.15; }
+  .pebble {
+    position: absolute; left: 0; right: 0; top: 4%; transform-style: preserve-3d; transform-origin: 50% 60%;
+    transform: translateY(var(--y, 0px)) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) rotateZ(var(--rz, 0deg)) scale(var(--sx, 1), var(--sy, 1));
+    filter: drop-shadow(0 24px 30px rgba(0, 0, 0, .55));
+  }
+  .pebble svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .base { position: absolute; left: 50%; bottom: 2%; width: 62%; transform: translateX(-50%); }
+  .base svg { width: 100%; height: auto; display: block; overflow: visible; }
+  #shadow { transform-box: fill-box; transform-origin: center; }
+  #state { margin-top: 4px; font: 13px var(--mono); letter-spacing: .3em; text-transform: uppercase; color: var(--amber); min-height: 20px; }
+  #hint { margin-top: 4px; font-size: 13px; color: var(--muted); min-height: 18px; text-align: center; }
+  #talk {
+    margin-top: 16px; font: 600 13px var(--mono); letter-spacing: .24em; text-transform: uppercase; color: var(--ink);
+    background: rgba(232, 184, 103, .08); border: 1px solid var(--edge-hi); border-radius: 999px; padding: 14px 34px; cursor: pointer;
+    box-shadow: 0 0 24px rgba(232, 184, 103, .12), inset 0 0 18px rgba(232, 184, 103, .08); transition: box-shadow .2s, background .2s;
+  }
+  #talk:hover { background: rgba(232, 184, 103, .16); box-shadow: 0 0 34px rgba(232, 184, 103, .25), inset 0 0 18px rgba(232, 184, 103, .12); }
+  #talk:disabled { opacity: .35; cursor: default; box-shadow: none; }
+
+  .talk { display: flex; flex-direction: column; min-height: 0; }
+  #log { flex: 1; overflow-y: auto; padding-right: 4px; }
+  .turn { display: flex; margin: 8px 0; }
+  .turn p { margin: 0; padding: 9px 13px; border-radius: 14px; max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { justify-content: flex-end; }
+  .you p { background: rgba(232, 184, 103, .12); border: 1px solid rgba(232, 184, 103, .22); border-bottom-right-radius: 4px; }
+  .pebble-says p { background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .07); border-bottom-left-radius: 4px; }
+  form { display: flex; gap: 8px; padding-top: 12px; }
+  input {
+    flex: 1; min-width: 0; font: inherit; color: var(--ink); background: rgba(255, 255, 255, .04);
+    border: 1px solid var(--edge); border-radius: 22px; padding: 10px 16px; outline: none;
+  }
+  input:focus { border-color: var(--edge-hi); }
+  form button { font: 600 12px var(--mono); letter-spacing: .14em; text-transform: uppercase; border: 0; border-radius: 22px; padding: 0 18px; cursor: pointer; background: var(--amber); color: #1b1408; }
+
+  @media (max-width: 1050px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto; height: auto; }
+    header { order: -2; }
+    .stage { order: -1; }
+    .talk { height: 70vh; }
+    header .clock { display: none; }
+  }
+</style>
+</head>
+<body class="offline">
+<div class="app">
+  <header>
+    <div class="brand"><i></i>PEBBLE <span>· UKOO OS</span></div>
+    <div class="clock"><b id="time">--:--:--</b><span id="date"></span></div>
+    <div class="link"><i></i><span id="link">connecting</span></div>
+  </header>
+
+  <aside class="side">
+    <section class="panel">
+      <div class="label">Status</div>
+      <dl>
+        <dt>Mind</dt><dd id="mind">–</dd>
+        <dt>Memory</dt><dd id="memory">–</dd>
+        <dt>Body</dt><dd id="body">–</dd>
+        <dt>Voice</dt><dd id="voice">–</dd>
+      </dl>
+    </section>
+    <section class="panel">
+      <div class="label">Last turn</div>
+      <div class="metrics">
+        <div class="metric"><small>RECALL</small><b id="recall">–</b></div>
+        <div class="metric"><small>FIRST WORD</small><b id="first-word">–</b></div>
+        <div class="metric"><small>FIRST SOUND</small><b id="first-sound">–</b></div>
+        <div class="metric"><small>WHOLE REPLY</small><b id="done">–</b></div>
+      </div>
+    </section>
+    <section class="panel activity">
+      <div class="label">Activity</div>
+      <div id="activity"></div>
+    </section>
+  </aside>
+
+  <section class="stage">
+    <div class="rig" id="rig">
+      <div class="base">
+        <svg viewBox="0 0 300 90" aria-hidden="true">
+          <defs>
+            <radialGradient id="pad" cx="50%" cy="40%" r="60%"><stop offset="0" stop-color="#2a2b30"/><stop offset="1" stop-color="#0d0e10"/></radialGradient>
+            <radialGradient id="ring" cx="50%" cy="50%" r="50%"><stop offset=".72" stop-color="rgba(255,214,150,0)"/><stop offset=".86" stop-color="rgba(255,214,150,.55)"/><stop offset="1" stop-color="rgba(255,214,150,0)"/></radialGradient>
+            <radialGradient id="soft" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="rgba(0,0,0,.6)"/><stop offset="1" stop-color="rgba(0,0,0,0)"/></radialGradient>
+          </defs>
+          <ellipse cx="150" cy="58" rx="140" ry="26" fill="url(#pad)" stroke="rgba(232,184,103,.25)"/>
+          <ellipse cx="150" cy="52" rx="140" ry="26" fill="url(#ring)" opacity=".7"/>
+          <rect x="10" y="58" width="280" height="14" rx="4" fill="#0b0c0e"/>
+          <ellipse cx="150" cy="72" rx="140" ry="12" fill="#0b0c0e"/>
+          <ellipse id="shadow" cx="150" cy="50" rx="80" ry="12" fill="url(#soft)"/>
+        </svg>
+      </div>
+      <div class="pebble" id="pebble">
+        <svg viewBox="0 0 400 280" aria-label="Pebble's face">
+          <defs>
+            <radialGradient id="shell" cx="36%" cy="24%" r="80%"><stop offset="0" stop-color="#fffdf8"/><stop offset=".55" stop-color="#eee8dc"/><stop offset="1" stop-color="#bdb3a2"/></radialGradient>
+            <linearGradient id="under" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="rgba(0,0,0,0)"/><stop offset="1" stop-color="rgba(40,30,15,.28)"/></linearGradient>
+            <linearGradient id="visor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26262a"/><stop offset=".45" stop-color="#0c0c0e"/><stop offset="1" stop-color="#020203"/></linearGradient>
+            <filter id="glow" filterUnits="userSpaceOnUse" x="-20" y="-20" width="440" height="320"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+            <filter id="blur"><feGaussianBlur stdDeviation="6"/></filter>
+          </defs>
+          <ellipse cx="200" cy="138" rx="182" ry="114" fill="url(#shell)"/>
+          <ellipse cx="200" cy="138" rx="182" ry="114" fill="url(#under)"/>
+          <ellipse id="seam" cx="200" cy="138" rx="181" ry="113" fill="none" stroke="#ffd9a0" stroke-width="2" opacity=".35" filter="url(#glow)"/>
+          <ellipse cx="122" cy="60" rx="60" ry="16" fill="#fff" opacity=".55" filter="url(#blur)" transform="rotate(-12 122 60)"/>
+          <g fill="#2b2a28"><circle cx="170" cy="36" r="2.6"/><circle cx="190" cy="34" r="2.6"/><circle cx="210" cy="34" r="2.6"/><circle cx="230" cy="36" r="2.6"/></g>
+          <ellipse cx="200" cy="128" rx="138" ry="80" fill="#cfc6b6"/>
+          <ellipse cx="200" cy="128" rx="134" ry="77" fill="url(#visor)"/>
+          <ellipse cx="172" cy="84" rx="96" ry="18" fill="#fff" opacity=".09" transform="rotate(-7 172 84)"/>
+          <path id="eye-left" d="" fill="none" stroke="#fff1d6" stroke-width="9" stroke-linecap="round" filter="url(#glow)"/>
+          <path id="eye-right" d="" fill="none" stroke="#fff1d6" stroke-width="9" stroke-linecap="round" filter="url(#glow)"/>
+          <g fill="#2b2a28"><rect x="156" y="226" width="8" height="3.4" rx="1.7"/><rect x="168" y="227" width="8" height="3.4" rx="1.7"/><rect x="180" y="228" width="8" height="3.4" rx="1.7"/><rect x="192" y="228" width="8" height="3.4" rx="1.7"/><rect x="204" y="228" width="8" height="3.4" rx="1.7"/><rect x="216" y="227" width="8" height="3.4" rx="1.7"/><rect x="228" y="226" width="8" height="3.4" rx="1.7"/></g>
+        </svg>
+      </div>
+    </div>
+    <div id="state">connecting</div>
+    <div id="hint"></div>
+    <button id="talk" type="button">Talk to Pebble</button>
+  </section>
+
+  <section class="panel talk">
+    <div class="label">Conversation</div>
+    <div id="log" aria-live="polite"></div>
+    <form id="form">
+      <input id="said" autocomplete="off" placeholder="Type to Pebble…" aria-label="Message">
+      <button type="submit">Send</button>
+    </form>
+  </section>
+</div>
+<script>
+  // Moods follow the desk unit's line eyes: each eye is one line of light that slides, tilts, curves and dims.
+  const eye = (len, tilt = 0, curve = 0, dy = 0) => ({ len, tilt, curve, dy });
+  const moods = {
+    idle: [eye(54), eye(54)],
+    listening: [eye(46, 0, -15, -2), eye(46, 0, -15, -2)],
+    thinking: [eye(44, 10, 0, 2), eye(44, -10, 0, 2)],
+    speaking: [eye(52, 0, -4), eye(52, 0, -4)],
+    asleep: [eye(26, 0, 3, 10), eye(26, 0, 3, 10)],
+    curious: [eye(50), eye(46, -14, 0, -6)],
+  };
+  const glow = { idle: 1, listening: 1, thinking: .9, speaking: 1, asleep: .28, curious: 1 };
+  const labels = { idle: "ready", listening: "listening", thinking: "thinking", speaking: "speaking", asleep: "asleep" };
+  const hints = {
+    idle: "Type below, or press Talk and speak.",
+    listening: "Go ahead. Say \"mind your business\" to stop it listening.",
+    thinking: "", speaking: "",
+    asleep: "Nothing is heard or saved until you press Talk.",
+  };
+
+  // A move is keyframes for the whole head: lift, squash and turn. The engine can ask for one by name.
+  const moves = {
+    bounce: [[-40, .95, 1.07, 0, 0, 0, 230], [0, 1.07, .91, 0, 0, 0, 170], [-18, .98, 1.03, 0, 0, 0, 170], [0, 1.03, .97, 0, 0, 0, 140], [0, 1, 1, 0, 0, 0, 140]],
+    nod: [[4, 1, 1, 0, 14, 0, 180], [0, 1, 1, 0, -4, 0, 180], [4, 1, 1, 0, 12, 0, 180], [0, 1, 1, 0, 0, 0, 200]],
+    shake: [[0, 1, 1, 0, 0, -18, 160], [0, 1, 1, 0, 0, 18, 220], [0, 1, 1, 0, 0, -12, 200], [0, 1, 1, 0, 0, 0, 180]],
+    dance: [
+      [-30, .96, 1.05, -10, 0, -14, 260], [0, 1.06, .93, 0, 0, 0, 180], [-30, .96, 1.05, 10, 0, 14, 260], [0, 1.06, .93, 0, 0, 0, 180],
+      [-14, 1, 1.02, -14, 6, 0, 220], [-14, 1, 1.02, 14, 6, 0, 260], [-44, .94, 1.08, 0, -8, 0, 280], [0, 1.08, .9, 0, 0, 0, 170],
+      [0, 1, 1, 0, 0, 0, 220],
+    ],
+  };
+
+  const face = { state: "idle", eyes: moods.idle.map((e) => ({ ...e })), glow: 1, move: null, blink: 0, glance: 0, mouse: [0, 0] };
+  const $ = (id) => document.getElementById(id);
+  const pebble = $("pebble"), left = $("eye-left"), right = $("eye-right"), seam = $("seam"), shadow = $("shadow");
+  let socket, reply = null, voiced = false;
+
+  function eyePath(cx, cy, e) {
+    const t = e.tilt * Math.PI / 180, h = e.len / 2, c = Math.cos(t), s = Math.sin(t), y = cy + e.dy;
+    const qx = cx - 2 * e.curve * s, qy = y + 2 * e.curve * c;
+    return `M${(cx - h * c).toFixed(1)} ${(y - h * s).toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${(cx + h * c).toFixed(1)} ${(y + h * s).toFixed(1)}`;
+  }
+
+  function play(name) {
+    if (moves[name]) face.move = { frames: moves[name], index: 0, start: performance.now(), from: [0, 1, 1, 0, 0, 0] };
+  }
+
+  function moveOffset(now) {
+    const m = face.move;
+    if (!m) return [0, 1, 1, 0, 0, 0];
+    let frame = m.frames[m.index];
+    let p = (now - m.start) / frame[6];
+    while (p >= 1) {
+      m.from = frame.slice(0, 6);
+      m.index += 1;
+      m.start += frame[6];
+      if (m.index >= m.frames.length) { face.move = null; return [0, 1, 1, 0, 0, 0]; }
+      frame = m.frames[m.index];
+      p = (now - m.start) / frame[6];
+    }
+    const k = p < .5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+    return m.from.map((a, i) => a + (frame[i] - a) * k);
+  }
+
+  function frame(now) {
+    const t = now / 1000, target = moods[face.state] || moods.idle;
+    face.eyes.forEach((e, i) => { for (const k in e) e[k] += (target[i][k] - e[k]) * .16; });
+    face.glow += ((glow[face.state] ?? 1) - face.glow) * .12;
+
+    let width = 9, alpha = face.glow;
+    if (face.blink > 0) { width = 9 - 7 * Math.sin(Math.PI * Math.min(1, (now - face.blink) / 150)); if (now - face.blink > 150) face.blink = 0; }
+    if (face.state === "speaking") alpha *= .78 + .22 * Math.abs(Math.sin(t * 11));
+    const dx = face.state === "idle" ? face.glance : 0;
+    const eyes = face.eyes.map((e) => ({ ...e, len: e.len + (face.state === "speaking" ? 3 * Math.sin(t * 9) : 0) }));
+    left.setAttribute("d", eyePath(150 + dx, 126, eyes[0]));
+    right.setAttribute("d", eyePath(250 + dx, 126, eyes[1]));
+    for (const el of [left, right]) { el.setAttribute("stroke-width", width.toFixed(2)); el.setAttribute("opacity", alpha.toFixed(3)); }
+    seam.setAttribute("opacity", (face.state === "listening" ? .75 : face.state === "asleep" ? .12 : .35).toString());
+
+    const [my, msx, msy, mrz, mrx, mry] = moveOffset(now);
+    const asleep = face.state === "asleep";
+    const rx = (asleep ? 9 : 3 * Math.sin(t * .8)) + face.mouse[1] * -7 + (face.state === "thinking" ? -5 : 0) + (face.state === "speaking" ? 1.6 * Math.sin(t * 7) : 0) + mrx;
+    const ry = (asleep ? 0 : 7 * Math.sin(t * .55)) + face.mouse[0] * 10 + mry;
+    const rz = (face.state === "listening" ? 5 : 0) + mrz;
+    const breathe = asleep ? 1 + .012 * Math.sin(t * 1.6) : 1;
+    const y = (asleep ? 12 : -4 * Math.sin(t * 1.1)) + my;
+    pebble.style.setProperty("--y", `${y.toFixed(1)}px`);
+    pebble.style.setProperty("--rx", `${rx.toFixed(2)}deg`);
+    pebble.style.setProperty("--ry", `${ry.toFixed(2)}deg`);
+    pebble.style.setProperty("--rz", `${rz.toFixed(2)}deg`);
+    pebble.style.setProperty("--sx", (msx * breathe).toFixed(3));
+    pebble.style.setProperty("--sy", (msy * breathe).toFixed(3));
+    const lift = Math.max(0, -y);
+    shadow.style.transform = `scale(${(1 - lift / 110).toFixed(3)})`;
+    shadow.style.opacity = (1 - lift / 90).toFixed(2);
+    requestAnimationFrame(frame);
+  }
+
+  (function blinks() {
+    setTimeout(() => { if (face.state !== "asleep") face.blink = performance.now(); blinks(); }, 2600 + Math.random() * 4200);
+  })();
+  (function glances() {
+    setTimeout(() => { face.glance = face.glance ? 0 : (Math.random() < .5 ? -12 : 12); glances(); }, 1800 + Math.random() * 3800);
+  })();
+  document.addEventListener("pointermove", (e) => {
+    face.mouse = [(e.clientX / innerWidth - .5) * 2, (e.clientY / innerHeight - .5) * 2];
+  });
+  $("rig").addEventListener("dblclick", () => play("dance"));
+
+  function setState(state) {
+    const fresh = face.state !== state;
+    face.state = state;
+    $("state").textContent = labels[state] ?? state;
+    $("hint").textContent = (state === "idle" && !voiced) ? "Type below to talk to Pebble." : hints[state] ?? "";
+    if (fresh && state === "listening") play("bounce");
+  }
+
+  function addTurn(kind, text) {
+    const near = $("log").scrollHeight - $("log").scrollTop - $("log").clientHeight < 90;
+    const row = document.createElement("div");
+    row.className = "turn " + kind;
+    const p = document.createElement("p");
+    p.textContent = text;
+    row.appendChild(p);
+    $("log").appendChild(row);
+    if (near || kind === "you") $("log").scrollTop = $("log").scrollHeight;
+    return p;
+  }
+
+  function addActivity(text) {
+    const box = $("activity");
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    const row = document.createElement("div");
+    const time = document.createElement("time");
+    time.textContent = new Date().toTimeString().slice(0, 8);
+    row.append(time, text);
+    box.appendChild(row);
+    while (box.children.length > 250) box.firstChild.remove();
+    if (near) box.scrollTop = box.scrollHeight;
+  }
+
+  const secs = (v) => (v == null ? "–" : `${v.toFixed(2)} s`);
+  function show(event) {
+    switch (event.type) {
+      case "state": setState(event.state); break;
+      case "you": reply = null; addTurn("you", event.text); break;
+      case "pebble":
+        if (!reply) reply = addTurn("pebble-says", "");
+        reply.textContent += event.piece;
+        $("log").scrollTop = $("log").scrollHeight;
+        break;
+      case "pebble_end": reply = null; break;
+      case "note": addActivity(event.text); break;
+      case "move": play(event.move); break;
+      case "status":
+        $("mind").textContent = event.mind;
+        $("memory").textContent = event.memory;
+        $("body").textContent = event.body;
+        $("voice").textContent = event.voice;
+        voiced = !!event.voiced;
+        $("talk").disabled = !voiced;
+        $("talk").title = voiced ? "" : "Voice is off: start Pebble with ukoo talk";
+        setState(face.state);
+        break;
+      case "timing":
+        $("recall").textContent = `${event.recall_ms} ms`;
+        $("first-word").textContent = secs(event.first_word);
+        $("first-sound").textContent = secs(event.first_sound);
+        $("done").textContent = secs(event.done);
+        break;
+    }
+  }
+
+  function connect() {
+    socket = new WebSocket(`ws://${location.host}/talk`);
+    socket.onopen = () => { document.body.classList.remove("offline"); $("link").textContent = "connected"; $("log").replaceChildren(); $("activity").replaceChildren(); };
+    socket.onclose = () => {
+      document.body.classList.add("offline");
+      $("link").textContent = "offline";
+      setState("asleep");
+      $("hint").textContent = "Pebble isn't running. Start it with ukoo talk.";
+      setTimeout(connect, 1500);
+    };
+    socket.onmessage = (e) => show(JSON.parse(e.data));
+  }
+
+  $("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("said").value.trim();
+    if (text && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "say", text }));
+      $("said").value = "";
+    }
+  });
+  $("talk").addEventListener("click", () => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "wake" }));
+  });
+
+  (function clock() {
+    const now = new Date();
+    $("time").textContent = now.toTimeString().slice(0, 8);
+    $("date").textContent = now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    setTimeout(clock, 1000 - now.getMilliseconds());
+  })();
+  requestAnimationFrame(frame);
+  connect();
+</script>
+</body>
+</html>

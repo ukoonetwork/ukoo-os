@@ -1,0 +1,304 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+pub const MAX_ACTIONS: usize = 3;
+const MAX_METERS: i64 = 5;
+const MAX_DEGREES: i64 = 180;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reply {
+    pub say: String,
+    #[serde(rename = "do")]
+    pub actions: Vec<Skill>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "skill", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Skill {
+    DriveTo { target: String },
+    Drive { direction: DriveDirection, meters: f64 },
+    Turn { direction: TurnDirection, degrees: i64 },
+    // Empty braces, not unit variants: serde skips deny_unknown_fields on tagged unit variants.
+    Stop {},
+    Scan {},
+    Look { direction: LookDirection },
+    Show {
+        kind: ShowKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveDirection {
+    Forward,
+    Back,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnDirection {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+    Ahead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowKind {
+    Map,
+    Camera,
+    Image,
+}
+
+impl fmt::Display for Skill {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Ok(Value::Object(fields)) = serde_json::to_value(self) else {
+            return write!(f, "{self:?}");
+        };
+        let words: Vec<String> =
+            fields.values().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect();
+        write!(f, "{}", words.join(" "))
+    }
+}
+
+/// The approved JSON Schema, with only the skills the body `offers`. `places` fills the `drive_to` target list.
+pub fn schema(places: &[&str], offers: &[&str]) -> Value {
+    let skills = [
+        skill("drive_to", json!({ "target": { "enum": places } }), &["target"]),
+        skill(
+            "drive",
+            json!({
+                "direction": { "enum": ["forward", "back"] },
+                "meters": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_METERS },
+            }),
+            &["direction", "meters"],
+        ),
+        skill(
+            "turn",
+            json!({
+                "direction": { "enum": ["left", "right"] },
+                "degrees": { "type": "integer", "minimum": 1, "maximum": MAX_DEGREES },
+            }),
+            &["direction", "degrees"],
+        ),
+        skill("stop", json!({}), &[]),
+        skill("scan", json!({}), &[]),
+        skill(
+            "look",
+            json!({ "direction": { "enum": ["up", "down", "left", "right", "ahead"] } }),
+            &["direction"],
+        ),
+        skill(
+            "show",
+            json!({ "kind": { "enum": ["map", "camera", "image"] }, "query": { "type": "string" } }),
+            &["kind"],
+        ),
+    ];
+    let offered: Vec<Value> = skills
+        .into_iter()
+        .filter(|s| s["properties"]["skill"]["const"].as_str().is_some_and(|name| offers.contains(&name)))
+        .collect();
+    reply_schema(json!({ "type": "array", "maxItems": MAX_ACTIONS, "items": { "oneOf": offered } }))
+}
+
+/// With no body connected, "do" can only be empty.
+pub fn schema_without_body() -> Value {
+    reply_schema(json!({ "type": "array", "maxItems": 0 }))
+}
+
+// Runtimes generate fields in the schema's order: "say" first lets speech start before the skills are written.
+fn reply_schema(actions: Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": { "say": { "type": "string" }, "do": actions },
+        "required": ["say", "do"],
+        "additionalProperties": false,
+    })
+}
+
+fn skill(name: &str, args: Value, required_args: &[&str]) -> Value {
+    let mut properties = Map::new();
+    properties.insert("skill".to_string(), json!({ "const": name }));
+    if let Value::Object(args) = args {
+        properties.extend(args);
+    }
+    let mut required = vec!["skill"];
+    required.extend_from_slice(required_args);
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": properties,
+    })
+}
+
+/// Parsing into the Rust types is the validation: anything the schema forbids fails here.
+pub fn parse(text: &str, places: &[&str]) -> Result<Reply, String> {
+    let reply: Reply = serde_json::from_str(strip_fence(text.trim())).map_err(|e| e.to_string())?;
+    if reply.actions.len() > MAX_ACTIONS {
+        return Err(format!("{} skills, more than {MAX_ACTIONS}", reply.actions.len()));
+    }
+    for action in &reply.actions {
+        match action {
+            Skill::DriveTo { target } if !places.contains(&target.as_str()) => {
+                return Err(format!("unknown place {target}"));
+            }
+            // Ollama's grammar ignores ranges on decimals, so this check is the only one.
+            Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS as f64 => {
+                return Err(format!("drive {meters} m is out of range"));
+            }
+            Skill::Turn { degrees, .. } if !(1..=MAX_DEGREES).contains(degrees) => {
+                return Err(format!("turn {degrees} degrees is out of range"));
+            }
+            _ => {}
+        }
+    }
+    Ok(reply)
+}
+
+fn strip_fence(text: &str) -> &str {
+    let Some(inner) = text.strip_prefix("```") else {
+        return text;
+    };
+    let inner = inner.strip_prefix("json").unwrap_or(inner);
+    inner.strip_suffix("```").unwrap_or(inner).trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLACES: &[&str] = &["red_tent", "user"];
+    const ALL: &[&str] = &["drive_to", "drive", "turn", "stop", "scan", "look", "show"];
+
+    fn one(skill: &str) -> String {
+        format!(r#"{{"say": "", "do": [{skill}]}}"#)
+    }
+
+    #[test]
+    fn parses_the_approved_examples() {
+        let reply = parse(
+            r#"{"say": "Heading to the red tent.", "do": [{"skill": "drive_to", "target": "red_tent"}]}"#,
+            PLACES,
+        )
+        .unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::DriveTo { target }] if target == "red_tent"));
+
+        let reply = parse(r#"{"say": "I see a red tent.", "do": []}"#, PLACES).unwrap();
+        assert!(reply.actions.is_empty());
+
+        let reply = parse(r#"{"say": "Here.", "do": [{"skill": "show", "kind": "camera"}]}"#, PLACES).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Show { kind: ShowKind::Camera, query: None }]));
+
+        let reply = parse(&one(r#"{"skill": "drive", "direction": "back", "meters": 0.5}"#), PLACES).unwrap();
+        assert!(matches!(
+            &reply.actions[..],
+            [Skill::Drive { direction: DriveDirection::Back, meters }] if *meters == 0.5
+        ));
+
+        let reply = parse(&one(r#"{"skill": "turn", "direction": "left", "degrees": 90}"#), PLACES).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Turn { direction: TurnDirection::Left, degrees: 90 }]));
+
+        let reply = parse(&one(r#"{"skill": "look", "direction": "up"}"#), PLACES).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Look { direction: LookDirection::Up }]));
+    }
+
+    #[test]
+    fn rejects_what_the_schema_forbids() {
+        let skills = [
+            ("unknown skill", r#"{"skill": "fly_to", "target": "red_tent"}"#),
+            ("unknown place", r#"{"skill": "drive_to", "target": "lake"}"#),
+            ("extra field on drive_to", r#"{"skill": "drive_to", "target": "red_tent", "speed": 2}"#),
+            ("signed meters", r#"{"skill": "drive", "direction": "back", "meters": -1}"#),
+            ("zero meters", r#"{"skill": "drive", "direction": "forward", "meters": 0}"#),
+            ("drive too far", r#"{"skill": "drive", "direction": "forward", "meters": 8}"#),
+            ("unknown drive direction", r#"{"skill": "drive", "direction": "backwards", "meters": 1}"#),
+            ("signed degrees", r#"{"skill": "turn", "direction": "right", "degrees": -90}"#),
+            ("turn out of range", r#"{"skill": "turn", "direction": "left", "degrees": 270}"#),
+            ("fractional turn", r#"{"skill": "turn", "direction": "left", "degrees": 90.5}"#),
+            ("turn without a direction", r#"{"skill": "turn", "degrees": 90}"#),
+            ("v1 look", r#"{"skill": "look", "tilt": 30}"#),
+            ("look behind", r#"{"skill": "look", "direction": "behind"}"#),
+            ("extra field on stop", r#"{"skill": "stop", "speed": 0}"#),
+        ];
+        for (label, skill) in skills {
+            assert!(parse(&one(skill), PLACES).is_err(), "accepted: {label}");
+        }
+
+        let replies = [
+            ("extra top-level field", r#"{"say": "", "do": [], "mood": "happy"}"#),
+            ("missing say", r#"{"do": []}"#),
+            (
+                "four skills",
+                r#"{"say": "", "do": [{"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}]}"#,
+            ),
+        ];
+        for (label, text) in replies {
+            assert!(parse(text, PLACES).is_err(), "accepted: {label}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_markdown_fence() {
+        let text = "```json\n{\"say\": \"Stopping.\", \"do\": [{\"skill\": \"stop\"}]}\n```";
+        assert!(parse(text, PLACES).is_ok());
+    }
+
+    #[test]
+    fn only_the_skills_offered_can_be_chosen() {
+        let schema = schema(PLACES, &["drive_to", "stop"]);
+        let names: Vec<&str> = schema["properties"]["do"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["properties"]["skill"]["const"].as_str())
+            .collect();
+        assert_eq!(names, ["drive_to", "stop"]);
+    }
+
+    #[test]
+    fn say_comes_first() {
+        let schema = schema(PLACES, ALL);
+        let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["say", "do"]);
+    }
+
+    #[test]
+    fn direction_comes_before_the_amount() {
+        let schema = schema(PLACES, ALL);
+        let keys = |name: &str| {
+            let skill = schema["properties"]["do"]["items"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["properties"]["skill"]["const"] == name)
+                .unwrap();
+            skill["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(keys("drive"), ["skill", "direction", "meters"]);
+        assert_eq!(keys("turn"), ["skill", "direction", "degrees"]);
+    }
+
+    #[test]
+    fn writes_skills_back_as_the_mind_wrote_them() {
+        let text = r#"[{"skill":"drive_to","target":"red_tent"},{"skill":"show","kind":"camera"}]"#;
+        let skills: Vec<Skill> = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&skills).unwrap(), text);
+        assert_eq!(skills[0].to_string(), "drive_to red_tent");
+        assert_eq!(skills[1].to_string(), "show camera");
+    }
+}
