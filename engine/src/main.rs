@@ -1,12 +1,22 @@
 mod chat;
+mod chatty;
 mod ears;
+mod echo;
+mod eyes;
+mod guardian;
+mod keywords;
+#[cfg(test)]
+mod latency;
 mod memory;
 mod mind;
 mod mouth;
 mod ollama;
+mod onnx;
 mod page;
 mod rover;
+mod show;
 mod skills;
+mod turn;
 
 use std::path::PathBuf;
 
@@ -45,6 +55,8 @@ enum Command {
     /// See, search or forget what it remembers
     #[command(subcommand)]
     Memory(memory::cli::Command),
+    /// Let Pebble look through the camera when asked about what's around (on, off), or say which it is
+    Sight { change: Option<eyes::Change> },
 }
 
 #[tokio::main]
@@ -56,7 +68,8 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Chat(args) => chat::run(&store, &ollama, &cli.embedder, &db, args, false).await,
         Command::Talk(args) => chat::run(&store, &ollama, &cli.embedder, &db, args, true).await,
-        Command::Memory(command) => memory::cli::run(&store, &ollama, &cli.embedder, command).await,
+        Command::Memory(command) => memory::cli::run(&store, &ollama, &cli.embedder, &db, command).await,
+        Command::Sight { change } => eyes::command(&store, &ollama, change).await,
     }
 }
 

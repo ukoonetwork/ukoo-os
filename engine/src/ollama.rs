@@ -17,19 +17,26 @@ pub struct Client {
 pub struct Message {
     pub role: &'static str,
     pub content: String,
+    /// Pictures for a vision model, base64-encoded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 impl Message {
     pub fn system(content: String) -> Self {
-        Self { role: "system", content }
+        Self { role: "system", content, images: Vec::new() }
     }
 
     pub fn user(content: String) -> Self {
-        Self { role: "user", content }
+        Self { role: "user", content, images: Vec::new() }
     }
 
     pub fn assistant(content: String) -> Self {
-        Self { role: "assistant", content }
+        Self { role: "assistant", content, images: Vec::new() }
+    }
+
+    pub fn showing(content: String, image: String) -> Self {
+        Self { role: "user", content, images: vec![image] }
     }
 }
 
@@ -38,6 +45,10 @@ pub struct ChatOpts {
     pub num_predict: i32,
     pub think: Option<bool>,
     pub format: Option<Value>,
+    pub temperature: f32,
+    pub repeat_penalty: Option<f32>,
+    /// How long the model stays loaded after this, when not the usual.
+    pub keep_alive: Option<&'static str>,
 }
 
 pub struct Generated {
@@ -65,6 +76,8 @@ struct RequestOptions {
     num_ctx: u32,
     num_predict: i32,
     temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat_penalty: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -149,8 +162,13 @@ impl Client {
             stream: true,
             think: opts.think,
             format: opts.format.as_ref(),
-            keep_alive: KEEP_ALIVE,
-            options: RequestOptions { num_ctx: opts.num_ctx, num_predict: opts.num_predict, temperature: 0.0 },
+            keep_alive: opts.keep_alive.unwrap_or(KEEP_ALIVE),
+            options: RequestOptions {
+                num_ctx: opts.num_ctx,
+                num_predict: opts.num_predict,
+                temperature: opts.temperature,
+                repeat_penalty: opts.repeat_penalty,
+            },
         };
 
         let start = Instant::now();

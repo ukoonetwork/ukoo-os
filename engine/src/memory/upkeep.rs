@@ -8,7 +8,9 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::chatty;
 use crate::memory::recall::{as_document, pieces, unit};
+use crate::memory::speech;
 use crate::memory::store::{SIZE_CAP, Speaker, Store, Turn};
 use crate::memory::when;
 use crate::mind::{Mind, NAME};
@@ -33,6 +35,11 @@ const NUM_PREDICT: i32 = 700;
 const ASK_AT: f32 = 0.6;
 
 const COMPARE: &str = r#"You keep the memory of {name}, a robot. Compare a note it already has with a new one. Answer "same" if the new note adds nothing, "updated" if it changes or corrects the old one, or "different" if both are worth keeping."#;
+
+/// The setting that holds what Pebble keeps in mind about the person it talks with most, as a JSON list of lines.
+pub const PROFILE: &str = "profile";
+const PROFILE_INSTRUCTIONS: &str = r#"You keep the memory of {name}, a robot that talks with people. From the notes below, write what a close friend would keep in mind about the person {name} talks with most: who they are, what they're working on, the people in their life, their plans and dates, and what they like.
+Write 3 to 6 short lines, the most important first, each one sentence that makes sense on its own, with their name if the notes give it. Merge notes that say the same thing. Leave out one-off questions and requests, anything that sounds like a joke or a mistake, and troubles with health, money or relationships: other people may be in the room. Use only what the notes say."#;
 
 #[derive(Deserialize)]
 struct Written {
@@ -75,7 +82,49 @@ pub async fn catch_up(store: &Store, ollama: &Client, mind: &Mind, embedder: &st
         done.push(summarize(store, ollama, mind, embedder, id).await);
     }
     store.keep_under(SIZE_CAP)?;
+    speech::keep_under(store, speech::SIZE_CAP)?;
+    let learned = done.iter().any(|summarized| summarized.as_ref().is_ok_and(|s| s.learned > 0));
+    if (learned || store.setting(PROFILE)?.is_none())
+        && let Err(e) = write_profile(store, ollama, mind).await
+    {
+        done.push(Err(e.context("the profile wasn't written")));
+    }
     Ok(done)
+}
+
+/// What Pebble keeps in mind about the person it talks with most: always in the prompt, so it knows them without being
+/// asked about them. Asked "Zuri.io" without it, Pebble asked what Zuri.io does, though it had the fact.
+pub fn profile(store: &Store) -> Result<Vec<String>> {
+    Ok(store.setting(PROFILE)?.and_then(|lines| serde_json::from_str(&lines).ok()).unwrap_or_default())
+}
+
+/// Rewrites the profile from the facts Pebble has. Private ones stay out, since it can't tell who's in the room.
+pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Written {
+        lines: Vec<String>,
+    }
+    let notes: Vec<String> = store
+        .current_facts("fact")?
+        .into_iter()
+        .filter(|(_, text, _)| !chatty::private(text))
+        .map(|(_, text, _)| format!("- {text}"))
+        .collect();
+    if notes.is_empty() {
+        return Ok(());
+    }
+    let messages = [Message::system(PROFILE_INSTRUCTIONS.replace("{name}", NAME)), Message::user(format!("Notes:\n{}", notes.join("\n")))];
+    let schema = json!({
+        "type": "object",
+        "properties": { "lines": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "type": "string" } } },
+        "required": ["lines"],
+        "additionalProperties": false,
+    });
+    let generated = ollama.chat(&mind.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
+    let written: Written = serde_json::from_str(generated.text.trim()).context("the profile wasn't the JSON asked for")?;
+    let lines: Vec<&str> = written.lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
+    store.set_setting(PROFILE, &serde_json::to_string(&lines)?)?;
+    Ok(())
 }
 
 /// Writes a finished conversation's summary and gist, and the vector recall searches.
@@ -132,6 +181,9 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
         .filter_map(|mut fact| {
             let at = evidence_at(&fact.evidence, &person)?;
             fact.text = keep_said_dates(fact.text.trim(), &said);
+            if !is_preference(&fact.kind, &fact.text) {
+                fact.kind = "fact".to_string();
+            }
             (!fact.text.is_empty()).then_some((fact, at))
         })
         .collect();
@@ -162,6 +214,13 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
         }
     }
     Ok(Summarized { id, gist: gist.to_string(), learned, dropped, took: start.elapsed() })
+}
+
+/// A preference says how Pebble should talk or behave, and the Mind words each one with its name ("prefers Pebble to
+/// keep answers short"). One without it is about the person: "likes beans" filed as a preference had Pebble bring beans
+/// into every reply.
+fn is_preference(kind: &str, text: &str) -> bool {
+    kind == "preference" && text.to_lowercase().contains(&NAME.to_lowercase())
 }
 
 /// Whether a new note repeats, updates or sits beside an old one: the Mind's call, as words are what differ.
@@ -332,6 +391,13 @@ mod tests {
         assert_eq!(evidence_at("Baraka is back", &person), None);
         assert_eq!(evidence_at("sugar", &person), None);
         assert_eq!(evidence_at("ther Baraka", &person), None);
+    }
+
+    #[test]
+    fn a_preference_is_about_pebble() {
+        assert!(is_preference("preference", "A person prefers Pebble to keep answers short."));
+        assert!(!is_preference("preference", "The person likes beans, chapati, rice, and beef."));
+        assert!(!is_preference("fact", "Wanjiru loves football."));
     }
 
     #[test]

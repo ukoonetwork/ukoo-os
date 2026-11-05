@@ -1,2 +1,9 @@
 # Downloaded model files: gigabytes, and each has its own licence.
 /models/
+
+# The training tools: about 1 GB, made from learn/requirements.txt.
+/learn/.venv/
+
+# What Python leaves behind, and the examples learn/ makes with Kokoro: hundreds of MB, made again on demand.
+__pycache__/
+/learn/made/

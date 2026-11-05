@@ -16,10 +16,12 @@ pub const ADDRESS: &str = "127.0.0.1:7700";
 pub const URL: &str = "http://localhost:7700";
 const PAGE: &str = include_str!("page.html");
 
-/// What the page sends: words typed into it, or a press of its wake button.
+/// What the page sends: words typed into it, that someone is typing, or a press of its wake or stop button.
 pub enum FromPage {
     Said(String),
+    Typing,
     Wake,
+    Hush,
 }
 
 #[derive(Clone)]
@@ -42,7 +44,9 @@ impl Replay {
     fn keep(&mut self, event: &Value, text: &str) {
         let kind = event["type"].as_str().unwrap_or("");
         match kind {
-            "state" | "status" | "timing" => {
+            // What's on show stays until it's closed, so a page opened later shows it too.
+            "hide" => self.latest.retain(|(k, _)| k != "show"),
+            "state" | "status" | "timing" | "show" => {
                 self.latest.retain(|(k, _)| k != kind);
                 self.latest.push((kind.to_string(), text.to_string()));
             }
@@ -83,6 +87,11 @@ impl Page {
             }
         });
         Ok((page, from_page))
+    }
+
+    /// Whether any browser has the page open.
+    pub fn watched(&self) -> bool {
+        self.events.receiver_count() > 0
     }
 
     pub fn send(&self, event: Value) {
@@ -145,7 +154,14 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                     let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                     let from = match (message["type"].as_str(), message["text"].as_str()) {
                         (Some("say"), Some(said)) => FromPage::Said(said.to_string()),
+                        (Some("typing"), _) => FromPage::Typing,
                         (Some("wake"), _) => FromPage::Wake,
+                        (Some("hush"), _) => FromPage::Hush,
+                        // Closed on one page, it closes on all of them; the chat needn't know.
+                        (Some("hide"), _) => {
+                            page.send(json!({ "type": "hide" }));
+                            continue;
+                        }
                         _ => continue,
                     };
                     to_chat.send(from).ok();

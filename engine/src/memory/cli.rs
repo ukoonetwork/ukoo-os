@@ -1,9 +1,15 @@
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use jiff::Zoned;
 
-use crate::chat::{clock, speaker_label};
+use crate::chat::{self, clock, speaker_label};
+use crate::chatty::OWNER_NAME;
 use crate::memory::recall::{self, MOST};
+use crate::memory::{labels, speech};
+use crate::mind::{self, Abilities, Body, Mind};
 use crate::memory::store::{MemoryId, Store};
+use crate::memory::upkeep;
 use crate::memory::when::Asked;
 use crate::ollama::Client;
 
@@ -21,15 +27,70 @@ pub enum Command {
     Search { question: String },
     /// Delete a conversation (c12) or a fact (f3) for good
     Forget { id: MemoryId },
+    /// The name Pebble calls you by to get your attention; with no name, shows it
+    Name { name: Option<String> },
+    /// What Pebble keeps in mind about you in every conversation, written from its facts after each summary
+    Profile,
+    /// Keeping what's said to Pebble as sound, so it can learn your voice later: on, off, or forget to delete it all;
+    /// with nothing, how much is kept
+    Speech { change: Option<SpeechChange> },
 }
 
-pub async fn run(store: &Store, ollama: &Client, embedder: &str, command: Command) -> Result<()> {
+#[derive(Clone, clap::ValueEnum)]
+pub enum SpeechChange {
+    On,
+    Off,
+    /// Delete all of it
+    Forget,
+    /// Label what's kept: a bigger Whisper hears it again and the Mind settles differences. It needs the memory and the
+    /// Mac's room that Pebble holds, so stop Pebble first
+    Label,
+}
+
+pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, command: Command) -> Result<()> {
     match command {
         Command::List { limit } => list(store, limit),
         Command::Show { id } => show(store, id),
         Command::Search { question } => search(store, ollama, embedder, &question).await,
         Command::Forget { id } => forget(store, id),
+        Command::Name { name } => call_me(store, name),
+        Command::Profile => {
+            let lines = upkeep::profile(store)?;
+            if lines.is_empty() {
+                println!("Nothing yet: it's written from Pebble's facts once a conversation is summarized.");
+            }
+            lines.iter().for_each(|line| println!("- {line}"));
+            Ok(())
+        }
+        Command::Speech { change } => keep_speech(store, ollama, db, change).await,
     }
+}
+
+async fn keep_speech(store: &Store, ollama: &Client, db: &Path, change: Option<SpeechChange>) -> Result<()> {
+    match change {
+        Some(SpeechChange::On) => {
+            speech::switch(store, true)?;
+            println!("Pebble can't tell voices apart yet, so anyone talking to it is kept too.");
+        }
+        Some(SpeechChange::Off) => speech::switch(store, false)?,
+        Some(SpeechChange::Forget) => {
+            speech::forget_all(store)?;
+            println!("Deleted.");
+        }
+        Some(SpeechChange::Label) => {
+            let _held = chat::lock(db)?;
+            let mind = Mind::new(ollama, mind::MODEL, Body::Nothing, Abilities::default()).await?;
+            println!("Labelling, one turn at a time…");
+            let (labelled, changed) = labels::label_kept(store, ollama, &mind, Path::new(chat::MODELS)).await?;
+            println!("Labelled {labelled} turns; in {changed} the label differs from what Pebble heard.");
+        }
+        None => {}
+    }
+    let (turns, labelled, seconds, bytes) = speech::kept(store)?;
+    let state = if speech::is_on(store)? { "on" } else { "off" };
+    let place = store.speech().map_or(String::new(), |dir| format!(", in {}", dir.display()));
+    println!("Keeping speech: {state}. {turns} turns ({labelled} labelled), {:.1} minutes, {:.1} MB{place}", seconds / 60.0, bytes as f64 / 1e6);
+    Ok(())
 }
 
 fn list(store: &Store, limit: usize) -> Result<()> {
@@ -116,6 +177,20 @@ async fn search(store: &Store, ollama: &Client, embedder: &str, question: &str) 
         println!("Recalled: nothing");
     } else {
         println!("Recalled ({} of at most {MOST}): {}", recall.lines.len(), recall.lines.join(" | "));
+    }
+    Ok(())
+}
+
+fn call_me(store: &Store, name: Option<String>) -> Result<()> {
+    match name {
+        Some(name) => {
+            store.set_setting(OWNER_NAME, name.trim())?;
+            println!("Pebble will call you {}.", name.trim());
+        }
+        None => match store.setting(OWNER_NAME)? {
+            Some(name) => println!("Pebble calls you {name}."),
+            None => println!("Pebble doesn't have a name for you yet."),
+        },
     }
     Ok(())
 }

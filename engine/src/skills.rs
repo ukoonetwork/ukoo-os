@@ -3,9 +3,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::guardian::{MAX_DEGREES, MAX_METERS};
+
 pub const MAX_ACTIONS: usize = 3;
-const MAX_METERS: i64 = 5;
-const MAX_DEGREES: i64 = 180;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,7 +15,7 @@ pub struct Reply {
     pub actions: Vec<Skill>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "skill", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Skill {
     DriveTo { target: String },
@@ -24,7 +24,14 @@ pub enum Skill {
     // Empty braces, not unit variants: serde skips deny_unknown_fields on tagged unit variants.
     Stop {},
     Scan {},
-    Look { direction: LookDirection },
+    Sleep {},
+    Pace { speed: Speed },
+    Chatty { mode: Switch },
+    Look {
+        // The computer's camera can't point, so its look has no direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<LookDirection>,
+    },
     Show {
         kind: ShowKind,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +63,29 @@ pub enum LookDirection {
     Ahead,
 }
 
+/// How fast Pebble speaks, from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speed {
+    Slower,
+    Faster,
+    Normal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switch {
+    On,
+    Off,
+}
+
+/// A body's camera points where it's told; the computer's looks at the room as it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Camera {
+    Pointing,
+    Fixed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowKind {
@@ -76,7 +106,7 @@ impl fmt::Display for Skill {
 }
 
 /// The approved JSON Schema, with only the skills the body `offers`. `places` fills the `drive_to` target list.
-pub fn schema(places: &[&str], offers: &[&str]) -> Value {
+pub fn schema(places: &[&str], offers: &[&str], camera: Camera) -> Value {
     let skills = [
         skill("drive_to", json!({ "target": { "enum": places } }), &["target"]),
         skill(
@@ -97,11 +127,17 @@ pub fn schema(places: &[&str], offers: &[&str]) -> Value {
         ),
         skill("stop", json!({}), &[]),
         skill("scan", json!({}), &[]),
-        skill(
-            "look",
-            json!({ "direction": { "enum": ["up", "down", "left", "right", "ahead"] } }),
-            &["direction"],
-        ),
+        skill("sleep", json!({}), &[]),
+        skill("pace", json!({ "speed": { "enum": ["slower", "faster", "normal"] } }), &["speed"]),
+        skill("chatty", json!({ "mode": { "enum": ["on", "off"] } }), &["mode"]),
+        match camera {
+            Camera::Pointing => skill(
+                "look",
+                json!({ "direction": { "enum": ["up", "down", "left", "right", "ahead"] } }),
+                &["direction"],
+            ),
+            Camera::Fixed => skill("look", json!({}), &[]),
+        },
         skill(
             "show",
             json!({ "kind": { "enum": ["map", "camera", "image"] }, "query": { "type": "string" } }),
@@ -158,7 +194,7 @@ pub fn parse(text: &str, places: &[&str]) -> Result<Reply, String> {
                 return Err(format!("unknown place {target}"));
             }
             // Ollama's grammar ignores ranges on decimals, so this check is the only one.
-            Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS as f64 => {
+            Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS => {
                 return Err(format!("drive {meters} m is out of range"));
             }
             Skill::Turn { degrees, .. } if !(1..=MAX_DEGREES).contains(degrees) => {
@@ -214,7 +250,18 @@ mod tests {
         assert!(matches!(&reply.actions[..], [Skill::Turn { direction: TurnDirection::Left, degrees: 90 }]));
 
         let reply = parse(&one(r#"{"skill": "look", "direction": "up"}"#), PLACES).unwrap();
-        assert!(matches!(&reply.actions[..], [Skill::Look { direction: LookDirection::Up }]));
+        assert!(matches!(&reply.actions[..], [Skill::Look { direction: Some(LookDirection::Up) }]));
+    }
+
+    #[test]
+    fn the_computers_camera_just_looks() {
+        let reply = parse(&one(r#"{"skill": "look"}"#), &[]).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Look { direction: None }]));
+        assert_eq!(reply.actions[0].to_string(), "look");
+        let schema = schema(&[], &["look", "sleep"], Camera::Fixed);
+        let skills = schema["properties"]["do"]["items"]["oneOf"].as_array().unwrap();
+        let look = skills.iter().find(|s| s["properties"]["skill"]["const"] == "look").unwrap();
+        assert_eq!(look["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["skill"]);
     }
 
     #[test]
@@ -260,7 +307,7 @@ mod tests {
 
     #[test]
     fn only_the_skills_offered_can_be_chosen() {
-        let schema = schema(PLACES, &["drive_to", "stop"]);
+        let schema = schema(PLACES, &["drive_to", "stop"], Camera::Pointing);
         let names: Vec<&str> = schema["properties"]["do"]["items"]["oneOf"]
             .as_array()
             .unwrap()
@@ -272,14 +319,14 @@ mod tests {
 
     #[test]
     fn say_comes_first() {
-        let schema = schema(PLACES, ALL);
+        let schema = schema(PLACES, ALL, Camera::Pointing);
         let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["say", "do"]);
     }
 
     #[test]
     fn direction_comes_before_the_amount() {
-        let schema = schema(PLACES, ALL);
+        let schema = schema(PLACES, ALL, Camera::Pointing);
         let keys = |name: &str| {
             let skill = schema["properties"]["do"]["items"]["oneOf"]
                 .as_array()

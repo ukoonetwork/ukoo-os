@@ -175,6 +175,28 @@ pub fn day_months(text: &str) -> Vec<(i8, i8, Range<usize>)> {
     found
 }
 
+/// How many days from `today` the first date in `text` is, in whichever year is nearer: negative once it has gone.
+pub fn days_away(text: &str, today: Date) -> Option<i64> {
+    let (day, month, _) = day_months(text).into_iter().next()?;
+    let date = Date::new(today.year(), month, day).ok()?;
+    let days = i64::from(today.until(date).ok()?.get_days());
+    if days >= -182 {
+        return Some(days);
+    }
+    Some(i64::from(today.until(date.checked_add(1.year()).ok()?).ok()?.get_days()))
+}
+
+/// The weekday something happens every week, as in "every Friday" or "on Fridays".
+pub fn repeats_on(text: &str) -> Option<Weekday> {
+    let lower = text.to_ascii_lowercase();
+    let spans = word_spans(&lower);
+    spans.iter().enumerate().find_map(|(i, span)| {
+        let word = &lower[span.clone()];
+        let every = i > 0 && &lower[spans[i - 1].clone()] == "every";
+        WEEKDAYS.iter().find(|(name, _)| word.strip_suffix('s') == Some(*name) || (every && word == *name)).map(|(_, day)| *day)
+    })
+}
+
 fn word_spans(text: &str) -> Vec<Range<usize>> {
     let (mut spans, mut start) = (Vec::new(), None);
     for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {

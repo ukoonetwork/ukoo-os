@@ -2,7 +2,7 @@
 name = "ukoo-engine"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 publish = false
 
 [[bin]]
@@ -11,15 +11,20 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive"] }
 cpal = "0.18.2"
 futures-util = "0.3"
 jiff = "0.2.38"
 libc = "0.2.191"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart"] }
+# native-tls: HTTPS for show's lookups, through the Mac's own certificates.
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "native-tls"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
+# Runs the end-of-turn model on the ONNX Runtime that sherpa-onnx ships (1.28, API 28), loaded when Pebble starts.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-28"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "io-std", "io-util", "signal", "sync"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "io-std", "io-util", "process", "signal", "sync"] }
 tokio-tungstenite = "0.30"
+sonora = "0.2.0"

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -10,10 +11,15 @@ use crate::memory::when::{self, Asked};
 use crate::ollama::Client;
 
 /// The most memories one message carries.
-pub const MOST: usize = 3;
+pub const MOST: usize = 2;
 // Two pieces of one conversation can answer one question: Baraka's return and the pilau for him.
 const MOST_FROM_ONE: usize = 2;
-const MOST_WORDS: usize = 25;
+const MOST_WORDS: usize = 20;
+// Words that say nothing about what a memory is about, left out when two are compared.
+const FILLER: &[&str] = &[
+    "person", "pebble", "they", "their", "them", "this", "that", "with", "from", "about", "also", "have", "been", "were",
+    "what", "when", "which", "said", "talked", "mentioned", "discussed",
+];
 // Right answers scored 0.38 to 0.75 in tests; small talk scored 0.02 to 0.17 against summary sentences
 // and up to 0.33 against short facts.
 const MIN_SCORE: f32 = 0.30;
@@ -152,9 +158,9 @@ fn score(memories: Vec<Memory>, query: &[f32], window: Option<(i64, i64)>, now: 
     scored
 }
 
-/// Marks the best-first pieces worth the Mind's reading time, skipping repeats: a fact often reads the same as
-/// the summary sentence it came from. Pieces from a named time skip the closeness rule: the person asked about
-/// that time, whatever else matches better.
+/// Marks the best-first pieces worth the Mind's reading time, skipping repeats: a fact often says the same as the
+/// summary sentence it came from, and a line cost about 0.19 s of reading on 5 Nov. Pieces from a named time skip the
+/// closeness rule: the person asked about that time, whatever else matches better.
 fn pick(scored: &mut [Scored]) {
     let Some(best) = scored.first().map(|s| s.score) else {
         return;
@@ -163,7 +169,7 @@ fn pick(scored: &mut [Scored]) {
     for s in scored.iter_mut() {
         let worth = s.score - s.used >= MIN_SCORE && (s.in_time || s.score >= best - NEAR_BEST);
         let words = s.shown.trim().trim_end_matches('.').to_lowercase();
-        let repeat = taken.iter().any(|(_, w)| *w == words);
+        let repeat = taken.iter().any(|(_, w)| *w == words || same(w, &words));
         let full = taken.iter().filter(|(id, _)| *id == s.id).count() == MOST_FROM_ONE;
         if worth && !repeat && !full {
             s.picked = true;
@@ -185,6 +191,20 @@ fn line(scored: &Scored, now: &Zoned) -> String {
             format!("{}: {text}", label(day, now.date()))
         }
     }
+}
+
+/// Whether two pieces say the same: at least three words in common, most of the shorter one's. A fact and the summary
+/// sentence it came from are seldom word for word ("likes beans, chapati…", "listed … beans, chapati…").
+fn same(a: &str, b: &str) -> bool {
+    let words = |text: &str| -> HashSet<String> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .map(str::to_lowercase)
+            .filter(|word| word.len() >= 4 && !FILLER.contains(&word.as_str()))
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let shared = a.intersection(&b).count();
+    shared >= 3 && shared * 2 >= a.len().min(b.len())
 }
 
 /// "Yesterday (27 Oct)", the way a person says when something was.
@@ -256,6 +276,20 @@ mod tests {
         let mut scored = score(memories, query, window, 100);
         pick(&mut scored);
         scored.iter().filter(|s| s.picked).map(|s| s.id.to_string()).collect()
+    }
+
+    #[test]
+    fn a_fact_and_its_summary_sentence_are_the_same() {
+        assert!(same("The person likes beans, chapati, rice, and beef", "The person listed their preferences as beans, chapati, rice, and beef"));
+        assert!(same(
+            "The person works at Surrey and is dealing with a client's inquiries about APIs",
+            "The person talked about feeling overwhelmed with work at Surrey and a client's inquiries about APIs"
+        ));
+        assert!(!same(
+            "The person also mentioned receiving a visa response and considering attending DevCon in India",
+            "Told jokes, explained a Sherlock Holmes story, and discussed visa and DevCon plans"
+        ));
+        assert!(!same("Amara is working on the mind and brain for the drones", "Amara has been building a solar water pump since February"));
     }
 
     #[test]

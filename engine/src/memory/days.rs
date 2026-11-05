@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use crate::memory::recall;
 use crate::memory::store::{Speaker, Store};
 use crate::memory::upkeep;
-use crate::mind::{self, Body, Mind};
+use crate::mind::{self, Abilities, Body, Mind};
 use crate::ollama::{Client, Message};
 
 const EMBEDDER: &str = "embeddinggemma";
@@ -46,7 +46,7 @@ async fn remembered(store: &Store, ollama: &Client, question: &str, now: &Zoned)
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn a_week_of_memory() {
     let ollama = Client::new("http://localhost:11434").unwrap();
-    let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing).await.unwrap();
+    let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let store = Store::in_memory().unwrap();
 
     let monday = talk(&store, &at(2, 9), &[
@@ -86,8 +86,8 @@ async fn a_week_of_memory() {
     let question = "What should we cook for my brother?";
     let recall = recall::recall(&store, &ollama, EMBEDDER, question, &next_week, None).await.unwrap();
     let messages = [
-        Message::system(mind.system_prompt(&next_week, &store.preferences(mind::MOST_PREFERENCES).unwrap())),
-        Message::user(mind::message(question, &recall.lines)),
+        Message::system(mind.system_prompt(&next_week, &store.preferences(mind::MOST_PREFERENCES).unwrap(), &[])),
+        Message::user(mind::message(question, &recall.lines, None)),
     ];
     let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
     println!("Pebble: {}", reply.say);
