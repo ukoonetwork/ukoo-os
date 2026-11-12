@@ -1,39 +1,38 @@
-//! Pebble's hearing: the microphone, the Silero voice detector, and Whisper through whisper-server.
+//! Pebble's hearing: the microphone, the Silero voice detector, and Parakeet, run inside the engine.
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc as sync_mpsc};
+use std::sync::{Arc, Mutex, mpsc as sync_mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use reqwest::multipart::{Form, Part};
-use serde::Deserialize;
 use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::echo::Canceller;
-use crate::chatty;
-use crate::keywords::{Keyword, Keywords};
-use crate::mouth::{self, Mouth};
-use crate::rover::Brake;
-use crate::turn::Turn;
+use crate::audio::echo::Canceller;
+use crate::talk::chatty;
+use crate::audio::keywords::{Catcher, Event, Example, Keyword, Keywords, Watched};
+use crate::audio::mouth::{self, Mouth};
+use crate::audio::parakeet::Parakeet;
+use crate::body::rover::Brake;
+use crate::audio::turn::Turn;
+// The WAV format lives in wav.rs; the code that hears still names it from here.
+#[cfg(test)]
+pub(crate) use crate::audio::wav::{read_wav, wav};
 
-const WHISPER: &str = "http://127.0.0.1:8178";
-// Whisper's window, in 20 ms steps; sent with every request too, since a running whisper-server may have been started
-// with another.
-const AUDIO_CTX: &str = "1024";
 pub(crate) const RATE: i32 = 16_000;
-/// The silence that ends what someone is saying.
-pub const END_OF_SPEECH: Duration = Duration::from_millis(500);
-// A pause this long sends what was said so far to Whisper, a guess at the turn's words: if it goes on to END_OF_SPEECH,
-// they're ready then instead of Whisper's 0.36 s later. Speech after the pause makes the guess stale.
+/// The silence that ends what someone is saying. The README has why 0.3 s.
+pub const END_OF_SPEECH: Duration = Duration::from_millis(300);
+// Talked over, a piece of speech closes after the silence the pause and carry-on rules were tuned with.
+const OVERHEARD_SILENCE: Duration = Duration::from_millis(500);
+// A pause this long sends what was said so far to Parakeet, a guess at the turn's words: if it goes on to
+// END_OF_SPEECH, they're ready then. Speech after the pause makes the guess stale.
 const EARLY: Duration = Duration::from_millis(100);
-// What Whisper hears as unfinished ("Who invented", "Well...") waits this long for the rest before Pebble answers. At
-// 1.2 s it answered "Well..." and "India, yeah, I..." while people were still thinking. Held text that was said over
-// Pebble keeps it paused, so this plus the detector and Whisper stays under STUCK.
+// What Parakeet hears as unfinished ("Who invented", "Well...") waits this long for the rest before Pebble answers.
+// At 1.2 s it answered "Well..." and "India, yeah, I..." while people were still thinking. Held text that was said
+// over Pebble keeps it paused, so this plus the detector and Parakeet stays under STUCK.
 const UNFINISHED: Duration = Duration::from_millis(2500);
 // Talked over, Pebble judges loud speech in 10 ms frames, loud by level and speech by the quick detector, which keeps
 // out typing, knocks and what's left of its own echo: it lowers its voice after 0.1 s of it within 0.3 s, and pauses
@@ -42,7 +41,7 @@ const UNFINISHED: Duration = Duration::from_millis(2500);
 const FRAME: usize = RATE as usize / 100;
 const DUCK: (usize, usize) = (10, 30);
 const PAUSE: (usize, usize) = (20, 60);
-// With nothing loud for CALM and no words on their way to Whisper, it carries on; after STUCK, whatever happened.
+// With nothing loud for CALM and no words on their way to Parakeet, it carries on; after STUCK, whatever happened.
 const CALM: u64 = RATE as u64 * 6 / 10;
 const STUCK: u64 = RATE as u64 * 4;
 // Speech over Pebble with less loud time than this is what the canceller left of its own voice: short bursts, up to
@@ -53,22 +52,27 @@ const ENOUGH: Duration = Duration::from_millis(250);
 const OVER_QUIET: f32 = 6.0;
 const LEAST_LOUD: f32 = 0.01;
 // Words said over Pebble are sent from this long before they got loud. Where they got loud is forgotten after
-// STALE with nothing loud, longer than the 0.5 s the detector takes to close a piece of speech.
+// STALE with nothing loud, longer than the silence that closes a piece of speech.
 const PREROLL: u64 = RATE as u64 * 3 / 10;
 const STALE: u64 = RATE as u64 * 8 / 10;
-// At most this much goes ahead of what the detector heard, so a stale start can't send Whisper a long clip it fills
-// with repeats.
+// At most this much goes ahead of what the detector heard, so a stale start can't send Parakeet a long clip.
 const LEAD: u64 = RATE as u64 * 4;
 // The last 30 s the detector heard.
 const KEPT: usize = RATE as usize * 30;
+// Moments to learn from wait here for the chat to take them; past this many, the oldest go.
+const MOST_CAUGHT: usize = 32;
+// Woken this soon after its name was heard, Pebble was woken by its name, not by hand.
+const WOKEN_BY_NAME: Duration = Duration::from_secs(2);
 
 pub enum Heard {
-    /// `over`: said over Pebble, and it gave way. `sound`: what Whisper heard, at 16 kHz.
-    Words { text: String, ended: Instant, took: Duration, lasted: Duration, over: bool, sound: Vec<f32> },
+    /// `over`: said over Pebble, and it gave way. `sound`: what Parakeet heard, at 16 kHz. `unsure`: words in it
+    /// Parakeet gave a low chance.
+    Words { text: String, ended: Instant, took: Duration, lasted: Duration, over: bool, sound: Vec<f32>, unsure: Vec<String> },
     /// In strict mode: someone talked over Pebble, and not to it.
     Over,
     Failed(String),
-    /// With UKOO_TRACE set: speech lost before it became words or a turn, which otherwise leaves no mark.
+    /// A note for the screen: with UKOO_TRACE set, speech lost before it became words or a turn, which otherwise leaves
+    /// no mark; and always, a newly learned keyword detector taking over.
     Trace(String),
     /// Its name, said while it was asleep.
     Called,
@@ -103,8 +107,20 @@ impl Guess {
     }
 }
 
-/// The words Whisper heard in a guess.
-type Guessed = oneshot::Receiver<Result<String>>;
+/// The words Parakeet heard in a guess.
+type Guessed = oneshot::Receiver<Result<Transcript>>;
+
+/// Hands a moment to learn from to the chat, the oldest going past MOST_CAUGHT; with UKOO_TRACE set, says so.
+fn caught(examples: &Mutex<VecDeque<Example>>, example: Example, heard: &mpsc::UnboundedSender<Heard>) {
+    if std::env::var_os("UKOO_TRACE").is_some() {
+        let seconds = example.sound.len() as f32 / RATE as f32;
+        heard.send(Heard::Trace(format!("trace: caught {:?} {:?}, {seconds:.1} s to learn from", example.how, example.word))).ok();
+    }
+    let mut examples = examples.lock().unwrap();
+    examples.push_back(example);
+    let extra = examples.len().saturating_sub(MOST_CAUGHT);
+    examples.drain(..extra);
+}
 
 fn samples_in(time: Duration) -> u64 {
     (time.as_secs_f64() * f64::from(RATE)) as u64
@@ -117,11 +133,16 @@ struct Held {
     began: Instant,
     ended: Instant,
     sound: Vec<f32>,
+    unsure: Vec<String>,
 }
 
 pub struct Ears {
-    /// Asleep, nothing from the microphone reaches the voice detector, so nothing is transcribed or kept.
+    /// Asleep, nothing from the microphone reaches the voice detector, so nothing is transcribed; only the keyword
+    /// catcher holds the last few seconds, in memory.
     pub awake: Arc<AtomicBool>,
+    /// Moments the keyword detector was called or nearly called, newest last, to learn its owner's voice from; the chat
+    /// decides which to keep (ONBOARDING.md).
+    pub examples: Arc<Mutex<VecDeque<Example>>>,
     /// While set, words said over Pebble stop it only if they're meant for it, so a TV can't.
     pub strict: Arc<AtomicBool>,
     /// Whether the voice detector is in the middle of someone's speech.
@@ -130,10 +151,11 @@ pub struct Ears {
     /// How many times sound from the microphone went missing, when the Mac was too busy to take it in time.
     pub dropped: Arc<AtomicU64>,
     /// Whether the owner's keyword detector is listening for "Pebble" and "stop", asleep or awake.
-    pub hears_its_name: bool,
-    _whisper: Whisper,
+    pub hears_its_name: Arc<AtomicBool>,
     closing: Arc<AtomicBool>,
     listening: Option<std::thread::JoinHandle<()>>,
+    /// Asks the listening thread for the next stretch of sound: how many samples, and where to send them.
+    tries: Option<sync_mpsc::Sender<(usize, oneshot::Sender<Vec<f32>>)>>,
 }
 
 impl Drop for Ears {
@@ -146,33 +168,28 @@ impl Drop for Ears {
     }
 }
 
-/// The whisper-server this engine started, stopped when dropped; none if one was already running.
-pub(crate) struct Whisper(Option<Child>);
-
-impl Drop for Whisper {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            child.kill().ok();
-            child.wait().ok();
-        }
-    }
-}
-
 impl Ears {
-    /// Starts whisper-server if it isn't running, opens the microphone and listens while awake, even while `mouth`
-    /// talks: the echo canceller takes its voice out. `expect` is words Whisper should listen out for. What it hears
-    /// comes out of the receiver.
+    /// The next `seconds` of what the microphone hears, Pebble's own voice taken out, asleep or awake: a try of a word
+    /// in the first conversation.
+    pub fn record(&self, seconds: f32) -> oneshot::Receiver<Vec<f32>> {
+        let (done, recorded) = oneshot::channel();
+        if let Some(tries) = &self.tries {
+            tries.send(((seconds * RATE as f32) as usize, done)).ok();
+        }
+        recorded
+    }
+
+    /// Loads Parakeet, opens the microphone and listens while awake, even while `mouth` talks: the echo canceller takes
+    /// its voice out. What it hears comes out of the receiver.
     /// `keyword_detector` is the owner's, if there is one (learn/keywords.py writes it). `brake` stops the body it's
     /// connected to, the moment "stop" is heard.
     pub async fn start(
         models: &Path,
         mouth: Arc<Mouth>,
-        expect: String,
         keyword_detector: Option<&Path>,
         brake: Option<Brake>,
     ) -> Result<(Ears, mpsc::UnboundedReceiver<Heard>)> {
-        let http = reqwest::Client::new();
-        let whisper = start_whisper(&http, &models.join("whisper/ggml-large-v3-turbo.bin")).await?;
+        let parakeet = Arc::new(Mutex::new(Parakeet::load(models)?));
 
         // cpal's stream can't move between threads, so one thread opens it and keeps it alive.
         let (chunks_in, chunks) = sync_mpsc::channel::<Vec<f32>>();
@@ -193,13 +210,14 @@ impl Ears {
         let (rate, microphone) = rate.recv().context("the microphone thread stopped")??;
         let mut ears = Ears {
             awake: Arc::new(AtomicBool::new(false)),
+            examples: Arc::new(Mutex::new(VecDeque::new())),
             strict: Arc::new(AtomicBool::new(false)),
             speaking: Arc::new(AtomicBool::new(false)),
             microphone,
             dropped,
-            hears_its_name: false,
-            _whisper: whisper,
+            hears_its_name: Arc::new(AtomicBool::new(false)),
             closing: Arc::new(AtomicBool::new(false)),
+            tries: None,
             listening: None,
         };
 
@@ -214,7 +232,13 @@ impl Ears {
             }
             None => None,
         };
-        ears.hears_its_name = keywords.is_some();
+        ears.hears_its_name.store(keywords.is_some(), Ordering::SeqCst);
+        // A detector learned later, or learned again, takes over without a restart.
+        let mut watched = keyword_detector.map(|path| Watched::new(path, Instant::now()));
+        let (reloaded_in, reloaded) = sync_mpsc::channel::<Result<Keywords>>();
+        let (models_dir, examples, hears_its_name) = (models.to_path_buf(), ears.examples.clone(), ears.hears_its_name.clone());
+        let (tries_in, tries) = sync_mpsc::channel::<(usize, oneshot::Sender<Vec<f32>>)>();
+        ears.tries = Some(tries_in);
         let turn = match Turn::load(models) {
             Ok(turn) => Some(Arc::new(std::sync::Mutex::new(turn))),
             Err(e) => {
@@ -225,7 +249,7 @@ impl Ears {
         let (mut from_mic, mut from_speaker) = (Resampler::new(rate, RATE as u32), Resampler::new(mouth.rate(), RATE as u32));
         let (played, mut canceller) = (mouth.played(), Canceller::new());
         let (segments_in, mut segments) = mpsc::unbounded_channel::<(Vec<f32>, Instant, Option<Duration>, Option<Guessed>)>();
-        let (guesses_in, mut guesses) = mpsc::unbounded_channel::<(Vec<f32>, oneshot::Sender<Result<String>>)>();
+        let (guesses_in, mut guesses) = mpsc::unbounded_channel::<(Vec<f32>, oneshot::Sender<Result<Transcript>>)>();
         let (heard_in, heard) = mpsc::unbounded_channel();
         let called = heard_in.clone();
         let (awake, closing, talker) = (ears.awake.clone(), ears.closing.clone(), mouth.clone());
@@ -237,6 +261,8 @@ impl Ears {
             mouth::urgent();
             let (mut overlap, mut recent) = (Overlap { asked: asked.clone(), ..Default::default() }, Recent::default());
             let (mut guess, mut guessing) = (Guess::default(), None);
+            let (mut catcher, mut was_asleep, mut called_at) = (Catcher::default(), true, None::<Instant>);
+            let mut trying: Option<(usize, Vec<f32>, oneshot::Sender<Vec<f32>>)> = None;
             for chunk in chunks {
                 if closing.load(Ordering::SeqCst) {
                     break;
@@ -246,23 +272,72 @@ impl Ears {
                     canceller.played(&from_speaker.push(&piece));
                 }
                 let heard = canceller.heard(&from_mic.push(&chunk));
-                // Asleep, this is all that hears: the name wakes Pebble, and nothing is kept.
+                let now = Instant::now();
+                if let Some(watched) = watched.as_mut()
+                    && watched.changed(now)
+                {
+                    let (path, models, done) = (watched.path().to_path_buf(), models_dir.clone(), reloaded_in.clone());
+                    std::thread::spawn(move || done.send(Keywords::load(&models, &path)).ok());
+                }
+                match reloaded.try_recv() {
+                    Ok(Ok(fresh)) => {
+                        keywords = Some(fresh);
+                        hears_its_name.store(true, Ordering::SeqCst);
+                        called.send(Heard::Trace("A newly learned keyword detector is listening.".to_string())).ok();
+                    }
+                    Ok(Err(e)) => {
+                        let note = format!("A newly learned keyword detector didn't load, so the one before keeps listening: {e:#}");
+                        called.send(Heard::Trace(note)).ok();
+                    }
+                    Err(_) => {}
+                }
+                // Asleep, this is all that hears: the name wakes Pebble, and only the catcher holds the last seconds.
+                catcher.hear(&heard);
+                if let Ok((wanted, done)) = tries.try_recv() {
+                    trying = Some((wanted, Vec::with_capacity(wanted), done));
+                }
+                if let Some((wanted, mut sound, done)) = trying.take() {
+                    sound.extend_from_slice(&heard);
+                    if sound.len() >= wanted {
+                        sound.truncate(wanted);
+                        done.send(sound).ok();
+                    } else {
+                        trying = Some((wanted, sound, done));
+                    }
+                }
+                let asleep = !awake.load(Ordering::SeqCst);
+                // Woken by hand rather than by its name: a near miss of its name just before was someone calling it.
+                if was_asleep && !asleep && called_at.is_none_or(|at| now.duration_since(at) > WOKEN_BY_NAME) {
+                    catcher.woken(now).into_iter().for_each(|example| caught(&examples, example, &called));
+                }
+                was_asleep = asleep;
                 let moving = brake.as_ref().is_some_and(Brake::moving);
                 // What's left of Pebble's own "stop" isn't someone stopping it talking; a body halts anyway, since that's safe.
                 let hushes = talker.busy() && !talker.saying().to_lowercase().contains("stop");
                 match keywords.as_mut().map(|keywords| keywords.hear(&heard, moving)) {
-                    Some(Ok(Some(Keyword::Pebble))) if !awake.load(Ordering::SeqCst) => {
-                        called.send(Heard::Called).ok();
-                    }
-                    Some(Ok(Some(Keyword::Stop))) if brake.is_some() || hushes => {
-                        let halted = brake.as_ref().is_some_and(Brake::stop);
-                        if hushes {
-                            talker.hush();
+                    Some(Ok(Some(event))) => {
+                        catcher.event(event, asleep, hushes, now).into_iter().for_each(|example| caught(&examples, example, &called));
+                        let tracing = std::env::var_os("UKOO_TRACE").is_some();
+                        match event {
+                            Event::Heard(Keyword::Pebble) if asleep => {
+                                called_at = Some(now);
+                                called.send(Heard::Called).ok();
+                            }
+                            Event::Heard(Keyword::Stop) if brake.is_some() || hushes => {
+                                let halted = brake.as_ref().is_some_and(Brake::stop);
+                                if hushes {
+                                    talker.hush();
+                                }
+                                called.send(Heard::Stopped { halted }).ok();
+                            }
+                            Event::Heard(word) if tracing => {
+                                called.send(Heard::Trace(format!("trace: heard {word:?}, with nothing to do"))).ok();
+                            }
+                            Event::Missed(word) if tracing => {
+                                called.send(Heard::Trace(format!("trace: nearly heard {word:?}"))).ok();
+                            }
+                            _ => {}
                         }
-                        called.send(Heard::Stopped { halted }).ok();
-                    }
-                    Some(Ok(Some(word))) if std::env::var_os("UKOO_TRACE").is_some() => {
-                        called.send(Heard::Trace(format!("trace: heard {word:?}, with nothing to do"))).ok();
                     }
                     Some(Err(e)) => {
                         called.send(Heard::Failed(format!("the keyword detector stopped: {e:#}"))).ok();
@@ -321,7 +396,10 @@ impl Ears {
                             Some(at) => {
                                 overlap.asked.store(true, Ordering::SeqCst);
                                 let longest = (segment.samples().len() as u64 + LEAD).min(recent.end);
-                                let said = recent.since(at.saturating_sub(PREROLL).max(recent.end - longest));
+                                // Begun before Pebble's reply was, they went on after a pause: their words start
+                                // where the detector heard them.
+                                let began = recent.end.saturating_sub(segment.samples().len() as u64 + END_OF_SPEECH.as_millis() as u64 * 16);
+                                let said = recent.since(at.min(began).saturating_sub(PREROLL).max(recent.end - longest));
                                 let loud = said.chunks(FRAME).filter(|frame| level(frame) >= overlap.loud()).count();
                                 (said, Some(Duration::from_millis(10 * loud as u64)))
                             }
@@ -339,8 +417,8 @@ impl Ears {
             }
         }));
 
-        // Whisper takes one piece at a time, so only the newest guess is worth its time.
-        let (guessing_http, guessing_expect) = (http.clone(), expect.clone());
+        // Parakeet takes one piece at a time, so only the newest guess is worth its time.
+        let guessing = parakeet.clone();
         tokio::spawn(async move {
             while let Some(mut next) = guesses.recv().await {
                 while let Ok(newer) = guesses.try_recv() {
@@ -348,7 +426,7 @@ impl Ears {
                 }
                 let (samples, words) = next;
                 if !words.is_closed() {
-                    words.send(transcribe(&guessing_http, &samples, &guessing_expect).await).ok();
+                    words.send(listen(&guessing, samples).await).ok();
                 }
             }
         });
@@ -365,12 +443,12 @@ impl Ears {
                         Ok(next) => next,
                         Err(_) if still_talking.load(Ordering::SeqCst) => continue,
                         Err(_) => {
-                            let Some(Held { text, over, began, ended, sound }) = held.take() else { continue };
+                            let Some(Held { text, over, began, ended, sound, unsure }) = held.take() else { continue };
                             if over {
                                 mouth.hush();
                             }
                             let over = over && !strict.load(Ordering::SeqCst);
-                            heard_in.send(Heard::Words { text, ended, took: Duration::ZERO, lasted: ended - began, over, sound }).ok();
+                            heard_in.send(Heard::Words { text, ended, took: Duration::ZERO, lasted: ended - began, over, sound, unsure }).ok();
                             continue;
                         }
                     }
@@ -399,18 +477,24 @@ impl Ears {
                 };
                 let words = match guessed {
                     Some(words) => Ok(words),
-                    None => transcribe(&http, &samples, &expect).await,
+                    None => listen(&parakeet, samples.clone()).await,
                 };
                 match words {
-                    Ok(text) if text.is_empty() => {
+                    Ok(heard) if heard.text.is_empty() => {
                         not_a_turn();
-                        trace(format!("{seconds:.1} s of sound, no words from Whisper: ignored"));
+                        trace(format!("{seconds:.1} s of sound, no words from Parakeet: ignored"));
                     }
-                    Ok(text) => {
+                    Ok(Transcript { text, unsure }) => {
                         let began = ended.checked_sub(Duration::from_secs_f64(seconds)).unwrap_or(ended);
-                        let (text, over, began, sound) = match held.take() {
-                            Some(before) => (format!("{} {text}", before.text), before.over || over, before.began, [before.sound, samples].concat()),
-                            None => (text, over, began, samples),
+                        let (text, over, began, sound, unsure) = match held.take() {
+                            Some(before) => (
+                                format!("{} {text}", before.text),
+                                before.over || over,
+                                before.began,
+                                [before.sound, samples].concat(),
+                                [before.unsure, unsure].concat(),
+                            ),
+                            None => (text, over, began, samples, unsure),
                         };
                         let strict = strict.load(Ordering::SeqCst);
                         if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict) {
@@ -442,10 +526,10 @@ impl Ears {
                                 mouth.hush();
                             }
                             let lasted = ended - began;
-                            heard_in.send(Heard::Words { text, ended, took: start.elapsed(), lasted, over: over && !strict, sound }).ok();
+                            heard_in.send(Heard::Words { text, ended, took: start.elapsed(), lasted, over: over && !strict, sound, unsure }).ok();
                         } else {
                             trace(format!("unfinished, waiting for the rest: \"{text}\""));
-                            held = Some(Held { text, over, began, ended, sound });
+                            held = Some(Held { text, over, began, ended, sound, unsure });
                         }
                     }
                     Err(e) => {
@@ -460,7 +544,7 @@ impl Ears {
 }
 
 pub(crate) fn detector(models: &Path) -> VadModelConfig {
-    // Silero's defaults: stricter ones missed "Stop.", and Whisper's made-up "Thank you."s are dropped anyway.
+    // Silero's defaults: stricter ones missed "Stop.".
     detecting(models, 0.5, 0.25, END_OF_SPEECH)
 }
 
@@ -473,7 +557,7 @@ fn pausing(models: &Path) -> VadModelConfig {
 /// A quicker, looser detector that only says whether someone's talking over Pebble: mixed with what's left of its
 /// echo, the strict one took a second or more to trust a voice. Loudness keeps the echo and typing out.
 fn overheard(models: &Path) -> VadModelConfig {
-    detecting(models, 0.35, 0.1, END_OF_SPEECH)
+    detecting(models, 0.35, 0.1, OVERHEARD_SILENCE)
 }
 
 fn detecting(models: &Path, threshold: f32, min_speech: f32, silence: Duration) -> VadModelConfig {
@@ -490,65 +574,6 @@ fn detecting(models: &Path, threshold: f32, min_speech: f32, silence: Duration) 
         num_threads: 1,
         ..Default::default()
     }
-}
-
-/// Uses the whisper-server already listening, or starts one with a 20 s window and no language probabilities, which
-/// took a command from 1.5 s to 0.36 s. Day 0's 10 s window was faster, but heard "red tent" as "red tend" even in a
-/// clean recording; this one got ten test commands right.
-pub(crate) async fn start_whisper(http: &reqwest::Client, model: &Path) -> Result<Whisper> {
-    start_whisper_on(http, model, WHISPER, &[]).await
-}
-
-/// The same, listening at `url` (http://127.0.0.1:<port>), with `more` options.
-pub(crate) async fn start_whisper_on(http: &reqwest::Client, model: &Path, url: &str, more: &[&str]) -> Result<Whisper> {
-    if http.get(url).send().await.is_ok() {
-        return Ok(Whisper(None));
-    }
-    let port = url.rsplit(':').next().context("no port in the address")?;
-    let mut child = Command::new("whisper-server")
-        .arg("--model")
-        .arg(model)
-        .args(["--host", "127.0.0.1", "--port", port, "--no-language-probabilities", "--audio-ctx", AUDIO_CTX])
-        .args(more)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("whisper-server didn't start; is whisper-cpp installed?")?;
-    stop_with_engine(child.id());
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if http.get(url).send().await.is_ok() {
-            return Ok(Whisper(Some(child)));
-        }
-        if let Some(status) = child.try_wait()? {
-            bail!("whisper-server stopped: {status}");
-        }
-        if Instant::now() > deadline {
-            child.kill().ok();
-            bail!("whisper-server didn't answer within a minute");
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-}
-
-/// Ctrl-C or a kill would otherwise leave whisper-server holding 1.6 GB, since the engine never drops it.
-fn stop_with_engine(pid: u32) {
-    tokio::spawn(async move {
-        let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else {
-            return;
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terminate.recv() => {}
-        }
-        // Killed rather than asked: asked, whisper-server aborts while freeing the GPU on its way out. And the engine
-        // leaves without running C++'s exit code, which aborts while the voice detectors still run.
-        // SAFETY: kill only sends a signal, to the process this engine started; _exit ends this one.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
-            libc::_exit(130);
-        }
-    });
 }
 
 pub(crate) fn open_microphone(chunks: sync_mpsc::Sender<Vec<f32>>, dropped: Arc<AtomicU64>) -> Result<(cpal::Stream, u32, String)> {
@@ -587,52 +612,39 @@ pub(crate) fn open_microphone(chunks: sync_mpsc::Sender<Vec<f32>>, dropped: Arc<
     Ok((stream, config.sample_rate, name))
 }
 
-// What Whisper writes for noise. Said clearly they come back nearly certain (avg_logprob -0.07 for "Thank you."),
-// made up from noise much less so (-0.44 for a burst).
-const IMAGINED: &[&str] = &["thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "you"];
-const SURE: f64 = -0.3;
-
-pub(crate) async fn transcribe(http: &reqwest::Client, samples: &[f32], expect: &str) -> Result<String> {
-    transcribe_on(http, WHISPER, samples, expect).await
+/// What Parakeet heard, and the words in it it gave a low chance.
+#[derive(Default)]
+pub(crate) struct Transcript {
+    pub(crate) text: String,
+    pub(crate) unsure: Vec<String>,
 }
 
-/// The same, from the whisper-server at `url`.
-pub(crate) async fn transcribe_on(http: &reqwest::Client, url: &str, samples: &[f32], expect: &str) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Said {
-        text: String,
-        segments: Vec<Segment>,
+/// Parakeet, on a thread of its own so the ears' tasks go on while it works: about 0.1 s for a sentence.
+async fn listen(parakeet: &Arc<Mutex<Parakeet>>, samples: Vec<f32>) -> Result<Transcript> {
+    let parakeet = parakeet.clone();
+    tokio::task::spawn_blocking(move || parakeet.lock().unwrap().hear(&samples)).await?
+}
+
+/// The words given a low chance, from the pieces of words they were heard in: a piece starting with a space starts a
+/// word, and a word is as sure as its least sure piece with a letter in it.
+pub(crate) fn unsure_words<'a>(pieces: impl IntoIterator<Item = (&'a str, f64)>, below: f64) -> Vec<String> {
+    let mut words: Vec<(String, f64)> = Vec::new();
+    for (piece, chance) in pieces {
+        let chance = if piece.chars().any(char::is_alphanumeric) { chance } else { 1.0 };
+        match words.last_mut() {
+            Some((word, least)) if !piece.starts_with(' ') => {
+                word.push_str(piece);
+                *least = least.min(chance);
+            }
+            _ => words.push((piece.trim_start().to_string(), chance)),
+        }
     }
-    #[derive(Deserialize)]
-    struct Segment {
-        start: f64,
-        text: String,
-        avg_logprob: f64,
-    }
-    let file = Part::bytes(wav(samples)).file_name("speech.wav").mime_str("audio/wav")?;
-    let form = Form::new()
-        .part("file", file)
-        .text("response_format", "verbose_json")
-        .text("temperature", "0")
-        .text("language", "en")
-        .text("audio_ctx", AUDIO_CTX)
-        .text("prompt", expect.to_string());
-    let said: Said =
-        http.post(format!("{url}/inference")).multipart(form).send().await?.error_for_status()?.json().await?;
-    // Whisper sometimes fills its window by repeating what it heard, past the end of the clip.
-    let length = samples.len() as f64 / RATE as f64;
-    let segments: Vec<&Segment> = said.segments.iter().filter(|segment| segment.start < length).collect();
-    let text = match said.segments.is_empty() {
-        true => said.text.clone(),
-        false => segments.iter().map(|segment| segment.text.as_str()).collect(),
-    };
-    let words = words_only(&without_repeats(&text));
-    let sure = segments.iter().map(|s| s.avg_logprob).sum::<f64>() / segments.len().max(1) as f64;
-    let plain: String = words.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
-    if sure < SURE && IMAGINED.contains(&plain.trim()) {
-        return Ok(String::new());
-    }
-    Ok(words)
+    words
+        .into_iter()
+        .filter(|(_, least)| *least < below)
+        .map(|(word, _)| word.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 /// From the microphone's rate down to 16 kHz, keeping its place between the small pieces the microphone sends.
@@ -678,37 +690,20 @@ impl Resampler {
     }
 }
 
-/// Whisper's text without the "[BLANK_AUDIO]", "(music)" and "*BOOM*" it writes for sounds that aren't words.
-fn words_only(text: &str) -> String {
-    let mut words = String::new();
-    let mut depth = 0;
-    let mut starred = false;
-    for c in text.chars() {
-        match c {
-            '[' | '(' => depth += 1,
-            ']' | ')' => depth = (depth - 1).max(0),
-            '*' => starred = !starred,
-            _ if starred => {}
-            _ if depth == 0 => words.push(c),
-            _ => {}
-        }
-    }
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    if words.chars().any(char::is_alphanumeric) { words } else { String::new() }
-}
-
 /// Someone talking while Pebble does: it lowers its voice, then pauses where it is, and their words decide whether it
 /// stops for their turn or carries on ("mm-hmm", or what's left of its own echo).
 #[derive(Default)]
 struct Overlap {
     /// Whether each recent frame over Pebble was loud, newest last.
     recent: VecDeque<bool>,
-    /// Where loud speech over Pebble began, in samples heard, until its words go to Whisper.
+    /// Where loud speech over Pebble began, in samples heard, until its words go to Parakeet.
     onset: Option<u64>,
-    /// Words said over Pebble are on their way to Whisper, which decides; shared with the task that asks it.
+    /// Words said over Pebble are on their way to Parakeet, which decides; shared with the task that asks it.
     asked: Arc<AtomicBool>,
     /// Whether Pebble was lowered or paused at the last frame.
     held: bool,
+    /// Whether Pebble was busy at the last frame.
+    was_busy: bool,
     last_loud: u64,
     /// The room's quiet level.
     quiet: f32,
@@ -776,8 +771,16 @@ impl Overlap {
             self.asked.store(false, Ordering::SeqCst);
         }
         self.held = held;
+        let starting = voice.busy && !self.was_busy;
+        self.was_busy = voice.busy;
         if !voice.busy {
             return None;
+        }
+        // A reply starting while someone talks waits for their words before it makes a sound: at a 0.3 s silence,
+        // people often go on after a short pause, before Pebble is ready to answer.
+        if starting && speech {
+            self.onset.get_or_insert(at);
+            return Some(Act::Pause);
         }
         self.recent.push_back(loud);
         if self.recent.len() > PAUSE.1 {
@@ -808,19 +811,6 @@ fn level(samples: &[f32]) -> f32 {
 /// The words, lower case, without punctuation.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(String::from).collect()
-}
-
-/// The text without any sentence said again straight after itself, whole or in part, the way Whisper repeats when it
-/// loops.
-fn without_repeats(text: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
-    for sentence in text.split_inclusive(['.', '?', '!']) {
-        let said = words(sentence);
-        if !kept.last().is_some_and(|last| !said.is_empty() && words(last).starts_with(&said)) {
-            kept.push(sentence);
-        }
-    }
-    kept.concat()
 }
 
 /// Whether words heard over Pebble stop it. In strict mode a TV shouldn't, so they have to be meant for it. Once it
@@ -860,14 +850,21 @@ fn just_listening(text: &str) -> bool {
     !words.is_empty() && words.len() <= 3 && words.iter().all(|word| ONLY.contains(&word.as_str()))
 }
 
-/// What Whisper's words say about whether a sentence is finished: it ends one with . ? or !, but "..." or a comma
-/// trails off, and so does a last word nobody stops at ("And.", "Öhm."). With no mark at the end they don't say:
-/// Whisper sometimes leaves punctuation out of a whole sentence.
-fn finished(text: &str) -> Option<bool> {
+/// What Parakeet's words say about whether a sentence is finished: it ends one with . ? or !, but "..." or a comma
+/// trails off, and so does a last word nobody stops at ("And.", "Öhm."). With no mark at the end they don't say: a
+/// whole sentence can come without punctuation.
+pub(crate) fn finished(text: &str) -> Option<bool> {
     const GOING_ON: &[&str] = &["and", "but", "because", "um", "uh", "uhm", "er", "erm", "ehm", "öhm"];
+    // A statement doesn't end on these, full stop or not: live, "Let's talk about" was answered as a whole turn. A
+    // question can ("What's it about?"), and so can a phrasal verb ("hold on"), so those words aren't here.
+    const NOT_AN_END: &[&str] = &[
+        "the", "a", "an", "my", "your", "our", "their", "or", "if", "about", "of", "for", "with", "from", "into", "onto", "like", "than",
+        "through", "without", "between", "to", "toward", "towards", "at",
+    ];
     let text = text.trim_end_matches(['"', '\'', ')', ' ']);
     let last = words(text).pop();
-    if text.ends_with("...") || text.ends_with(',') || last.is_some_and(|word| GOING_ON.contains(&word.as_str())) {
+    let left_open = !text.ends_with('?') && last.as_ref().is_some_and(|word| NOT_AN_END.contains(&word.as_str()));
+    if text.ends_with("...") || text.ends_with(',') || left_open || last.is_some_and(|word| GOING_ON.contains(&word.as_str())) {
         return Some(false);
     }
     text.ends_with(['.', '?', '!']).then_some(true)
@@ -880,46 +877,30 @@ pub fn asks_for_quiet(text: &str) -> bool {
     ["go to sleep", "stop listening"].iter().any(|phrase| plain.contains(phrase))
 }
 
-/// A 16-bit mono WAV's samples.
-pub(crate) fn read_wav(path: &Path) -> Result<Vec<f32>> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut at = 12;
-    while at + 8 <= bytes.len() {
-        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into()?) as usize;
-        if &bytes[at..at + 4] == b"data" {
-            let data = &bytes[at + 8..(at + 8 + size).min(bytes.len())];
-            return Ok(data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect());
-        }
-        at += 8 + size + (size & 1);
-    }
-    bail!("{} has no sound in it", path.display())
-}
 
-/// 16-bit mono WAV at 16 kHz, the format whisper-server reads.
-pub(crate) fn wav(samples: &[f32]) -> Vec<u8> {
-    let bytes = samples.len() as u32 * 2;
-    let mut wav = Vec::with_capacity(44 + bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&(RATE as u32).to_le_bytes());
-    wav.extend_from_slice(&(RATE as u32 * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&bytes.to_le_bytes());
-    for sample in samples {
-        wav.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+/// Where the detector heard speech in `recording`, as ranges of samples, closing a piece at a pause of `silence`.
+#[cfg(test)]
+pub(crate) fn speech_in(models: &Path, recording: &[f32], silence: Duration) -> Vec<(usize, usize)> {
+    let detector = VoiceActivityDetector::create(&detecting(models, 0.5, 0.25, silence), 30.0).unwrap();
+    let mut sound = recording.to_vec();
+    sound.extend(vec![0.0; RATE as usize]);
+    let mut found = Vec::new();
+    for chunk in sound.chunks(FRAME) {
+        detector.accept_waveform(chunk);
+        while !detector.is_empty() {
+            if let Some(segment) = detector.front() {
+                let start = segment.start().max(0) as usize;
+                found.push((start, start + segment.samples().len()));
+            }
+            detector.pop();
+        }
     }
-    wav
+    found
 }
 
 #[cfg(test)]
 /// A recording cut into pieces as the ears cut it, through both voice detectors: each piece's whole sound, and the
-/// guess Whisper gets at the pause before the piece ends, with how far ahead of the end it goes.
+/// guess Parakeet gets at the pause before the piece ends, with how far ahead of the end it goes.
 pub(crate) fn pieces_of(models: &Path, recording: &[f32]) -> Vec<(Vec<f32>, Option<(Vec<f32>, Duration)>)> {
     let mut sound = recording.to_vec();
     sound.extend(vec![0.0; RATE as usize]);
@@ -956,8 +937,44 @@ pub(crate) fn pieces_of(models: &Path, recording: &[f32]) -> Vec<(Vec<f32>, Opti
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::process::Command;
 
     use super::*;
+
+    /// Lower case words without punctuation, as the hearing bench scores them: "Zuri.io" as it's said, Ukoonetwork as two
+    /// words, and a contraction the same as its long form.
+    fn plain(text: &str) -> String {
+        let chars: Vec<char> = text.to_lowercase().chars().collect();
+        let mut out = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let between = |k: usize| chars.get(k).is_some_and(|c| c.is_alphanumeric());
+            if c == '.' && i > 0 && between(i - 1) && between(i + 1) {
+                out.push_str(" dot ");
+            } else if c.is_alphanumeric() || c == '\'' || c == '\u{2019}' {
+                out.push(if c == '\u{2019}' { '\'' } else { c });
+            } else {
+                out.push(' ');
+            }
+        }
+        const SAME: &[(&str, &str)] = &[
+            ("i'm", "i am"), ("she's", "she is"), ("it's", "it is"), ("what's", "what is"), ("that's", "that is"), ("i'll", "i will"),
+            ("you're", "you are"), ("don't", "do not"), ("usa", "united states of america"),
+        ];
+        out.replace("ukoonetwork", "ukoo network")
+            .split_whitespace()
+            .map(|word| SAME.iter().find(|(short, _)| *short == word).map_or(word, |(_, long)| *long))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn finds_the_words_whisper_was_unsure_of() {
+        assert_eq!(unsure_words([(" Hi", 0.59), (",", 0.50), (" Pe", 0.39), ("bo", 0.60), (".", 0.78)], 0.5), ["Pebo"]);
+        assert_eq!(unsure_words([(" Bicca", 0.6), ("-", 0.5), ("chi", 0.42), ("-", 0.9), ("tsuki", 0.7), (".", 0.9)], 0.5), ["Bicca-chi-tsuki"]);
+        assert!(unsure_words([(" Stop", 0.77), ("!", 0.2)], 0.5).is_empty(), "punctuation doesn't count");
+        assert!(unsure_words([], 0.5).is_empty());
+        assert_eq!(unsure_words([(" Hi", 0.95), (" Pe", 0.66), ("bo", 0.8)], 0.7), ["Pebo"], "a surer recogniser, a higher cut-off");
+    }
 
     #[test]
     fn with_open_ears_only_words_for_pebble_stop_it() {
@@ -1008,7 +1025,7 @@ mod tests {
         let listening = line("listening", "Yeah, right.");
         let question = line("question", "Wait, wait. Can you explain superposition again, more slowly?");
         let mouth = Arc::new(Mouth::new(&models).unwrap());
-        let (ears, mut heard) = Ears::start(&models, mouth.clone(), String::new(), None, None).await.unwrap();
+        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         mouth.mark();
         for sentence in [
@@ -1062,50 +1079,6 @@ mod tests {
         assert!(words.to_lowercase().contains("superposition"), "heard {words:?}");
     }
 
-    /// One phrase from the speakers, recorded raw, then heard by Whisper three ways: macOS's resampler, ours, and ours
-    /// with the echo canceller, to tell what the room does from what the engine does.
-    /// cargo test --release -- --ignored hears_through_each_step --nocapture (plays a few seconds out loud)
-    #[tokio::test]
-    #[ignore]
-    async fn hears_through_each_step() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let http = reqwest::Client::new();
-        let _whisper = start_whisper(&http, &models.join("whisper/ggml-large-v3-turbo.bin")).await.unwrap();
-        let dir = std::env::temp_dir();
-        for phrase in ["Go to the red tent.", "Go to the blue tent."] {
-            let clip = dir.join("ukoo-step.aiff");
-            assert!(Command::new("say").args(["-v", "Samantha", "-o"]).arg(&clip).arg(phrase).status().unwrap().success());
-            let (mic_in, mic) = sync_mpsc::channel();
-            let (stream, rate, _) = open_microphone(mic_in, Default::default()).unwrap();
-            play(clip).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            drop(stream);
-            let raw: Vec<f32> = mic.try_iter().flatten().collect();
-
-            let mut header = wav(&[]);
-            header[24..28].copy_from_slice(&rate.to_le_bytes());
-            header[28..32].copy_from_slice(&(rate * 2).to_le_bytes());
-            let raw_file = dir.join("ukoo-step-raw.wav");
-            let mut bytes = wav(&raw);
-            bytes[24..32].copy_from_slice(&header[24..32]);
-            std::fs::write(&raw_file, bytes).unwrap();
-            let theirs = dir.join("ukoo-step-16k.wav");
-            Command::new("afconvert").args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).arg(&raw_file).arg(&theirs).status().unwrap();
-            let theirs: Vec<f32> = std::fs::read(&theirs).unwrap()[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
-
-            let ours = Resampler::new(rate, RATE as u32).push(&raw);
-            let mut canceller = Canceller::new();
-            canceller.played(&vec![0.0; ours.len()]);
-            let cancelled = canceller.heard(&ours);
-            for (name, samples) in [("macOS resampler", &theirs), ("ours", &ours), ("ours + canceller", &cancelled)] {
-                println!("{phrase:?} {name:>18}: {:?}", transcribe(&http, samples, "").await.unwrap());
-            }
-        }
-    }
-
-    // What the chat tells Whisper to expect when the simulator's rover is connected.
-    const PLACES: &str = "Places: red tent, blue tent, fire pit, water tank, charging dock.";
-
     /// Short commands in macOS's voice through the speakers, as Pebble hears them: run it with the simulator going too.
     /// cargo test --release -- --ignored hears_short_commands --nocapture (plays about 30 s out loud)
     #[tokio::test]
@@ -1113,7 +1086,7 @@ mod tests {
     async fn hears_short_commands() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
         let mouth = Arc::new(Mouth::new(&models).unwrap());
-        let (ears, mut heard) = Ears::start(&models, mouth.clone(), PLACES.to_string(), None, None).await.unwrap();
+        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         let commands = [
             "Turn around.",
@@ -1131,17 +1104,64 @@ mod tests {
             let file = std::env::temp_dir().join("ukoo-command.aiff");
             assert!(Command::new("say").args(["-v", "Samantha", "-o"]).arg(&file).arg(command).status().unwrap().success());
             play(file).await;
-            let got = match tokio::time::timeout(Duration::from_secs(4), heard.recv()).await {
-                Ok(Some(Heard::Words { text, .. })) => text,
-                Ok(Some(Heard::Failed(e))) => format!("(failed: {e})"),
-                _ => "(nothing)".to_string(),
+            let (got, unsure) = match tokio::time::timeout(Duration::from_secs(4), heard.recv()).await {
+                Ok(Some(Heard::Words { text, unsure, .. })) => (text, unsure),
+                Ok(Some(Heard::Failed(e))) => (format!("(failed: {e})"), Vec::new()),
+                _ => ("(nothing)".to_string(), Vec::new()),
             };
             let exact = words(&got) == words(command);
             right += usize::from(exact);
-            println!("{} {command:?} heard as {got:?}", if exact { "ok  " } else { "MISS" });
+            // An unsure word gets the Mind a note, and the note is what made it ask "Did you mean the red tent?".
+            let unsure = if unsure.is_empty() { String::new() } else { format!(", unsure of {}", unsure.join(", ")) };
+            println!("{} {command:?} heard as {got:?}{unsure}", if exact { "ok  " } else { "MISS" });
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         println!("{right} of {} heard exactly", commands.len());
+    }
+
+    /// cargo test --release -- --ignored hears_place_names --nocapture: rover commands to the camp's places in Kokoro's
+    /// English voices, clean and under noise 5 dB below the voice: how often Parakeet hears the place name, and what it
+    /// heard when it didn't.
+    #[test]
+    #[ignore]
+    fn hears_place_names() {
+        use sherpa_onnx::{GenerationConfig, LinearResampler};
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let places = ["red tent", "blue tent", "fire pit", "water tank"];
+        let commands = ["Go to the {}.", "Drive to the {}.", "Take me to the {}, please.", "Can you go to the {}?", "Head over to the {} and wait there."];
+        let kokoro = crate::audio::mouth::kokoro(&models.join("tts/kokoro-multi-lang-v1_0"), "model.onnx", 8).unwrap();
+        let resampler = LinearResampler::create(kokoro.sample_rate(), RATE).unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 2001) as f32 / 1000.0 - 1.0
+        };
+        let parakeet = Parakeet::load(&models).unwrap();
+        let (mut clean_right, mut noisy_right, mut n) = (0, 0, 0);
+        // Kokoro's first 28 voices speak English: American and British, women and men.
+        for voice in (0..28).step_by(2) {
+            for (p, place) in places.iter().enumerate() {
+                let text = commands[(voice as usize / 2 + p) % commands.len()].replace("{}", place);
+                let audio = kokoro.generate_with_config(&text, &GenerationConfig { sid: voice, speed: 1.0, ..Default::default() }, None::<fn(&[f32], f32) -> bool>).unwrap();
+                let clean = resampler.resample(audio.samples(), true);
+                resampler.reset();
+                let rms = (clean.iter().map(|x| x * x).sum::<f32>() / clean.len() as f32).sqrt();
+                let loud = rms / 10f32.powf(5.0 / 20.0) * 3f32.sqrt();
+                let noisy: Vec<f32> = clean.iter().map(|x| x + loud * noise()).collect();
+                for (sound, right) in [(&clean, &mut clean_right), (&noisy, &mut noisy_right)] {
+                    let heard = parakeet.hear(sound).unwrap().text;
+                    if format!(" {} ", plain(&heard)).contains(&format!(" {place} ")) {
+                        *right += 1;
+                    } else {
+                        println!("{text:?} heard {heard:?}");
+                    }
+                }
+                n += 1;
+            }
+        }
+        println!("place names heard {clean_right}/{n} clean, {noisy_right}/{n} under noise");
     }
 
     /// Feeds `frames` 10 ms frames at `level` and plays the mouth's part; returns what Pebble did, by frame.
@@ -1171,6 +1191,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_waits_for_someone_already_talking() {
+        let (mut overlap, mut at) = (Overlap::default(), 0);
+        let mut voice = Voice { busy: false, ducked: false, paused: false };
+        talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
+        // They went on after a short pause, and the reply is ready while they're still talking.
+        talk(&mut overlap, &mut voice, &mut at, 20, 0.05, true);
+        voice.busy = true;
+        assert_eq!(talk(&mut overlap, &mut voice, &mut at, 1, 0.05, true), [(0, "pause")], "before it makes a sound");
+        assert!(overlap.onset.is_some(), "their words decide, as when talked over");
+        let (mut overlap, mut at) = (Overlap::default(), 0);
+        let mut voice = Voice { busy: false, ducked: false, paused: false };
+        talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
+        voice.busy = true;
+        assert!(talk(&mut overlap, &mut voice, &mut at, 50, 0.001, false).is_empty(), "a reply starting in quiet just plays");
+    }
+
+    #[test]
     fn talked_over_it_hesitates_pauses_and_carries_on() {
         let (mut overlap, mut at) = (Overlap::default(), 0);
         let mut voice = Voice { busy: false, ducked: false, paused: false };
@@ -1188,7 +1225,7 @@ mod tests {
         talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
 
         // Someone talking over it, with gaps between words: it hesitates, then pauses, and with no words on their way
-        // to Whisper it carries on once they're quiet.
+        // to Parakeet it carries on once they're quiet.
         let mut acts = Vec::new();
         for word in 0..6 {
             let more = talk(&mut overlap, &mut voice, &mut at, 8, 0.07, true);
@@ -1199,7 +1236,7 @@ mod tests {
         assert!(overlap.onset.is_some());
         assert_eq!(talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false), [(58, "carry on")]);
 
-        // With their words on their way to Whisper, it waits for those instead, unless that takes far too long.
+        // With their words on their way to Parakeet, it waits for those instead, unless that takes far too long.
         assert_eq!(talk(&mut overlap, &mut voice, &mut at, 60, 0.07, true), [(9, "duck"), (19, "pause")]);
         overlap.asked.store(true, Ordering::SeqCst);
         assert!(talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false).is_empty());
@@ -1214,15 +1251,6 @@ mod tests {
         assert_eq!(recent.end, 5);
         assert_eq!(recent.since(3), [4.0, 5.0]);
         assert_eq!(recent.since(0), [1.0, 2.0, 3.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    fn drops_what_whisper_repeats() {
-        let looped = "Wait, can you explain? Wait, can you explain? wait can you explain?";
-        assert_eq!(without_repeats(looped), "Wait, can you explain?");
-        assert_eq!(without_repeats(" Yes. No. Yes."), " Yes. No. Yes.");
-        assert_eq!(without_repeats("No trailing stop"), "No trailing stop");
-        assert_eq!(without_repeats("Can you explain it again, more slowly? Can you explain it again, more"), "Can you explain it again, more slowly?");
     }
 
     #[test]
@@ -1254,13 +1282,12 @@ mod tests {
         assert_eq!(finished("Öhm."), Some(false));
         assert_eq!(finished("I think so."), Some(true));
         assert_eq!(finished("Uh-huh."), Some(true));
-    }
-
-    #[test]
-    fn keeps_only_words() {
-        assert_eq!(words_only(" [BLANK_AUDIO]"), "");
-        assert_eq!(words_only("(music) Go to the red tent."), "Go to the red tent.");
-        assert_eq!(words_only("*BOOM*"), "");
+        assert_eq!(finished("Let's talk about"), Some(false), "live, this was answered");
+        assert_eq!(finished("Let's talk about."), Some(false));
+        assert_eq!(finished("I went to the"), Some(false));
+        assert_eq!(finished("What are you talking about?"), Some(true));
+        assert_eq!(finished("Wait, wait, hold on."), Some(true));
+        assert_eq!(finished("Aerodynamics"), None);
     }
 
     #[test]
@@ -1272,59 +1299,6 @@ mod tests {
         let expected = |i: usize| (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin();
         let worst = (1000..15_000).map(|i| (out[i] - expected(i)).abs()).fold(0.0, f32::max);
         assert!(worst < 0.15, "drifted by {worst}");
-    }
-
-    /// cargo test --release -- --ignored hears_a_recording --nocapture (needs macOS's say and whisper-server)
-    #[tokio::test]
-    #[ignore]
-    async fn hears_a_recording() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let samples = said("Hello Pebble. What is two plus three?");
-
-        let vad = VoiceActivityDetector::create(&detector(&models), 30.0).unwrap();
-        let mut resampler = Resampler::new(44_100, RATE as u32);
-        let silence = vec![0.0; 44_100];
-        let mut segments = Vec::new();
-        for piece in samples.chunks(512).chain(silence.chunks(512)) {
-            vad.accept_waveform(&resampler.push(piece));
-            while !vad.is_empty() {
-                if let Some(segment) = vad.front() {
-                    segments.push(segment.samples().to_vec());
-                }
-                vad.pop();
-            }
-        }
-        let http = reqwest::Client::new();
-        let _whisper = start_whisper(&http, &models.join("whisper/ggml-large-v3-turbo.bin")).await.unwrap();
-        let mut heard = Vec::new();
-        for segment in &segments {
-            heard.push(transcribe(&http, segment, "").await.unwrap());
-        }
-        println!("{} segments: {heard:?}", segments.len());
-        assert!(heard.join(" ").to_lowercase().contains("plus"), "heard {heard:?}");
-    }
-
-    /// cargo test --release -- --ignored holds_a_thought --nocapture (needs macOS's say and whisper-server)
-    #[tokio::test]
-    #[ignore]
-    async fn holds_a_thought_that_trails_off() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let http = reqwest::Client::new();
-        let _whisper = start_whisper(&http, &models.join("whisper/ggml-large-v3-turbo.bin")).await.unwrap();
-        for (words, whole) in [
-            ("What is the capital of Kenya?", true),
-            ("Well, um", false),
-            ("I want to attach a router to my drone and", false),
-            ("My sister is getting married and", false),
-            ("And um", false),
-        ] {
-            let mut resampler = Resampler::new(44_100, RATE as u32);
-            let mut samples: Vec<f32> = said(words).chunks(512).flat_map(|piece| resampler.push(piece)).collect();
-            samples.extend(vec![0.0; RATE as usize / 2]);
-            let text = transcribe(&http, &samples, "").await.unwrap();
-            println!("{words:?} heard as {text:?}");
-            assert_eq!(finished(&text).unwrap_or(false), whole, "{words:?} heard as {text:?}");
-        }
     }
 
     #[test]
@@ -1340,68 +1314,6 @@ mod tests {
         guess.paused(20_000, 3000);
         assert!(!guess.ended(20_000, 5400), "they said more after the guess");
         assert!(!guess.ended(30_000, 2000), "no guess since the last piece");
-    }
-
-    /// UKOO_CLIPS=<folder of 16 kHz WAVs> cargo test --release -- --ignored guesses_the_words --nocapture: runs each
-    /// recording through both detectors as the ears do, and compares Whisper on the guess with Whisper on the whole
-    /// piece (needs whisper-server)
-    #[tokio::test]
-    #[ignore]
-    async fn guesses_the_words() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let http = reqwest::Client::new();
-        let _whisper = start_whisper(&http, &models.join("whisper/ggml-large-v3-turbo.bin")).await.unwrap();
-        let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: a folder of recordings"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "wav"))
-            .collect();
-        files.sort();
-        transcribe(&http, &read_wav(&files[0]).unwrap(), "").await.unwrap();
-        let ms = |d: Duration| d.as_millis();
-        let (mut pieces, mut same, mut hear, mut waits) = (0, 0, Vec::new(), Vec::new());
-        for file in &files {
-            for (whole, guessed) in pieces_of(&models, &read_wav(file).unwrap()) {
-                let started = Instant::now();
-                let words = transcribe(&http, &whole, "").await.unwrap();
-                let took = started.elapsed();
-                hear.push(ms(took));
-                pieces += 1;
-                let name = file.file_stem().unwrap().to_string_lossy();
-                let Some((sound, ahead)) = guessed else {
-                    println!("{name}: no guess  {words:?}");
-                    continue;
-                };
-                let started = Instant::now();
-                let guessed = transcribe(&http, &sound, "").await.unwrap();
-                let wait = started.elapsed().saturating_sub(ahead);
-                waits.push(ms(wait));
-                same += usize::from(guessed == words);
-                println!("{name}: Whisper {} ms, guess sent {} ms early, wait {} ms  {words:?}{}", ms(took), ms(ahead), ms(wait), if guessed == words { String::new() } else { format!(" / guess {guessed:?}") });
-            }
-        }
-        let median = |mut v: Vec<u128>| {
-            v.sort_unstable();
-            v.get(v.len() / 2).copied().unwrap_or(0)
-        };
-        println!("{} of {pieces} pieces guessed, {same} with the same words; median Whisper {} ms, median wait with a guess {} ms", waits.len(), median(hear), median(waits));
-    }
-
-    /// What macOS's say makes of `words`, at 44.1 kHz.
-    fn said(words: &str) -> Vec<f32> {
-        let file = std::env::temp_dir().join("ukoo-ears-test.wav");
-        let spoken =
-            Command::new("say").args(["-v", "Samantha", "--data-format=LEF32@44100", "-o"]).arg(&file).arg(words).status().unwrap();
-        assert!(spoken.success());
-        let bytes = std::fs::read(&file).unwrap();
-        let mut at = 12;
-        loop {
-            let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
-            if &bytes[at..at + 4] == b"data" {
-                break bytes[at + 8..at + 8 + size].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
-            }
-            at += 8 + size + (size & 1);
-        }
     }
 
     #[test]

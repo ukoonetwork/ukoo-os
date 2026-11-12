@@ -65,8 +65,8 @@ mod tests {
     use sherpa_onnx::VoiceActivityDetector;
 
     use super::*;
-    use crate::ears::{self, Resampler};
-    use crate::mouth::Mouth;
+    use crate::audio::ears::{self, Resampler};
+    use crate::audio::mouth::Mouth;
 
     const READING: &[&str] = &[
         "Quantum computers use qubits instead of ordinary bits.",

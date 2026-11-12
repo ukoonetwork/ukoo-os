@@ -3,21 +3,28 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+
+use crate::memory::vault::{self, Files, MemoryKey, Sealer};
 
 /// Seconds of silence that end a conversation.
 pub const CONVERSATION_GAP: i64 = 15 * 60;
 /// A conversation that begins less than this after the one before went quiet gets its last turns as history.
 pub const CARRY_OVER: i64 = 2 * 60 * 60;
-/// Past this, the least recently used conversations keep their summaries and lose their transcripts. An hour
-/// of talk a day takes about 25 years to fill it.
-pub const SIZE_CAP: u64 = 1 << 30;
-const SCHEMA_VERSION: i64 = 2;
+/// The setting that names the model that wrote the memory's vectors: another model's can't be compared with them.
+pub const EMBEDDER: &str = "embedder";
+/// What Pebble keeps in mind about the person it talks with most, as a JSON list of lines written from the facts.
+pub const PROFILE: &str = "profile";
+
+/// A file at version n has had the first n steps; each runs once, in order.
+const MIGRATIONS: [fn(&Connection) -> rusqlite::Result<()>; 4] = [to_v1, to_v2, to_v3, to_v4];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 // Times are Unix seconds; vectors are little-endian f32s. A conversation is 'full' while it keeps its
-// transcript, 'summary' once the size cap has cut it down.
-const SCHEMA: &str = "
+// transcript, 'summary' once the size cap has cut it down. This is version 1 as the first memories were written.
+const V1: &str = "
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY,
     started_at INTEGER NOT NULL,
@@ -48,14 +55,68 @@ CREATE TABLE IF NOT EXISTS facts (
     last_used_at INTEGER,
     use_count INTEGER NOT NULL DEFAULT 0,
     replaced_by INTEGER REFERENCES facts (id) ON DELETE SET NULL,
-    embedding BLOB,
-    raised_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS settings (
-    name TEXT PRIMARY KEY,
-    value TEXT NOT NULL
+    embedding BLOB
 );
 ";
+
+fn to_v1(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(V1)
+}
+
+/// When chatty mode last raised each fact. Settings arrived a week earlier without a version, so a file at 1 may lack them.
+fn to_v2(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+         ALTER TABLE facts ADD COLUMN raised_at INTEGER;",
+    )
+}
+
+/// Each turn's mood, and which embedder wrote the vectors.
+fn to_v3(conn: &Connection) -> rusqlite::Result<()> {
+    // A build from 10 Nov added it to files it left at version 2.
+    if !has_column(conn, "turns", "mood")? {
+        conn.execute_batch("ALTER TABLE turns ADD COLUMN mood TEXT")?;
+    }
+    // embeddinggemma is the only embedder Pebble has written vectors with.
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (name, value) SELECT ?1, 'embeddinggemma'
+         WHERE EXISTS (SELECT 1 FROM conversations WHERE embedding IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM facts WHERE embedding IS NOT NULL)",
+        [EMBEDDER],
+    )?;
+    // Facts of a conversation forgotten before forgetting took its facts too.
+    conn.execute("DELETE FROM facts WHERE conversation_id IS NULL", [])?;
+    Ok(())
+}
+
+/// When a rule told for the day ends, in Unix seconds; none for one kept for good.
+fn to_v4(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("ALTER TABLE facts ADD COLUMN ends_at INTEGER")
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", [table, column], |r| r.get(0))
+}
+
+fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// Brings the file to SCHEMA_VERSION, taking the write lock first so two ukoos opening it at once can't both migrate.
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = user_version(&tx)?;
+    if version > SCHEMA_VERSION {
+        bail!("this memory file was written by a newer ukoo (schema {version}); update ukoo-engine");
+    }
+    let done = usize::try_from(version).with_context(|| format!("the memory file says it's at schema {version}"))?;
+    for step in &MIGRATIONS[done..] {
+        step(&tx)?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
 
 const CONVERSATION: &str = "
 SELECT c.id, c.started_at, c.ended_at, c.form, c.summary, c.gist, c.last_used_at, c.use_count,
@@ -66,6 +127,8 @@ pub struct Store {
     conn: Connection,
     /// The folder the memory file is in; none for a memory that's never written down.
     dir: Option<PathBuf>,
+    /// Seals the files kept beside an encrypted memory.
+    sealer: Option<Sealer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +142,22 @@ impl Speaker {
         match self {
             Speaker::Person => "person",
             Speaker::Ukoo => "ukoo",
+        }
+    }
+}
+
+impl ToSql for Speaker {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(self.as_str().into())
+    }
+}
+
+impl FromSql for Speaker {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "person" => Ok(Speaker::Person),
+            "ukoo" => Ok(Speaker::Ukoo),
+            other => Err(FromSqlError::Other(format!("unknown speaker {other:?}").into())),
         }
     }
 }
@@ -114,6 +193,10 @@ pub struct Fact {
     pub evidence: String,
     pub created_at: i64,
     pub replaced_by: Option<i64>,
+    /// The conversation it was learned in.
+    pub conversation: Option<i64>,
+    /// When a rule told for the day ends.
+    pub ends_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,35 +221,61 @@ pub struct Memory {
 }
 
 impl Store {
+    /// Opens a memory file, plain or encrypted, with its key from the keychain when it's encrypted; a new file starts
+    /// plain. Pebble itself opens its memory through `vault::open`, which keeps it encrypted.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, vault::stored_key(path)?.as_ref())
+    }
+
+    /// Opens a memory file encrypted with `key`, or plain with none.
+    pub fn open_with(path: &Path, key: Option<&MemoryKey>) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        // WAL lets `ukoo memory` read while a chat is writing.
-        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        Self::setup(conn, path.parent().map(Path::to_path_buf))
+        if let Some(key) = key {
+            conn.pragma_update(None, "key", key.database().as_str())?;
+        }
+        // WAL lets `ukoo memory` read while a chat is writing. This first read is also where a wrong key shows.
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).map_err(|e| match e.sqlite_error_code() {
+            Some(ErrorCode::NotADatabase) if key.is_some() => anyhow!("{} doesn't open with this key", path.display()),
+            _ => anyhow::Error::from(e).context(format!("opening {}", path.display())),
+        })?;
+        Self::setup(conn, path.parent().map(Path::to_path_buf), key.map(MemoryKey::sealer))
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
-        Self::setup(Connection::open_in_memory()?, None)
+        Self::setup(Connection::open_in_memory()?, None, None)
     }
 
-    fn setup(conn: Connection, dir: Option<PathBuf>) -> Result<Self> {
+    fn setup(mut conn: Connection, dir: Option<PathBuf>, sealer: Option<Sealer>) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
-            bail!("this memory file was written by a newer ukoo (schema {version}); update ukoo-engine");
+        // Deleted rows are overwritten, so what's forgotten can't be read back out of the file.
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        if user_version(&conn)? != SCHEMA_VERSION {
+            migrate(&mut conn)?;
         }
-        conn.execute_batch(SCHEMA)?;
-        let raised: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('facts') WHERE name = 'raised_at'", [], |r| r.get(0))?;
-        if raised == 0 {
-            conn.execute_batch("ALTER TABLE facts ADD COLUMN raised_at INTEGER")?;
-        }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(Self { conn, dir })
+        Ok(Self { conn, dir, sealer })
+    }
+
+    /// The files kept beside the memory, sealed when it's encrypted; none for a memory that's never written down.
+    pub fn files(&self) -> Option<Files> {
+        self.dir.clone().map(|dir| Files::new(dir, self.sealer.clone()))
+    }
+
+    /// For export and import, which attach another database to this one.
+    pub(super) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Runs `write` as one transaction: all of it lands, or none of it does. Not for nesting.
+    pub fn atomically<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let done = write()?;
+        tx.commit()?;
+        Ok(done)
     }
 
     /// Where what people said is kept as sound, next to the memory file, when it's kept (see `speech`).
@@ -203,6 +312,11 @@ impl Store {
             "INSERT INTO settings (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
             params![name, value],
         )?;
+        Ok(())
+    }
+
+    pub fn remove_setting(&self, name: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM settings WHERE name = ?1", [name])?;
         Ok(())
     }
 
@@ -271,7 +385,7 @@ impl Store {
     pub fn add_turn(&self, conversation: i64, at: i64, speaker: Speaker, text: &str, actions: Option<&str>) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO turns (conversation_id, at, speaker, text, actions) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![conversation, at, speaker.as_str(), text, actions],
+            params![conversation, at, speaker, text, actions],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -279,7 +393,7 @@ impl Store {
     /// Rewrites the conversation's last turn, when it's Pebble's, to what was actually said of it; drops it when
     /// nothing was.
     pub fn cut_last_reply(&self, conversation: i64, said: Option<&str>) -> Result<()> {
-        let last: Option<(i64, String)> = self
+        let last: Option<(i64, Speaker)> = self
             .conn
             .query_row(
                 "SELECT id, speaker FROM turns WHERE conversation_id = ?1 ORDER BY at DESC, id DESC LIMIT 1",
@@ -287,9 +401,7 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if let Some((id, speaker)) = last
-            && speaker == Speaker::Ukoo.as_str()
-        {
+        if let Some((id, Speaker::Ukoo)) = last {
             match said {
                 Some(said) => self.conn.execute("UPDATE turns SET text = ?1 WHERE id = ?2", params![said, id])?,
                 // What it did still happened. With a hushed "Goodnight" deleted, its "sleep" looked unanswered, and
@@ -349,13 +461,7 @@ impl Store {
     fn query_turns(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Turn>> {
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params, |row| {
-            let speaker: String = row.get(1)?;
-            Ok(Turn {
-                at: row.get(0)?,
-                speaker: if speaker == "ukoo" { Speaker::Ukoo } else { Speaker::Person },
-                text: row.get(2)?,
-                actions: row.get(3)?,
-            })
+            Ok(Turn { at: row.get(0)?, speaker: row.get(1)?, text: row.get(2)?, actions: row.get(3)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -378,6 +484,28 @@ impl Store {
             "UPDATE conversations SET summary = ?2, gist = ?3, embedding = ?4 WHERE id = ?1",
             params![id, summary, gist, (!vectors.is_empty()).then(|| to_blob(vectors))],
         )?;
+        Ok(())
+    }
+
+    /// Each memory with vectors, and what they were made from: a conversation's gist and summary, or a fact's words.
+    pub fn embedded(&self) -> Result<Vec<(MemoryId, String, Option<String>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT 'c', id, COALESCE(gist, ''), summary FROM conversations WHERE embedding IS NOT NULL
+             UNION ALL SELECT 'f', id, text, NULL FROM facts WHERE embedding IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id = if r.get::<_, String>(0)? == "c" { MemoryId::Conversation(r.get(1)?) } else { MemoryId::Fact(r.get(1)?) };
+            Ok((id, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_vectors(&self, id: MemoryId, vectors: &[f32]) -> Result<()> {
+        let (sql, id) = match id {
+            MemoryId::Conversation(id) => ("UPDATE conversations SET embedding = ?2 WHERE id = ?1", id),
+            MemoryId::Fact(id) => ("UPDATE facts SET embedding = ?2 WHERE id = ?1", id),
+        };
+        self.conn.execute(sql, params![id, to_blob(vectors)])?;
         Ok(())
     }
 
@@ -442,12 +570,32 @@ impl Store {
         Ok(())
     }
 
-    /// Facts or preferences nothing has replaced, with their vectors.
-    pub fn current_facts(&self, kind: &str) -> Result<Vec<(i64, String, Vec<f32>)>> {
+    /// A rule told for the day ends at `at`.
+    pub fn end_at(&self, id: i64, at: i64) -> Result<()> {
+        self.conn.execute("UPDATE facts SET ends_at = ?2 WHERE id = ?1", [id, at])?;
+        Ok(())
+    }
+
+    /// Facts or preferences nothing has replaced and still on at `now`, with their vectors and when a rule for the day ends.
+    pub fn current_facts(&self, kind: &str, now: i64) -> Result<Vec<(i64, String, Vec<f32>, Option<i64>)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, text, embedding FROM facts WHERE kind = ?1 AND replaced_by IS NULL AND embedding IS NOT NULL",
+            "SELECT id, text, embedding, ends_at FROM facts
+             WHERE kind = ?1 AND replaced_by IS NULL AND embedding IS NOT NULL AND (ends_at IS NULL OR ends_at > ?2)",
         )?;
-        let rows = stmt.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, from_blob(&r.get::<_, Vec<u8>>(2)?))))?;
+        let rows = stmt.query_map(params![kind, now], |r| Ok((r.get(0)?, r.get(1)?, from_blob(&r.get::<_, Vec<u8>>(2)?), r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a rule told for the day is still on at `now`.
+    pub fn rules_for_today(&self, now: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM facts WHERE kind = 'preference' AND replaced_by IS NULL AND ends_at > ?1)";
+        Ok(self.conn.query_row(sql, [now], |r| r.get(0))?)
+    }
+
+    /// When the lines that made rules during `conversation` were said.
+    pub fn rules_told(&self, conversation: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT created_at FROM facts WHERE kind = 'preference' AND conversation_id = ?1")?;
+        let rows = stmt.query_map([conversation], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -468,50 +616,24 @@ impl Store {
         Ok(())
     }
 
-    /// The newest `limit` preferences nothing has replaced, oldest first.
+    /// The newest `limit` preferences nothing has replaced and still on now, oldest first.
     pub fn preferences(&self, limit: usize) -> Result<Vec<String>> {
+        self.preferences_at(limit, jiff::Timestamp::now().as_second())
+    }
+
+    /// The preferences still on at `now`, as the system prompt lists them: a rule told for the day says so.
+    pub fn preferences_at(&self, limit: usize, now: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT text FROM (SELECT id, text FROM facts WHERE kind = 'preference' AND replaced_by IS NULL
-                               ORDER BY id DESC LIMIT ?1)
+            "SELECT text, ends_at FROM (SELECT id, text, ends_at FROM facts
+                                        WHERE kind = 'preference' AND replaced_by IS NULL AND (ends_at IS NULL OR ends_at > ?2)
+                                        ORDER BY id DESC LIMIT ?1)
              ORDER BY id",
         )?;
-        let rows = stmt.query_map([limit as i64], |r| r.get(0))?;
+        let rows = stmt.query_map(params![limit as i64, now], |r| {
+            let (text, ends): (String, Option<i64>) = (r.get(0)?, r.get(1)?);
+            Ok(if ends.is_some() { format!("Today: {text}") } else { text })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Bytes the file's contents take up: what it would shrink to after a VACUUM.
-    pub fn used_bytes(&self) -> Result<u64> {
-        let pragma = |name: &str| self.conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
-        Ok(((pragma("page_count")? - pragma("freelist_count")?) * pragma("page_size")?) as u64)
-    }
-
-    /// Past `cap`, cuts transcripts down to their summaries, least recently used first, until a tenth of the cap
-    /// is free again; returns how many it cut. Conversations still waiting for a summary keep theirs.
-    pub fn keep_under(&self, cap: u64) -> Result<usize> {
-        if self.used_bytes()? <= cap {
-            return Ok(0);
-        }
-        let mut cut = 0;
-        while self.used_bytes()? > cap / 10 * 9 {
-            let next: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT id FROM conversations WHERE form = 'full' AND ended_at IS NOT NULL AND summary IS NOT NULL
-                     ORDER BY COALESCE(last_used_at, ended_at), id LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(id) = next else {
-                break;
-            };
-            self.conn.execute("DELETE FROM turns WHERE conversation_id = ?1", [id])?;
-            self.conn.execute("UPDATE conversations SET form = 'summary' WHERE id = ?1", [id])?;
-            self.forget_speech(id)?;
-            cut += 1;
-        }
-        self.conn.execute_batch("VACUUM")?;
-        Ok(cut)
     }
 
     /// When the most recent finished conversation, other than `except`, began and ended.
@@ -544,7 +666,8 @@ impl Store {
     /// Newest first, replaced ones included.
     pub fn facts(&self, limit: usize) -> Result<Vec<Fact>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, kind, text, evidence, created_at, replaced_by FROM facts ORDER BY created_at DESC, id DESC LIMIT ?1",
+            "SELECT id, kind, text, evidence, created_at, replaced_by, conversation_id, ends_at FROM facts
+             ORDER BY created_at DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit as i64], |r| {
             Ok(Fact {
@@ -554,6 +677,8 @@ impl Store {
                 evidence: r.get(3)?,
                 created_at: r.get(4)?,
                 replaced_by: r.get(5)?,
+                conversation: r.get(6)?,
+                ends_at: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -563,7 +688,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, kind, text, evidence, created_at, replaced_by FROM facts WHERE id = ?1",
+                "SELECT id, kind, text, evidence, created_at, replaced_by, conversation_id, ends_at FROM facts WHERE id = ?1",
                 [id],
                 |r| {
                     Ok(Fact {
@@ -573,23 +698,50 @@ impl Store {
                         evidence: r.get(3)?,
                         created_at: r.get(4)?,
                         replaced_by: r.get(5)?,
+                        conversation: r.get(6)?,
+                        ends_at: r.get(7)?,
                     })
                 },
             )
             .optional()?)
     }
 
-    /// Deletes it for good; a conversation takes its turns and their sound with it. False if there was nothing to
-    /// delete.
-    pub fn forget(&self, id: MemoryId) -> Result<bool> {
-        let deleted = match id {
-            MemoryId::Conversation(id) => {
-                self.forget_speech(id)?;
-                self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?
+    /// Deletes it for good: a conversation with its turns, sound and facts, a fact with the versions it replaced, and the
+    /// profile when any fact goes. None if there was nothing to delete, otherwise how many facts went.
+    pub fn forget(&self, id: MemoryId) -> Result<Option<usize>> {
+        let (found, facts) = self.atomically(|| {
+            let (found, facts) = match id {
+                MemoryId::Conversation(id) => {
+                    // Its facts quote what was said in it; the schema's ON DELETE would only unlink them.
+                    let facts = self.conn.execute("DELETE FROM facts WHERE conversation_id = ?1", [id])?;
+                    (self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0, facts)
+                }
+                // The versions it replaced go with it: they say the same thing, older.
+                MemoryId::Fact(id) => {
+                    let facts = self.conn.execute(
+                        "WITH RECURSIVE versions (id) AS (
+                             SELECT id FROM facts WHERE id = ?1
+                             UNION SELECT f.id FROM facts f JOIN versions v ON f.replaced_by = v.id)
+                         DELETE FROM facts WHERE id IN (SELECT id FROM versions)",
+                        [id],
+                    )?;
+                    (facts > 0, facts)
+                }
+            };
+            if facts > 0 {
+                self.remove_setting(PROFILE)?;
             }
-            MemoryId::Fact(id) => self.conn.execute("DELETE FROM facts WHERE id = ?1", [id])?,
-        };
-        Ok(deleted > 0)
+            Ok((found, facts))
+        })?;
+        if !found {
+            return Ok(None);
+        }
+        // secure_delete has zeroed the pages in the file; this takes their older copies out of the WAL.
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        if let MemoryId::Conversation(id) = id {
+            self.forget_speech(id)?;
+        }
+        Ok(Some(facts))
     }
 }
 
@@ -645,30 +797,182 @@ impl FromStr for MemoryId {
 mod tests {
     use super::*;
 
-    #[test]
-    fn opens_a_memory_from_before_raised_at() {
-        let path = std::env::temp_dir().join(format!("ukoo-v1-{}.sqlite", std::process::id()));
+    /// A memory file as a ukoo at schema `version` left it: one conversation, its turn and a fact from it.
+    fn old_memory(name: &str, version: usize) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ukoo-{name}-{}.sqlite", std::process::id()));
+        remove(&path);
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(&SCHEMA.replace(",\n    raised_at INTEGER", "")).unwrap();
-        conn.pragma_update(None, "user_version", 1).unwrap();
-        conn.execute(
-            "INSERT INTO facts (kind, text, evidence, created_at) VALUES ('fact', 'Otieno takes milk.', 'takes milk', 5)",
-            [],
+        for step in &MIGRATIONS[..version] {
+            step(&conn).unwrap();
+        }
+        conn.pragma_update(None, "user_version", version as i64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, started_at) VALUES (1, 0);
+             INSERT INTO turns (conversation_id, at, speaker, text) VALUES (1, 1, 'person', 'Otieno takes milk.');
+             INSERT INTO facts (kind, text, evidence, conversation_id, created_at)
+             VALUES ('fact', 'Otieno takes milk.', 'takes milk', 1, 5);",
         )
         .unwrap();
-        drop(conn);
+        path
+    }
 
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.facts_to_raise(0).unwrap(), [(1, "Otieno takes milk.".to_string(), 5)]);
-        drop(store);
-        let store = Store::open(&path).unwrap();
-        store.mark_raised(1, 100).unwrap();
-        assert!(store.facts_to_raise(100).unwrap().is_empty());
-        assert_eq!(store.facts_to_raise(101).unwrap().len(), 1);
-        drop(store);
+    fn remove(path: &Path) {
         for end in ["", "-wal", "-shm"] {
             std::fs::remove_file(format!("{}{end}", path.display())).ok();
         }
+    }
+
+    #[test]
+    fn brings_every_older_memory_up_to_date() {
+        for version in 1..MIGRATIONS.len() {
+            let path = old_memory(&format!("v{version}"), version);
+            let store = Store::open(&path).unwrap();
+            assert_eq!(user_version(&store.conn).unwrap(), SCHEMA_VERSION);
+            assert_eq!(store.facts_to_raise(0).unwrap(), [(1, "Otieno takes milk.".to_string(), 5)], "from v{version}");
+            store.mark_raised(1, 100).unwrap();
+            assert!(store.facts_to_raise(100).unwrap().is_empty());
+            store.set_setting("voice_speed", "0.8").unwrap();
+            drop(store);
+            remove(&path);
+        }
+    }
+
+    #[test]
+    fn takes_a_memory_left_at_two_with_its_mood_column() {
+        let path = old_memory("moody", 2);
+        Connection::open(&path).unwrap().execute_batch("ALTER TABLE turns ADD COLUMN mood TEXT").unwrap();
+        drop(Store::open(&path).unwrap());
+        remove(&path);
+    }
+
+    #[test]
+    fn migrating_drops_the_facts_of_forgotten_conversations_and_names_the_embedder() {
+        let path = old_memory("orphans", 2);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE facts SET embedding = x'0000803f';
+                 INSERT INTO facts (kind, text, evidence, created_at) VALUES ('fact', 'Baraka is back.', 'he is back', 7);",
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        let left: Vec<String> = store.facts(10).unwrap().into_iter().map(|f| f.text).collect();
+        assert_eq!(left, ["Otieno takes milk."]);
+        assert_eq!(store.setting(EMBEDDER).unwrap().as_deref(), Some("embeddinggemma"));
+        drop(store);
+        remove(&path);
+    }
+
+    #[test]
+    fn refuses_a_memory_from_a_newer_ukoo() {
+        let path = old_memory("newer", MIGRATIONS.len());
+        Connection::open(&path).unwrap().pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        assert!(Store::open(&path).is_err());
+        remove(&path);
+    }
+
+    #[test]
+    fn forgetting_leaves_no_trace_in_the_file() {
+        let path = std::env::temp_dir().join(format!("ukoo-trace-{}.sqlite", std::process::id()));
+        remove(&path);
+        let store = Store::open(&path).unwrap();
+        let id = store.start_conversation(0).unwrap();
+        store.add_turn(id, 1, Speaker::Person, "My locker code is zebra-4471.", None).unwrap();
+        store.add_fact("fact", "The locker code is zebra-4471.", "locker code is zebra-4471", id, 1, &[1.0]).unwrap();
+        store.forget(MemoryId::Conversation(id)).unwrap();
+        for end in ["", "-wal"] {
+            let bytes = std::fs::read(format!("{}{end}", path.display())).unwrap_or_default();
+            assert!(!bytes.windows(10).any(|w| w == b"zebra-4471"), "still in the memory{end} file");
+        }
+        drop(store);
+        remove(&path);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let store = Store::in_memory().unwrap();
+        let id = store.start_conversation(0).unwrap();
+        let failed: Result<()> = store.atomically(|| {
+            store.set_summary(id, "A summary.", "a gist", &[1.0])?;
+            bail!("the Mind went away")
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.conversation(id).unwrap().unwrap().summary, None);
+    }
+
+    #[test]
+    fn forgetting_a_conversation_takes_its_facts() {
+        let store = Store::in_memory().unwrap();
+        let first = store.start_conversation(0).unwrap();
+        let second = store.start_conversation(100).unwrap();
+        let old = store.add_fact("fact", "Otieno takes no sugar.", "no sugar", first, 5, &[1.0]).unwrap();
+        let new = store.add_fact("fact", "Otieno takes two sugars.", "two sugars now", second, 105, &[1.0]).unwrap();
+        store.replace_fact(old, new).unwrap();
+        store.set_setting(PROFILE, r#"["Otieno takes two sugars."]"#).unwrap();
+        let empty = store.start_conversation(200).unwrap();
+        assert_eq!(store.forget(MemoryId::Conversation(empty)).unwrap(), Some(0));
+        assert!(store.setting(PROFILE).unwrap().is_some(), "nothing it was written from went");
+
+        assert_eq!(store.forget(MemoryId::Conversation(second)).unwrap(), Some(1));
+        let left: Vec<(i64, Option<i64>)> = store.facts(10).unwrap().into_iter().map(|f| (f.id, f.replaced_by)).collect();
+        assert_eq!(left, [(old, None)], "what was said elsewhere stays, and is current again");
+        assert_eq!(store.setting(PROFILE).unwrap(), None, "the profile written from it goes");
+    }
+
+    #[test]
+    fn forgetting_a_fact_takes_the_versions_it_replaced() {
+        let chain = || {
+            let store = Store::in_memory().unwrap();
+            let c = store.start_conversation(0).unwrap();
+            let ids: Vec<i64> = ["no sugar", "one sugar", "two sugars"]
+                .iter()
+                .enumerate()
+                .map(|(i, sugar)| store.add_fact("fact", &format!("Otieno takes {sugar}."), sugar, c, i as i64, &[1.0]).unwrap())
+                .collect();
+            store.replace_fact(ids[0], ids[1]).unwrap();
+            store.replace_fact(ids[1], ids[2]).unwrap();
+            (store, ids)
+        };
+        let (store, ids) = chain();
+        assert_eq!(store.forget(MemoryId::Fact(ids[2])).unwrap(), Some(3), "the newest takes all three");
+        assert!(store.facts(10).unwrap().is_empty());
+        let (store, ids) = chain();
+        assert_eq!(store.forget(MemoryId::Fact(ids[1])).unwrap(), Some(2), "an older one takes only those before it");
+        let left: Vec<(i64, Option<i64>)> = store.facts(10).unwrap().into_iter().map(|f| (f.id, f.replaced_by)).collect();
+        assert_eq!(left, [(ids[2], None)]);
+    }
+
+    #[test]
+    fn an_encrypted_memory_holds_no_plain_words() {
+        let path = std::env::temp_dir().join(format!("ukoo-encrypted-{}.sqlite", std::process::id()));
+        remove(&path);
+        let key = MemoryKey::new();
+        let store = Store::open_with(&path, Some(&key)).unwrap();
+        let version: String = store.conn.query_row("PRAGMA cipher_version", [], |r| r.get(0)).unwrap();
+        assert!(version.starts_with('4'), "SQLCipher {version}");
+        let id = store.start_conversation(0).unwrap();
+        store.add_turn(id, 1, Speaker::Person, "My locker code is zebra-4471.", None).unwrap();
+        drop(store);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3") && !bytes.windows(10).any(|w| w == b"zebra-4471"));
+        assert_eq!(Store::open_with(&path, Some(&key)).unwrap().turns(id).unwrap()[0].text, "My locker code is zebra-4471.");
+        assert!(Store::open_with(&path, Some(&MemoryKey::new())).is_err(), "another key");
+        assert!(Store::open_with(&path, None).is_err(), "no key");
+        remove(&path);
+    }
+
+
+    #[test]
+    fn an_old_plain_memory_is_encrypted_then_brought_up_to_date() {
+        let folder = vault::test_folder("old-plain");
+        let path = folder.join("memory.sqlite");
+        std::fs::rename(old_memory("old-plain", 1), &path).unwrap();
+        let store = vault::open_with(&path, &vault::FakeKeys::default(), false).unwrap();
+        assert_eq!(user_version(&store.conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.facts_to_raise(0).unwrap(), [(1, "Otieno takes milk.".to_string(), 5)]);
+        drop(store);
+        assert_eq!(vault::encrypted(&path).unwrap(), Some(true));
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]
@@ -777,7 +1081,7 @@ mod tests {
         let new = store.add_fact("fact", "Otieno takes two sugars.", "two sugars now", id, 9, &[0.8, 0.6]).unwrap();
         store.add_fact("preference", "Keep answers short.", "keep it short", id, 9, &[0.0, 1.0]).unwrap();
         store.replace_fact(old, new).unwrap();
-        let current: Vec<i64> = store.current_facts("fact").unwrap().into_iter().map(|(id, ..)| id).collect();
+        let current: Vec<i64> = store.current_facts("fact", 10).unwrap().into_iter().map(|(id, ..)| id).collect();
         assert_eq!(current, [new]);
         assert_eq!(store.preferences(10).unwrap(), ["Keep answers short."]);
         let recalled: Vec<MemoryId> = store.memories(None).unwrap().into_iter().map(|m| m.id).collect();
@@ -785,29 +1089,19 @@ mod tests {
     }
 
     #[test]
-    fn the_size_cap_cuts_the_least_used_transcripts_first() {
+    fn a_rule_for_the_day_ends() {
         let store = Store::in_memory().unwrap();
-        let long = "word ".repeat(4_000);
-        let ids: Vec<i64> = (0..3)
-            .map(|i| {
-                let id = store.start_conversation(i * 1_000).unwrap();
-                talk(&store, id, i * 1_000, &[&long, &long]);
-                store.end_conversation(id).unwrap();
-                store.set_summary(id, "A summary.", "a gist", &[1.0]).unwrap();
-                id
-            })
-            .collect();
-        // The oldest conversation was recalled lately, so the next oldest goes first.
-        store.mark_used(&[MemoryId::Conversation(ids[0])], 5_000).unwrap();
-        let before = store.used_bytes().unwrap();
-        assert_eq!(store.keep_under(before).unwrap(), 0);
-
-        assert_eq!(store.keep_under(before / 6 * 5).unwrap(), 1);
-        let form = |id| store.conversation(id).unwrap().unwrap().form;
-        assert_eq!([form(ids[0]), form(ids[1]), form(ids[2])], ["full", "summary", "full"]);
-        assert!(store.turns(ids[1]).unwrap().is_empty());
-        assert!(store.used_bytes().unwrap() < before / 6 * 5);
-        assert_eq!(store.conversation(ids[1]).unwrap().unwrap().summary.as_deref(), Some("A summary."));
+        let id = store.start_conversation(0).unwrap();
+        store.add_fact("preference", "Keep answers short.", "keep it short", id, 1, &[1.0, 0.0]).unwrap();
+        let today = store.add_fact("preference", "No work talk.", "no work talk today", id, 2, &[0.0, 1.0]).unwrap();
+        store.end_at(today, 100).unwrap();
+        assert_eq!(store.preferences_at(10, 99).unwrap(), ["Keep answers short.", "Today: No work talk."]);
+        assert!(store.rules_for_today(99).unwrap());
+        assert_eq!(store.preferences_at(10, 100).unwrap(), ["Keep answers short."]);
+        assert!(!store.rules_for_today(100).unwrap());
+        assert_eq!(store.current_facts("preference", 100).unwrap().len(), 1, "an ended rule is nothing to compare with");
+        assert_eq!(store.rules_told(id).unwrap(), [1, 2]);
+        assert_eq!(store.fact(today).unwrap().unwrap().ends_at, Some(100));
     }
 
     #[test]
@@ -824,9 +1118,9 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let id = store.start_conversation(0).unwrap();
         talk(&store, id, 0, &["Remember this.", "I will."]);
-        assert!(store.forget(MemoryId::Conversation(id)).unwrap());
+        assert_eq!(store.forget(MemoryId::Conversation(id)).unwrap(), Some(0));
         assert!(store.turns(id).unwrap().is_empty());
-        assert!(!store.forget(MemoryId::Conversation(id)).unwrap());
+        assert_eq!(store.forget(MemoryId::Conversation(id)).unwrap(), None);
     }
 
     #[test]

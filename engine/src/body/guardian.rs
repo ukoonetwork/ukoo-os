@@ -3,7 +3,7 @@
 //! rover link watches the position while it moves, and "stop" from the keyword detector halts it at once. A say/do
 //! check catches replies that claim an action they don't take.
 
-use crate::skills::{DriveDirection, Skill, TurnDirection};
+use crate::mind::skills::{DriveDirection, Skill, TurnDirection};
 
 /// Where a body is on its map: metres, and radians from the x axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -191,10 +191,39 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
     None
 }
 
+/// Whether `actions` move the body while a question in `say` asks where to: it names one of the body's `places`
+/// ("Did you mean the red tent?") or the way a drive or a turn goes. The reply is already spoken, so the move is what
+/// can wait. A stop never waits: stopping is always safe.
+pub fn asks_about(say: &str, actions: &[Skill], places: &[&str]) -> bool {
+    if !actions.iter().any(|skill| matches!(skill, Skill::DriveTo { .. } | Skill::Drive { .. } | Skill::Turn { .. })) {
+        return false;
+    }
+    let mut named: Vec<String> = places.iter().flat_map(|&place| spoken(place)).collect();
+    named.extend(actions.iter().filter_map(|skill| match skill {
+        Skill::Drive { direction: DriveDirection::Forward, .. } => Some("forward".to_string()),
+        Skill::Drive { direction: DriveDirection::Back, .. } => Some("back".to_string()),
+        Skill::Turn { direction: TurnDirection::Left, .. } => Some("left".to_string()),
+        Skill::Turn { direction: TurnDirection::Right, .. } => Some("right".to_string()),
+        _ => None,
+    }));
+    say.split_inclusive(['.', '!', '?', '\n'])
+        .filter(|sentence| sentence.trim_end().ends_with('?'))
+        .map(|question| format!(" {} ", question.to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '\'', " ")))
+        .any(|question| named.iter().any(|words| question.contains(&format!(" {words} "))))
+}
+
+/// How a person names a place of the body's: "red_tent" is "red tent", and the person talking is "you".
+fn spoken(place: &str) -> Vec<String> {
+    match place {
+        "user" => vec!["to you".into(), "come over".into()],
+        place => vec![place.replace('_', " ").to_lowercase()],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::LookDirection;
+    use crate::mind::skills::LookDirection;
 
     fn rules() -> Rules {
         Rules {
@@ -271,5 +300,24 @@ mod tests {
         for nothing in ["Going to the gym is good for you.", "Turning 30 is fun.", "Heading to the red tent?", "Let me see, Tuesday.", "Looking forward to it."] {
             assert_eq!(unkept(nothing, &[], &places, &all), None, "{nothing}");
         }
+    }
+
+    #[test]
+    fn sees_a_question_about_the_move() {
+        let places = ["red_tent", "blue_tent", "water_tank", "user"];
+        let red = [Skill::DriveTo { target: "red_tent".into() }];
+        // What the Mind said on 10 Nov to "Go to the red tan.", with the unsure note and without it.
+        assert!(asks_about("Did you mean the red tent?", &red, &places));
+        assert!(asks_about("Did you mean the blue tent? I'll go there.", &[Skill::DriveTo { target: "blue_tent".into() }], &places));
+        assert!(!asks_about("Sure, I'll go to the red tent.", &red, &places));
+        assert!(asks_about("Did you mean the blue tent?", &red, &places), "unsure where, so not yet");
+        assert!(!asks_about("Heading to the red tent. Want me to wait there?", &red, &places), "the question isn't about where");
+        assert!(asks_about("Want me to come over to you?", &[Skill::DriveTo { target: "user".into() }], &places));
+        let left = [Skill::Turn { direction: TurnDirection::Left, degrees: 90 }];
+        assert!(asks_about("Left, or right?", &left, &places));
+        assert!(!asks_about("Turning left. Anything else?", &left, &places));
+        assert!(asks_about("Forward? How far?", &[Skill::Drive { direction: DriveDirection::Forward, meters: 0.5 }], &places));
+        assert!(!asks_about("Did you mean the red tent?", &[Skill::Stop {}], &places), "a stop never waits");
+        assert!(!asks_about("Did you mean the red tent?", &[], &places), "nothing to wait");
     }
 }

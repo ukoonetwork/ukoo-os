@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,24 +14,29 @@ use sherpa_onnx::{
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 
-use crate::skills::Speed;
+use crate::talk::flourish::Flourish;
+use crate::audio::melody::{CALM, Ending};
+use crate::mind::skills::Speed;
+use crate::audio::sounds;
 
-// af_heart, the voice the Day-0 tests used.
+// af_heart, the voice the Day-0 tests used; `melody` sings it lower and calmer, so it's neither a man nor a woman.
 const VOICE: i32 = 3;
 // A little under Kokoro's normal pace, which people found fast; the pace skill moves it a step at a time.
 const SPEED: f32 = 0.9;
 const STEP: f32 = 0.1;
 const SLOWEST: f32 = 0.6;
 const FASTEST: f32 = 1.2;
-// Measured 5 Nov with the Mind writing alongside: eight voiced the first clause in 0.31 s instead of 0.43 s, and slowed
-// the Mind by 1.5%. Four had been chosen when both slowed down while Pebble spoke.
-pub(crate) const THREADS: i32 = 8;
+// Four, though eight voiced the first clause in 0.31 s instead of 0.43 s in a test: on the first live run with eight
+// (5 Nov), started beside Docker, the Mac froze, and eight had slowed both voice and Mind while Pebble spoke before.
+pub(crate) const THREADS: i32 = 4;
 // Talked over, Pebble first drops to this volume, the way a person hesitates.
 const DUCKED: f32 = 0.3;
 // How much louder a call is; the curve in `louder` keeps its peaks under full scale.
 const LOUD: f32 = 1.8;
 // Seconds a change of volume takes, so it never clicks.
 const RAMP: f32 = 0.05;
+// Samples queued under one hold of the sound's lock, so the speaker never finds it held for long.
+const PIECE: usize = 4096;
 // Kokoro takes about 0.3 s for a clause however short, the same sound each time, so the short ones Pebble says again
 // and again ("Hi,", "Okay,") are kept: up to this many words, and this many clauses.
 pub(crate) const KEPT_WORDS: usize = 3;
@@ -57,7 +62,14 @@ pub struct Mouth {
 }
 
 struct Shared {
-    queue: Mutex<Queue>,
+    /// Sound waiting to be played. The speaker only ever tries this lock, so a busy lock costs it a moment of silence,
+    /// never a stall of the Mac's audio.
+    audio: Mutex<VecDeque<f32>>,
+    /// What was queued since the last mark, and where each clause starts; the speaker never touches it.
+    marks: Mutex<Marks>,
+    /// Samples waiting in `audio`, and samples played since the last mark, read without its lock.
+    unplayed: AtomicUsize,
+    played: AtomicU64,
     /// Clauses handed over but not yet turned into sound.
     making: AtomicUsize,
     playing: AtomicBool,
@@ -71,7 +83,7 @@ struct Shared {
     sound_at: AtomicU64,
     epoch: Instant,
     /// Where a copy of everything played goes, once the ears ask for it.
-    tap: Mutex<Option<mpsc::Sender<Vec<f32>>>>,
+    tap: OnceLock<mpsc::SyncSender<Vec<f32>>>,
     ducked: AtomicBool,
     /// Fades out and keeps its place, until it carries on or is stopped.
     paused: AtomicBool,
@@ -80,64 +92,22 @@ struct Shared {
     hushed: Notify,
     /// How fast Kokoro speaks, as f32 bits.
     speed: AtomicU32,
-    /// What's been handed to the voice thread and isn't in the queue yet, in order: a clause, or nothing for a tone. A
+    /// What's been handed to the voice thread and isn't queued yet, in order: a clause, or nothing for a tone. A
     /// change of pace makes these again.
     waiting: Mutex<VecDeque<Option<String>>>,
+    /// Times the speaker's next piece came later than the last one ended (the Mac was too busy), and times it played
+    /// silence because the sound's lock was held.
+    late: AtomicU64,
+    skipped: AtomicU64,
 }
 
-/// Samples at the speaker's rate waiting to be played and, since the last mark, how many were queued and played and
-/// where each clause starts, so a stop knows what was actually said.
-#[derive(Default)]
-struct Queue {
-    samples: VecDeque<f32>,
-    queued: u64,
-    played: u64,
-    clauses: Vec<(u64, String)>,
-}
-
-impl Queue {
-    fn add(&mut self, samples: Vec<f32>, clause: Option<String>) {
-        if let Some(clause) = clause {
-            self.clauses.push((self.queued, clause));
-        }
-        self.queued += samples.len() as u64;
-        self.samples.extend(samples);
-    }
-
-    fn next(&mut self) -> Option<f32> {
-        let sample = self.samples.pop_front()?;
-        self.played += 1;
-        Some(sample)
-    }
-
-    /// The clauses that had started playing.
-    fn said(&self) -> String {
-        self.started(usize::MAX)
-    }
-
-    /// Takes out the clauses that haven't started playing, sound and all, and returns them.
-    fn unstarted(&mut self) -> Vec<String> {
-        let Some(first) = self.clauses.iter().position(|(at, _)| *at >= self.played) else {
-            return Vec::new();
-        };
-        let at = self.clauses[first].0;
-        self.samples.truncate((at - self.played) as usize);
-        self.queued = at;
-        self.clauses.drain(first..).map(|(_, clause)| clause).collect()
-    }
-
-    /// The last `n` clauses that had started playing.
-    fn started(&self, n: usize) -> String {
-        let started: Vec<&str> = self.clauses.iter().filter(|(at, _)| *at < self.played).map(|(_, clause)| clause.as_str()).collect();
-        started[started.len().saturating_sub(n)..].join(" ")
-    }
-}
-
-impl Mouth {
-    /// Opens the speakers and loads Kokoro from `models`.
-    pub fn new(models: &Path) -> Result<Mouth> {
-        let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue::default()),
+impl Shared {
+    fn new() -> Self {
+        Self {
+            audio: Mutex::new(VecDeque::new()),
+            marks: Mutex::new(Marks::default()),
+            unplayed: AtomicUsize::new(0),
+            played: AtomicU64::new(0),
             making: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -145,14 +115,69 @@ impl Mouth {
             quiet_at: AtomicU64::new(0),
             sound_at: AtomicU64::new(0),
             epoch: Instant::now(),
-            tap: Mutex::new(None),
+            tap: OnceLock::new(),
             ducked: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             cut_off: Mutex::new(None),
             hushed: Notify::new(),
             speed: AtomicU32::new(SPEED.to_bits()),
             waiting: Mutex::new(VecDeque::new()),
-        });
+            late: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Since the last mark: how many samples were queued, and where each clause starts in them, so a stop knows what was
+/// actually said.
+#[derive(Default)]
+struct Marks {
+    queued: u64,
+    clauses: Vec<(u64, String)>,
+}
+
+impl Marks {
+    fn add(&mut self, length: usize, clause: Option<String>) {
+        if let Some(clause) = clause {
+            self.clauses.push((self.queued, clause));
+        }
+        self.queued += length as u64;
+    }
+
+    /// The clauses that had started once `played` samples had.
+    fn said(&self, played: u64) -> String {
+        self.started(usize::MAX, played)
+    }
+
+    /// The last `n` of them.
+    fn started(&self, n: usize, played: u64) -> String {
+        let started: Vec<&str> = self.clauses.iter().filter(|(at, _)| *at < played).map(|(_, clause)| clause.as_str()).collect();
+        started[started.len().saturating_sub(n)..].join(" ")
+    }
+
+    /// Takes out the clauses that hadn't started once `played` samples had: where the first began, and them.
+    fn unstarted(&mut self, played: u64) -> Option<(u64, Vec<String>)> {
+        let first = self.clauses.iter().position(|(at, _)| *at >= played)?;
+        let at = self.clauses[first].0;
+        self.queued = at;
+        Some((at, self.clauses.drain(first..).map(|(_, clause)| clause).collect()))
+    }
+}
+
+/// Queues a clause's sound behind what's waiting, a piece at a time.
+fn queue(shared: &Shared, marks: &mut Marks, samples: &[f32], clause: Option<String>) {
+    marks.add(samples.len(), clause);
+    for piece in samples.chunks(PIECE) {
+        let mut audio = shared.audio.lock().unwrap();
+        audio.extend(piece);
+        shared.unplayed.fetch_add(piece.len(), Ordering::SeqCst);
+    }
+}
+
+impl Mouth {
+    /// Opens the speakers and loads Kokoro from `models`.
+    pub fn new(models: &Path) -> Result<Mouth> {
+        let shared = Arc::new(Shared::new());
 
         // cpal's stream can't move between threads, so one thread opens it and keeps it alive.
         let (opened, rate) = mpsc::channel();
@@ -169,6 +194,8 @@ impl Mouth {
             }
         });
         let rate = rate.recv().context("the speaker thread stopped")??;
+        // Half a minute of speech, so queuing a clause rarely has to grow it while the speaker waits.
+        shared.audio.lock().unwrap().reserve(rate as usize * 30);
 
         let dir = models.join("tts/kokoro-multi-lang-v1_0");
         let (words, clauses) = mpsc::channel::<(u64, Sound)>();
@@ -201,7 +228,9 @@ impl Mouth {
                     return Some(samples.clone());
                 }
                 let settings = GenerationConfig { sid: VOICE, speed: f32::from_bits(speed), ..Default::default() };
-                let samples = kokoro.generate_with_config(clause, &settings, None::<fn(&[f32], f32) -> bool>).map(|audio| to_speaker(audio.samples()))?;
+                let samples = kokoro
+                    .generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>)
+                    .map(|audio| to_speaker(&CALM.apply(audio.samples(), kokoro.sample_rate() as u32, Ending::of(clause))))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
                     kept.insert((clause.to_string(), speed), samples.clone());
                 }
@@ -236,16 +265,16 @@ impl Mouth {
                     Sound::Tone(samples) => (Some(samples), None),
                     Sound::Words(clause) => (make(&clause, making.speed.load(Ordering::SeqCst)), Some(clause)),
                 };
-                // Under the queue's lock, so a stop can't let stale words through, and so a change of pace finds each
+                // Under the marks' lock, so a stop can't let stale words through, and so a change of pace finds each
                 // clause either queued or waiting, never both or neither.
-                let mut queue = making.queue.lock().unwrap();
+                let mut marks = making.marks.lock().unwrap();
                 if let Some(samples) = samples
                     && current()
                 {
-                    queue.add(if loud { louder(samples) } else { samples }, clause);
+                    queue(&making, &mut marks, &if loud { louder(samples) } else { samples }, clause);
                 }
                 making.waiting.lock().unwrap().pop_front();
-                drop(queue);
+                drop(marks);
                 making.making.fetch_sub(1, Ordering::SeqCst);
             }
         });
@@ -271,12 +300,22 @@ impl Mouth {
 
     /// The short rising tone for "I'm listening now".
     pub fn beep(&self) {
-        self.play(tone(self.rate, &[(660.0, 0.07), (990.0, 0.09)], 0.25));
+        self.play(sounds::beep(self.rate));
     }
 
     /// The soft falling tone for "I've stopped listening".
     pub fn soft_tone(&self) {
-        self.play(tone(self.rate, &[(660.0, 0.12), (440.0, 0.18)], 0.12));
+        self.play(sounds::soft_tone(self.rate));
+    }
+
+    /// A laugh or a sigh, in its turn with the words; not after a stop.
+    pub fn flourish(&self, flourish: Flourish) {
+        if !self.shared.muted.load(Ordering::SeqCst) {
+            self.play(match flourish {
+                Flourish::Laugh => sounds::laugh(self.rate),
+                Flourish::Sigh => sounds::sigh(self.rate),
+            });
+        }
     }
 
     /// Tones wait their turn like words, so the soft tone after "Okay, I'll leave you to it" comes after it.
@@ -306,11 +345,21 @@ impl Mouth {
         };
         self.set_speed(speed);
         let again: Vec<String> = {
-            let mut queue = self.shared.queue.lock().unwrap();
+            let mut marks = self.shared.marks.lock().unwrap();
             // What's still waiting is dropped by the voice thread when it comes to it, and made again below.
             self.shared.generation.fetch_add(1, Ordering::SeqCst);
             let waiting = self.shared.waiting.lock().unwrap();
-            let mut again = queue.unstarted();
+            let mut audio = self.shared.audio.lock().unwrap();
+            let played = self.shared.played.load(Ordering::SeqCst);
+            let mut again = match marks.unstarted(played) {
+                Some((at, unstarted)) => {
+                    audio.truncate((at - played) as usize);
+                    self.shared.unplayed.store(audio.len(), Ordering::SeqCst);
+                    unstarted
+                }
+                None => Vec::new(),
+            };
+            drop(audio);
             again.extend(waiting.iter().flatten().cloned());
             again
         };
@@ -334,7 +383,7 @@ impl Mouth {
     pub fn busy(&self) -> bool {
         self.shared.making.load(Ordering::SeqCst) > 0
             || self.shared.playing.load(Ordering::SeqCst)
-            || !self.shared.queue.lock().unwrap().samples.is_empty()
+            || self.shared.unplayed.load(Ordering::SeqCst) > 0
     }
 
     /// Stops talking now and drops the rest of the reply; `cut_off` then has what was said of it. With nothing to stop,
@@ -381,7 +430,7 @@ impl Mouth {
 
     /// What Pebble is saying now: the last two clauses that started playing.
     pub fn saying(&self) -> String {
-        self.shared.queue.lock().unwrap().started(2)
+        self.shared.marks.lock().unwrap().started(2, self.shared.played.load(Ordering::SeqCst))
     }
 
 
@@ -397,9 +446,13 @@ impl Mouth {
     fn cut(&self) -> String {
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         self.carry_on();
-        let mut queue = self.shared.queue.lock().unwrap();
-        let said = queue.said();
-        *queue = Queue::default();
+        let mut marks = self.shared.marks.lock().unwrap();
+        let mut audio = self.shared.audio.lock().unwrap();
+        let said = marks.said(self.shared.played.load(Ordering::SeqCst));
+        *marks = Marks::default();
+        audio.clear();
+        self.shared.unplayed.store(0, Ordering::SeqCst);
+        self.shared.played.store(0, Ordering::SeqCst);
         said
     }
 
@@ -412,11 +465,18 @@ impl Mouth {
         self.shared.epoch.elapsed().saturating_sub(Duration::from_nanos(at))
     }
 
-    /// Everything the speaker plays from now on, silence included, at `rate()`: the echo the ears take out.
+    /// Everything the speaker plays from now on, silence included, at `rate()`: the echo the ears take out. Taken once.
     pub fn played(&self) -> mpsc::Receiver<Vec<f32>> {
-        let (tap, played) = mpsc::channel();
-        *self.shared.tap.lock().unwrap() = Some(tap);
+        // Bounded, so nothing piles up if the ears stop taking it; they take it every 10 ms.
+        let (tap, played) = mpsc::sync_channel(128);
+        self.shared.tap.set(tap).expect("the speaker's copy goes to one taker, the ears");
         played
+    }
+
+    /// Gaps a listener might have heard: times the speaker's next piece came late, and times it played silence because
+    /// the sound's lock was held.
+    pub fn gaps(&self) -> (u64, u64) {
+        (self.shared.late.load(Ordering::Relaxed), self.shared.skipped.load(Ordering::Relaxed))
     }
 
     pub fn rate(&self) -> u32 {
@@ -438,32 +498,58 @@ fn open_speakers(shared: Arc<Shared>) -> Result<(cpal::Stream, u32)> {
     }
     let config = supported.config();
     let channels = config.channels as usize;
-    let (mut gain, step) = (1.0_f32, 1.0 / (RAMP * config.sample_rate as f32));
+    let rate = config.sample_rate;
+    let (mut gain, step) = (1.0_f32, 1.0 / (RAMP * rate as f32));
+    let mut last: Option<(cpal::StreamInstant, usize)> = None;
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            let tap = shared.tap.lock().unwrap().clone();
-            let mut played = tap.as_ref().map(|_| Vec::with_capacity(data.len() / channels));
+        move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+            let (at, frames) = (info.timestamp().playback, data.len() / channels);
+            // A piece due later than the last one's length after it means silence in between.
+            if let Some((before, length)) = last
+                && at.duration_since(before) > Duration::from_secs_f64(length as f64 / rate as f64) + Duration::from_millis(5)
+            {
+                shared.late.fetch_add(1, Ordering::Relaxed);
+            }
+            last = Some((at, frames));
+            let tap = shared.tap.get();
+            let mut played = tap.map(|_| Vec::with_capacity(frames));
             let target = match (shared.ducked.load(Ordering::SeqCst), shared.paused.load(Ordering::SeqCst)) {
                 (_, true) => 0.0,
                 (true, false) => DUCKED,
                 (false, false) => 1.0,
             };
-            let mut queue = shared.queue.lock().unwrap();
-            let had_sound = !queue.samples.is_empty();
+            let mut audio = match shared.audio.try_lock() {
+                Ok(audio) => Some(audio),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    shared.skipped.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            };
+            let had_sound = audio.as_ref().map(|audio| !audio.is_empty());
+            let mut taken = 0;
             for frame in data.chunks_mut(channels) {
                 gain += (target - gain).clamp(-step, step);
                 // Paused, it fades out and then keeps its place.
-                let sample = if gain > 0.0 { queue.next().unwrap_or(0.0) * gain } else { 0.0 };
+                let next = if gain > 0.0 { audio.as_mut().and_then(|audio| audio.pop_front()) } else { None };
+                taken += usize::from(next.is_some());
+                let sample = next.unwrap_or(0.0) * gain;
                 frame.fill(sample);
                 if let Some(played) = played.as_mut() {
                     played.push(sample);
                 }
             }
-            drop(queue);
-            if let (Some(tap), Some(played)) = (tap, played) {
-                tap.send(played).ok();
+            if taken > 0 {
+                shared.unplayed.fetch_sub(taken, Ordering::SeqCst);
+                shared.played.fetch_add(taken as u64, Ordering::SeqCst);
             }
+            drop(audio);
+            if let (Some(tap), Some(played)) = (tap, played) {
+                tap.try_send(played).ok();
+            }
+            // A piece played as silence for a held lock says nothing about whether there's sound.
+            let Some(had_sound) = had_sound else { return };
             let was_playing = shared.playing.swap(had_sound, Ordering::SeqCst);
             let now = shared.epoch.elapsed().as_nanos().max(1) as u64;
             if had_sound && !was_playing && shared.sound_at.load(Ordering::SeqCst) == 0 {
@@ -493,7 +579,7 @@ pub fn urgent() {
     }
 }
 
-/// Sine notes one after another, each faded in and out so it doesn't click.
+/// Louder, with the peaks rounded off under full scale.
 fn louder(samples: Vec<f32>) -> Vec<f32> {
     samples.into_iter().map(|sample| (sample * LOUD).tanh()).collect()
 }
@@ -518,19 +604,6 @@ pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts
     })
 }
 
-fn tone(rate: u32, notes: &[(f32, f32)], volume: f32) -> Vec<f32> {
-    let mut samples = Vec::new();
-    for &(frequency, seconds) in notes {
-        let n = (seconds * rate as f32) as usize;
-        let fade = (rate as f32 * 0.01) as usize;
-        samples.extend((0..n).map(|i| {
-            let envelope = (i.min(n - i) as f32 / fade as f32).min(1.0);
-            volume * envelope * (std::f32::consts::TAU * frequency * i as f32 / rate as f32).sin()
-        }));
-    }
-    samples
-}
-
 /// The words without the marks Markdown adds, which Kokoro would otherwise read out.
 fn speakable(clause: &str) -> String {
     let words: String = clause
@@ -539,6 +612,11 @@ fn speakable(clause: &str) -> String {
         .collect();
     let words = words.trim_start().trim_start_matches(['-', '•']).trim();
     words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Kokoro reads English through espeak-ng, which says "Ukoo" as YOO-koo; "Oo-koh" is the nearest it gets to oo-KOH.
+fn for_kokoro(clause: &str) -> String {
+    clause.replace("Ukoo", "Oo-koh")
 }
 
 /// Cuts a streamed reply into clauses for the voice, so speech starts before the whole reply is written.
@@ -616,20 +694,27 @@ mod tests {
 
     #[test]
     fn a_stop_keeps_the_clauses_that_had_started() {
-        let mut queue = Queue::default();
-        queue.add(vec![0.1; 3], Some("First.".to_string()));
-        queue.add(vec![0.1; 2], None);
-        queue.add(vec![0.1; 3], Some("Second.".to_string()));
-        queue.add(vec![0.1; 3], Some("Third.".to_string()));
-        assert_eq!(queue.said(), "");
-        for _ in 0..6 {
-            queue.next();
-        }
-        assert_eq!(queue.said(), "First. Second.");
-        assert_eq!(queue.started(1), "Second.");
-        assert_eq!(queue.unstarted(), ["Third."]);
-        assert_eq!((queue.samples.len(), queue.queued), (2, 8), "what's left of the second clause keeps playing");
-        assert_eq!(queue.said(), "First. Second.");
+        let mut marks = Marks::default();
+        marks.add(3, Some("First.".to_string()));
+        marks.add(2, None);
+        marks.add(3, Some("Second.".to_string()));
+        marks.add(3, Some("Third.".to_string()));
+        assert_eq!(marks.said(0), "");
+        assert_eq!(marks.said(6), "First. Second.");
+        assert_eq!(marks.started(1, 6), "Second.");
+        assert_eq!(marks.unstarted(6), Some((8, vec!["Third.".to_string()])), "what's left of the second keeps playing");
+        assert_eq!((marks.queued, marks.said(6).as_str()), (8, "First. Second."));
+        assert_eq!(marks.unstarted(8), None);
+    }
+
+    #[test]
+    fn queues_a_long_clause_a_piece_at_a_time() {
+        let shared = Shared::new();
+        let mut marks = Marks::default();
+        queue(&shared, &mut marks, &vec![0.1; PIECE * 2 + 5], Some("A long one.".to_string()));
+        assert_eq!(shared.audio.lock().unwrap().len(), PIECE * 2 + 5);
+        assert_eq!(shared.unplayed.load(Ordering::SeqCst), PIECE * 2 + 5, "busy() sees it without the lock");
+        assert_eq!((marks.queued, marks.clauses[0].0), ((PIECE * 2 + 5) as u64, 0));
     }
 
     #[test]
@@ -671,6 +756,11 @@ mod tests {
     fn leaves_out_the_markdown() {
         assert_eq!(speakable("**Ingredients:**"), "Ingredients:");
         assert_eq!(speakable("- 1 cup of `egusi`"), "1 cup of egusi");
+    }
+
+    #[test]
+    fn says_ukoo_as_oo_koh() {
+        assert_eq!(for_kokoro("I run on Ukoo OS. Ukoo's robots."), "I run on Oo-koh OS. Oo-koh's robots.");
     }
 }
 
@@ -739,11 +829,32 @@ mod speed {
                     let samples = resampler.resample(audio.samples(), true);
                     resampler.reset();
                     seconds += samples.len() as f64 / 16_000.0;
-                    std::fs::write(out.join(folder).join(format!("v{voice:02}-{i:02}.wav")), crate::ears::wav(&samples)).unwrap();
+                    std::fs::write(out.join(folder).join(format!("v{voice:02}-{i:02}.wav")), crate::audio::ears::wav(&samples)).unwrap();
                 }
             }
             println!("{folder}: {:.1} minutes of speech, {:.0} s in", seconds / 60.0, started.elapsed().as_secs_f64());
         }
+    }
+
+    /// UKOO_MADE=<dir> cargo test --release -- --ignored says_a_sample --nocapture: a few lines in Pebble's voice, clause
+    /// by clause as it speaks them, as pebble.wav (16 kHz), to hear a change to the voice without starting Pebble
+    #[test]
+    #[ignore]
+    fn says_a_sample() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
+        let out = std::env::var("UKOO_MADE").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../learn/made"), PathBuf::from);
+        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
+        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
+        let settings = GenerationConfig { sid: VOICE, speed: SPEED, ..Default::default() };
+        let mut said = Vec::new();
+        for clause in ["Hi,", "I'm Pebble.", "I run on Ukoo OS.", "Skipping the gym is how it starts,", "so go for ten minutes, then decide.", "Did you sleep well?"] {
+            let audio = kokoro.generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
+            said.extend(resampler.resample(&CALM.apply(audio.samples(), kokoro.sample_rate() as u32, Ending::of(clause)), true));
+            resampler.reset();
+        }
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("pebble.wav"), crate::audio::ears::wav(&said)).unwrap();
+        println!("{:.1} s of speech in {}", said.len() as f64 / 16_000.0, out.join("pebble.wav").display());
     }
 
     /// cargo test --release -- --ignored kokoro_speed --nocapture
@@ -764,7 +875,15 @@ mod speed {
                 for clause in ["Hi.", "Hi, I'm Pebble!", "I can drive to known places and turn on the spot.", "Hi, I'm Pebble!"] {
                     let start = Instant::now();
                     let audio = kokoro.generate_with_config(clause, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                    took.push(format!("{:.2}s for {:.1}s", start.elapsed().as_secs_f64(), audio.samples().len() as f64 / audio.sample_rate() as f64));
+                    let made = start.elapsed();
+                    CALM.apply(audio.samples(), audio.sample_rate() as u32, Ending::of(clause));
+                    let sung = start.elapsed() - made;
+                    took.push(format!(
+                        "{:.2}s + {:.1} ms melody for {:.1}s",
+                        made.as_secs_f64(),
+                        sung.as_secs_f64() * 1000.0,
+                        audio.samples().len() as f64 / audio.sample_rate() as f64
+                    ));
                 }
                 println!("{model} {threads} threads: {}", took.join(" | "));
             }

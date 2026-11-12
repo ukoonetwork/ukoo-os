@@ -12,8 +12,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
-use crate::guardian::{Pose, Rules, SPEED, Zone};
-use crate::skills::{DriveDirection, Skill, TurnDirection};
+use crate::body::guardian::{Pose, Rules, SPEED, Zone};
+use crate::mind::skills::{DriveDirection, Skill, TurnDirection};
+use crate::protocol::{self, Card, Shows};
 
 pub const ROSBRIDGE: &str = "ws://localhost:9090";
 // action_msgs/GoalStatus.
@@ -96,13 +97,12 @@ struct Link {
 }
 
 impl Rover {
-    /// Connects to rosbridge and asks the body what it is. Reports on the skills it carries out come out of the
-    /// receiver, for the chat to show.
-    pub async fn connect(url: &str) -> Result<(Rover, Description, mpsc::UnboundedReceiver<String>)> {
-        let (socket, _) = tokio::time::timeout(Duration::from_secs(1), tokio_tungstenite::connect_async(url))
-            .await
-            .with_context(|| format!("no answer from {url}"))?
-            .with_context(|| format!("nothing at {url}"))?;
+    /// Connects to rosbridge and asks the body what it is; none when nothing answers at `url`, the usual case without
+    /// the simulator. Reports on the skills it carries out come out of the receiver, for the chat to show.
+    pub async fn connect(url: &str) -> Result<Option<(Rover, Description, mpsc::UnboundedReceiver<String>)>> {
+        let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_secs(1), tokio_tungstenite::connect_async(url)).await else {
+            return Ok(None);
+        };
         let (mut sink, mut stream) = socket.split();
         let (out, mut outgoing) = mpsc::unbounded_channel::<String>();
         let (reports, received) = mpsc::unbounded_channel();
@@ -170,7 +170,7 @@ impl Rover {
                 }
             }
         });
-        Ok((Rover { link, plan: Mutex::new(None) }, description, received))
+        Ok(Some((Rover { link, plan: Mutex::new(None) }, description, received)))
     }
 
     /// Carries out the skills from one reply in order, after stopping whatever the last reply started. A reply to words
@@ -219,28 +219,23 @@ impl Rover {
     }
 
     /// The camp as the face page draws it: its places, its no-go zones, its size and the rover.
-    pub fn camp(&self) -> Value {
-        let places: Vec<Value> = self.link.places.get().into_iter().flatten().map(|p| json!({ "name": p.name, "x": p.x, "y": p.y })).collect();
+    pub fn camp(&self) -> Card {
+        let places = self.link.places.get().into_iter().flatten().map(|p| protocol::Place { name: p.name.clone(), x: p.x, y: p.y }).collect();
         let rules = self.link.rules.get();
-        let zones: Vec<Value> = rules
+        let zones = rules
             .into_iter()
             .flat_map(|rules| &rules.zones)
-            .map(|zone| json!({ "name": zone.name, "x": zone.x, "y": zone.y, "radius": zone.radius }))
+            .map(|zone| protocol::Zone { name: zone.name.clone(), x: zone.x, y: zone.y, radius: zone.radius })
             .collect();
-        json!({
-            "type": "show", "kind": "camp", "title": "The camp", "caption": "Where I can drive, and where I am",
-            "places": places, "zones": zones, "arena": rules.and_then(|rules| rules.arena), "rover": self.tracker().now(),
-        })
+        let shows = Shows::Places { places, zones, arena: rules.and_then(|rules| rules.arena), pose: self.tracker().now() };
+        Card { shows, title: "The camp".to_string(), caption: "Where I can drive, and where I am".to_string(), source: None, link: None }
     }
 }
 
 impl Tracker {
     /// The rover's position, as the page's map of the camp moves it.
-    pub fn now(&self) -> Value {
-        match *self.link.pose.lock().unwrap() {
-            Some(Pose { x, y, yaw }) => json!({ "type": "rover", "x": x, "y": y, "yaw": yaw }),
-            None => Value::Null,
-        }
+    pub fn now(&self) -> Option<protocol::Pose> {
+        self.link.pose.lock().unwrap().as_ref().map(|pose| protocol::Pose { x: pose.x, y: pose.y, yaw: pose.yaw })
     }
 }
 
@@ -402,6 +397,23 @@ fn describe(text: &str) -> Result<Description> {
     })
 }
 
+/// The simulator's camp as sim/tools/body.py describes it, for evals that need the rover's places without the
+/// simulator running.
+#[cfg(test)]
+pub(crate) fn sim_body() -> Description {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim/places.json");
+    let world: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let places = world["places"].as_array().unwrap();
+    let goals: serde_json::Map<String, Value> = places.iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["goal"].clone())).collect();
+    let zones: Vec<Value> = places
+        .iter()
+        .filter(|p| p.get("no_go_radius").is_some())
+        .map(|p| json!({ "name": p["name"], "x": p["x"], "y": p["y"], "radius": p["no_go_radius"] }))
+        .collect();
+    let skills = ["drive_to", "drive", "turn", "stop"];
+    describe(&json!({ "kind": "rover", "skills": skills, "places": goals, "zones": zones, "arena_m": world["arena_m"] }).to_string()).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +446,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn guards_the_rover() {
-        let (rover, body, mut reports) = Rover::connect(ROSBRIDGE).await.unwrap();
+        let (rover, body, mut reports) = Rover::connect(ROSBRIDGE).await.unwrap().expect("no simulator answered: start sim/run.sh");
         let pit = body.zones.iter().find(|zone| zone.name == "fire_pit").expect("the body sent no fire pit zone").clone();
         let link = rover.link.clone();
         let still = || {

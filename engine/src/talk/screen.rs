@@ -1,0 +1,221 @@
+//! What the terminal and the face page show.
+
+use std::cell::Cell;
+use std::io::{IsTerminal, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::Result;
+use jiff::{Timestamp, Zoned};
+
+use crate::audio::mouth::Mouth;
+use crate::body::page::Page;
+use crate::memory::store::{Speaker, Store};
+use crate::memory::upkeep::Summarized;
+use crate::mind;
+use crate::protocol::{Card, Face, ToClient};
+use crate::talk::face::Doing;
+
+/// What the page's status panel shows.
+pub(super) struct Status {
+    pub(super) mind: String,
+    pub(super) body: String,
+    pub(super) voice: String,
+    pub(super) voiced: bool,
+}
+
+impl Status {
+    pub(super) fn show(&self, screen: &Screen, store: &Store) -> Result<()> {
+        let (conversations, facts) = store.counts()?;
+        screen.to_page(ToClient::Status {
+            mind: self.mind.clone(),
+            memory: format!("{conversations} conversations · {facts} facts"),
+            body: self.body.clone(),
+            voice: self.voice.clone(),
+            voiced: self.voiced,
+        });
+        Ok(())
+    }
+}
+
+/// With a voice, the face follows the sound: speaking while there's any, looking while the camera's photo is described,
+/// thinking while a reply is being written.
+pub(super) fn watch_face(page: Page, mouth: Arc<Mouth>, replying: Arc<AtomicBool>, looking: Arc<AtomicBool>, awake: Option<Arc<AtomicBool>>, calling: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        let mut shown = None;
+        loop {
+            let state = Doing {
+                calling: calling.load(Ordering::SeqCst),
+                speaking: mouth.busy(),
+                looking: looking.load(Ordering::SeqCst),
+                replying: replying.load(Ordering::SeqCst),
+                awake: awake.as_ref().map(|awake| awake.load(Ordering::SeqCst)),
+            }
+            .face();
+            if shown != Some(state) {
+                page.send(ToClient::State { state });
+                shown = Some(state);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+/// "09:12" today, "Tue 27 Oct 09:12" on other days.
+pub fn clock(at: i64) -> String {
+    let Ok(at) = Timestamp::from_second(at) else {
+        return "?".to_string();
+    };
+    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    let format = if at.date() == Zoned::now().date() { "%H:%M" } else { "%a %-d %b %H:%M" };
+    at.strftime(format).to_string()
+}
+
+pub(super) struct Screen {
+    color: bool,
+    typed: bool,
+    /// The face page, which gets everything the terminal shows.
+    pub(super) page: Option<Page>,
+    /// From the start of a reply to its end; with a voice, the face follows this and the sound instead.
+    pub(super) replying: Arc<AtomicBool>,
+    /// While the camera's photo is taken and described.
+    pub(super) looking: Arc<AtomicBool>,
+    /// How many things have been shown, so the camp's map stops moving once something else is.
+    pub(super) shown: Arc<AtomicU64>,
+    voiced: bool,
+    spoke: Cell<bool>,
+}
+
+impl Screen {
+    pub(super) fn new(page: Option<Page>, voiced: bool) -> Self {
+        Self {
+            color: std::io::stdout().is_terminal(),
+            typed: std::io::stdin().is_terminal(),
+            page,
+            replying: Arc::new(AtomicBool::new(false)),
+            looking: Arc::new(AtomicBool::new(false)),
+            shown: Arc::new(AtomicU64::new(0)),
+            voiced,
+            spoke: Cell::new(false),
+        }
+    }
+
+    pub(super) fn to_page(&self, event: ToClient) {
+        if let Some(page) = &self.page {
+            page.send(event);
+        }
+    }
+
+    fn state(&self, state: Face) {
+        if self.voiced {
+            return;
+        }
+        self.to_page(ToClient::State { state });
+    }
+
+    pub(super) fn line(&self, text: &str) {
+        println!("{text}");
+    }
+
+    pub(super) fn note(&self, text: &str) {
+        let pad = " ".repeat(speaker_label(Speaker::Person).len() + 3);
+        if self.color {
+            println!("\x1b[2m{pad}{text}\x1b[0m");
+        } else {
+            println!("{pad}{text}");
+        }
+        self.to_page(ToClient::Note { text: text.to_string() });
+    }
+
+    fn remembered(&self, done: &Summarized) {
+        let learned = match done.learned {
+            0 => String::new(),
+            1 => ", 1 new fact".to_string(),
+            n => format!(", {n} new facts"),
+        };
+        let dropped = if done.dropped > 0 { format!(", {} without evidence dropped", done.dropped) } else { String::new() };
+        let gist = if done.gist.is_empty() { "nothing worth keeping" } else { &done.gist };
+        self.note(&format!("Remembered c{}: {gist}{learned}{dropped} ({:.1} s)", done.id, done.took.as_secs_f64()));
+    }
+
+    /// Each conversation memory upkeep summarized, or why it couldn't.
+    pub(super) fn upkept(&self, outcome: Result<Vec<Result<Summarized>>>) {
+        for done in outcome.unwrap_or_else(|e| vec![Err(e)]) {
+            match done {
+                Ok(done) => self.remembered(&done),
+                Err(e) => self.note(&format!("Memory upkeep failed: {e:#}")),
+            }
+        }
+    }
+
+    pub(super) fn prompt(&self) {
+        if self.typed {
+            print!("{} › ", speaker_label(Speaker::Person));
+            std::io::stdout().flush().ok();
+        }
+    }
+
+    /// Wipes the waiting prompt so a note can take its line.
+    pub(super) fn clear_prompt(&self) {
+        if self.typed && self.color {
+            print!("\r\x1b[2K");
+        }
+    }
+
+    /// The person's words: the terminal repeats them unless they were typed into it, and the page always shows them.
+    pub(super) fn heard(&self, said: &str, typed_here: bool) {
+        if !(typed_here && self.typed) {
+            println!("{} › {said}", speaker_label(Speaker::Person));
+        }
+        self.to_page(ToClient::Said { text: said.to_string() });
+    }
+
+    pub(super) fn ukoo(&self) {
+        print!("{} › ", speaker_label(Speaker::Ukoo));
+        std::io::stdout().flush().ok();
+        self.replying.store(true, Ordering::SeqCst);
+        self.spoke.set(false);
+        self.state(Face::Thinking);
+    }
+
+    pub(super) fn watched(&self) -> bool {
+        self.page.as_ref().is_some_and(Page::watched)
+    }
+
+    /// Puts a card on the face page; returns its number.
+    pub(super) fn show(&self, card: Card) -> u64 {
+        self.to_page(ToClient::Show(card));
+        self.shown.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub(super) fn looking(&self, on: bool) {
+        self.looking.store(on, Ordering::SeqCst);
+        if on {
+            self.state(Face::Looking);
+        }
+    }
+
+    pub(super) fn piece(&self, text: &str) {
+        print!("{text}");
+        std::io::stdout().flush().ok();
+        if !self.spoke.replace(true) {
+            self.state(Face::Speaking);
+        }
+        self.to_page(ToClient::Reply { piece: text.to_string() });
+    }
+
+    pub(super) fn end_reply(&self) {
+        println!();
+        self.replying.store(false, Ordering::SeqCst);
+        self.to_page(ToClient::ReplyEnd);
+        self.state(Face::Idle);
+    }
+}
+
+/// "you" or the robot's name, padded to the same width so the lines line up.
+pub fn speaker_label(speaker: Speaker) -> String {
+    let name = mind::NAME.to_lowercase();
+    let who = if speaker == Speaker::Ukoo { name.as_str() } else { "you" };
+    format!("{who:<width$}", width = name.len().max(3))
+}

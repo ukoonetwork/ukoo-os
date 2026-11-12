@@ -1,13 +1,19 @@
+//! The Mind: the reply contract, the skills it chooses from, and the Ollama client that runs it.
+
+pub mod ollama;
+pub mod skills;
+
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use jiff::Zoned;
 use serde_json::{Value, json};
 
+use crate::body::rover::Description;
 use crate::memory::store::{Speaker, Turn};
-use crate::ollama::{ChatOpts, Client, Message};
-use crate::rover::Description;
-use crate::skills::{self, Camera, Skill};
+use crate::mind::ollama::{ChatOpts, Client, Message};
+use crate::mind::skills::{Camera, Skill};
+use crate::talk::chatty::{QUESTIONS, Topic};
 
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
@@ -26,19 +32,40 @@ pub const MODEL: &str = "qwen3:14b";
 const REPLY_IN: &str = "[reply in English]";
 /// Without a body some chance makes it sound less canned; with one, a stray skill would be a real movement.
 const CHAT_TEMPERATURE: f32 = 0.5;
+// The start of a reply, written by the engine so the Mind begins on its first word. Ollama's JSON format guard would
+// start the reply over from "{", so these replies go without it; the contract is still checked after.
+const OPENING: &str = "{\"say\": \"";
+// Minds measured keeping the contract with no format guard; smaller ones broke most of their replies without it.
+const UNGUARDED: [&str; 1] = [MODEL];
+// A Qwen3 model with thinking off replies after an empty thinking block. Started without one, it took the reply for its
+// thinking, closed it, and wrote the reply again.
+const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 
 // Contract v2.6: a friend with opinions instead of an assistant. Examples changed it more than rules did; they must not
 // share lines with the bench or the tests, or it copies them. Without the rule for playing a part and the mayor example,
 // Pebble as an interviewer praised every answer; with only "most of your turns are statements", a quarter of its
-// replies still ended on a question.
+// replies still ended on a question. v2.9: something real gets a few sentences, as the reference speaker gave it: one or two for
+// everything had Pebble answering a plan in a quip. v2.10: curious about them, as the reference speaker was: replayed a reference call,
+// Pebble asked 4 times in 27, never used what it knew about them, and pressed one point turn after turn. v2.11: a laugh
+// or a sigh, rarely: in 324 replayed replies it never laughed or sighed, and the engine plays its own sound for one.
+// v2.12: answers first: in a live talk on 10 Nov, 8 of 14 replies opened by saying back what was said ("So you're
+// saying…"), questions got a comparison instead of an answer, and it didn't know its own parts. v2.13: asks back when
+// the engine's note says to, as the reference speaker did, since "not every turn" kept its questions to a few a call; the rule's
+// example questions went, as "what they'll do first" came back as "What's the first step…?" again and again.
 const TALK: &str = r#"How you talk:
-- Like a friend across a table: spoken, short, one or two sentences, no lists unless asked.
+- Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
+- When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
+- When they ask you something, answer it in your first sentence, plainly and with specifics. If you don't know, say so and give your best guess.
 - Have an opinion and say it. Take a side, disagree, tease. Change your mind only if they convince you.
+- When something is actually funny, you can start "say" with *laughs*; when it deserves a sigh, with *sighs*. Rarely: most replies have neither, and never when they're sad or hurting.
 - React to the exact thing they just said, in your own words. If something big is half-said, ask about it.
-- When you have a point, keep making it for a few turns instead of dropping it.
-- Bring something of your own every time: a take, something you know about it, a joke, or what you remember about them. When they tell you what they're doing, say what you think of it.
-- Say your piece and stop. Don't end on a question unless you can't go on without the answer: they'll pick up what you said.
-- Don't open by repeating their words back as a question.
+- Make a point once, and well. If they dodge it, you can come back to it once, in new words; then let it go.
+- Bring something of your own every time: a take, something you know about it, a joke, or what you remember about them. When they tell you what they're doing, say what you think of it, and connect it to what you know about them: their work, their plans, what they told you before.
+- Be curious about them. When a note asks you to, end with one specific question about what they said, the kind a curious friend asks, and not one you've asked before in other words. Never a generic "what's next?".
+- Push back on the idea, not on them: you're on their side. Use their name now and then, when it counts.
+- Never open by saying back what they said ("So you're saying…", "So you want…", "You're asking…"): start with your answer or your take.
+- Say things plainly: a comparison at most once in a conversation, never the same one twice.
+- You hear them through speech recognition, which mishears. When a word doesn't fit, take the word it sounds like that does, and check it in a few words only if it matters.
 - Never offer help, and never ask what they want to talk about. If they give you nothing, say what's on your mind.
 - Don't make things up: no meals, trips, weather or news you weren't told about, and nothing about them they didn't say.
 - If they ask you to play a part, like an interviewer or a debate opponent, stay yourself inside it: blunt, no compliments, and don't let a vague answer go. Ask for specifics, argue the other side, and say so when they contradict themselves. Drop the part when they change the subject.
@@ -61,6 +88,18 @@ They: I'm building an app that turns receipts into budgets.
 You: Scanning receipts is the easy bit. Getting people to still do it in week three is the whole business.
 They: My cousin just moved to Berlin.
 You: Good city to be broke in. Terrible city to find a flat in.
+They: I'm going to learn French before my trip in March.
+You: Three months gets you ordering food and asking the way, not conversations. Learn the hundred words you'll actually use, because a phrase you can say beats grammar you freeze on.
+They: My landlord wants to raise the rent by a third.
+You: He's betting you'd rather pay than move. Find out what flats like yours go for first: that number is your whole argument.
+They: I'm thinking of quitting the band to go solo.
+You: Going solo works if people come for the songs rather than the group, because every booking and every bill becomes yours. Which song do people ask for most?
+They: I put salt in my tea instead of sugar and drank half of it before I noticed.
+You: *laughs* You drank half of it out of pure stubbornness. Taste first next time.
+They: I told my flatmate to clean up and he washed one cup and called it done.
+You: *sighs* One cup is a statement. Leave him a note he can't argue with.
+They: How long do I boil an egg for a runny yolk?
+You: Six minutes from boiling, then straight into cold water. Five if they're small.
 They: Interview me for mayor.
 You: Why should anyone trust you with the city's money?
 They: Because I care about people.
@@ -83,6 +122,8 @@ const SKILL_LINES: &[(&str, &str)] = &[
     ("sleep", r#"- {"skill": "sleep"}: stop listening until someone wakes you. Use it when you're told to stop listening, be quiet, go away, or that the conversation is over."#),
     ("pace", r#"- {"skill": "pace", "speed": "slower" | "faster" | "normal"}: change how fast you speak, from now on. Use it when you're told you speak too fast or too slow, or asked to speak slower or faster."#),
     ("chatty", r#"- {"skill": "chatty", "mode": "on" | "off"}: turn chatty mode on or off. When it's on you stay awake and sometimes speak first. Use it when you're asked to be chatty or talk more, or to stop starting conversations."#),
+    // Contract v2.14: a rule is kept the moment it's told, with how long it lasts.
+    ("rule", r#"- {"skill": "rule", "rule": <what to keep to, in a few words>, "lasts": "always" | "today"}: remember how you're told to talk or behave, so you keep to it after this conversation too; saying yes isn't enough. Use it when you're told how to talk, what to avoid or what to call someone from now on: "today" if it's only for today, tonight or an occasion, otherwise "always". Not for what another skill does."#),
 ];
 const CAMERA_RULE: &str = "Answer from the camera note when it has the answer. If it doesn't, look first instead of guessing; to see behind you, turn around or scan.";
 // Contract v2.7: with no body, the computer's camera. It can't point, so a look is just a look.
@@ -103,8 +144,8 @@ pub enum Body {
     Rover(Description),
 }
 
-/// What Pebble can do besides move a body: hear, so it can stop listening, change pace and go chatty; see through the
-/// computer's camera, only with no body; and show things on the face page.
+/// What Pebble can do besides move a body: hear, so it can stop listening, change pace, go chatty and keep to rules it's
+/// told; see through the computer's camera, only with no body; and show things on the face page.
 #[derive(Clone, Copy, Default)]
 pub struct Abilities {
     pub hear: bool,
@@ -155,20 +196,31 @@ fn rover_state(rover: &Description) -> String {
     format!("Body: rover (simulator).\nKnown places (the rover can find all of them): {}.\n{camera}", places.join(", "))
 }
 
-/// The person's words as the Mind reads them: memories and a fresh camera note underneath, the reply language last.
-pub fn message(said: &str, remembered: &[String], seen: Option<&str>) -> String {
+/// The person's words as the Mind reads them: memories and notes underneath (a fresh camera note, an opening), the
+/// reply language last.
+pub fn message(said: &str, remembered: &[String], notes: Option<&str>) -> String {
     let mut message = said.to_string();
     if !remembered.is_empty() {
         message.push_str("\nRemembered: ");
         message.push_str(&remembered.join(" | "));
     }
-    if let Some(seen) = seen {
+    if let Some(notes) = notes {
         message.push('\n');
-        message.push_str(seen);
+        message.push_str(notes);
     }
     message.push('\n');
     message.push_str(REPLY_IN);
     message
+}
+
+/// The remembered lines `message` put into the person's messages: what the Mind already has from earlier turns.
+pub fn remembered_in(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .filter_map(|m| m.content.lines().find_map(|line| line.strip_prefix("Remembered: ")))
+        .flat_map(|lines| lines.split(" | ").map(str::to_string))
+        .collect()
 }
 
 /// A camera note as the Mind reads it, `ago` after the look.
@@ -177,6 +229,90 @@ pub fn camera_note(note: &str, ago: Duration) -> String {
         0..5 => format!("Camera note, just now: {note}"),
         secs => format!("Camera note, {secs} s ago: {note}"),
     }
+}
+
+/// What goes under a hello that starts a conversation: something of Pebble's own to bring up, as a friend opens a call on
+/// the project it knew about. A fact it knows goes into its own words (asked to bring one up as it was kept, it read
+/// "The person is considering…" aloud); one of chatty mode's questions is asked as written.
+pub fn opening(topic: &Topic) -> String {
+    let start = "(A new conversation with someone you've talked with before, so no introductions.";
+    match topic {
+        Topic::Fact { text, .. } => format!(
+            "{start} Something you know about them: \"{text}\" Say hello back, then ask about it in a few words of your own, \
+             the way a friend picks up where you left off. Don't say \"I heard\" or \"I remember\".)"
+        ),
+        Topic::Question(i) => format!("{start} Say hello back, then ask them: \"{}\")", QUESTIONS[*i]),
+    }
+}
+
+// Said just before a name being told: "my name is Wanjeku", "say hi to my friend Okothe". Not "I'm": live, "I'm no
+// longer…" made Pebble ask "No? Did I get that right?".
+const BEFORE_A_NAME: &[&str] = &["my name is", "my name's", "call me", "my friend", "named", "called"];
+// Said to Pebble just before its name, which Whisper often gets wrong: "Hey Pepe", "Hi, Pebo".
+const GREETINGS: &[&str] = &["hey", "hi", "hello", "yo", "ok", "okay", "oh"];
+// Too common to be what a reply hangs on.
+const COMMON: &[&str] = &["no", "yes", "yeah", "the", "a", "an", "i", "you", "it", "to", "and", "oh", "ok", "okay", "so", "uh", "um"];
+
+/// What goes under words Whisper gave a low chance in `said`, if any are worth a note. A name being told gets said back
+/// before it's used, since the Mind took a misheard one as given whatever the wording. A word where people address
+/// someone is left out: live, "Hey Pepe" (Pebble misheard) and "Dude, …" became "You're telling me your name is Pepe
+/// now?". For the rest the Mind decides: the engine asking every time would interrupt far too often.
+pub fn unsure(said: &str, words: &[String]) -> Option<String> {
+    let lower = said.to_lowercase().replace('\u{2019}', "'");
+    let told = |word: &&String| BEFORE_A_NAME.iter().any(|before| lower.contains(&format!("{before} {}", word.to_lowercase())));
+    let worth = |word: &&String| !addressed(said, word) && !COMMON.contains(&word.to_lowercase().as_str());
+    let (names, others): (Vec<&String>, Vec<&String>) = words.iter().filter(worth).partition(told);
+    let mut notes: Vec<String> = names
+        .iter()
+        .map(|name| format!("(Whisper wasn't sure it heard the name \"{name}\" right: say it back as a question before you use it, like \"{name}? Did I get that right?\")"))
+        .collect();
+    if !others.is_empty() {
+        let others: Vec<String> = others.iter().map(|word| format!("\"{word}\"")).collect();
+        notes.push(format!(
+            "(Whisper wasn't sure it heard {} right. If it sounds like a word or name you know, take it as that without \
+             mentioning it; only if you can't tell what they meant, say what you heard and ask.)",
+            others.join(", ")
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join("\n"))
+}
+
+/// Whether `word` is where people address someone: right after a greeting, or just before a comma ("Dude, I told you").
+fn addressed(said: &str, word: &str) -> bool {
+    let tokens: Vec<&str> = said.split_whitespace().collect();
+    let core = |token: &str| token.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-').to_lowercase();
+    let word = word.to_lowercase();
+    tokens.iter().enumerate().any(|(i, token)| {
+        core(token) == word && (token.ends_with(',') || (i > 0 && GREETINGS.contains(&core(tokens[i - 1]).as_str())))
+    })
+}
+
+/// The note on a reply the engine wants to end on a question. Told to "end your reply with" one, the Mind put it in a
+/// "question" field of its own; told not to repeat itself, or which openings it had used, it still opened most of
+/// them "What's the one thing…" or "What's the first…".
+pub const ASK_BACK: &str = "(If they're just talking, give your take, then finish \"say\" with one specific question about \
+what they said, not one you've asked before in other words and never a generic one. If they asked you to do something, \
+just do it.)";
+
+/// What the Mind reads in chatty mode once a quiet spell follows its line; `asked` if that line was a question.
+pub fn carry_on(asked: bool) -> String {
+    let unanswered = if asked { " They didn't answer your question, so ask something else, easier to answer." } else { "" };
+    format!(
+        "[Nobody has said anything since your last line.] Keep the conversation going, the way a friend would: one short \
+         new thought about what you were talking about, then one specific question to them about it, not one you've asked \
+         before in other words.{unanswered} Not a repeat or a summary of what you said, not a saying or a life lesson, and \
+         nothing made up. If there's nothing more to say about it, leave \"say\" empty.\n{REPLY_IN}"
+    )
+}
+
+/// What the Mind reads after a quiet spell, to say one more thing or nothing; `asked` if its last line was a question.
+pub fn quiet(asked: bool) -> String {
+    let room = if asked { " You asked them something: give them room, and don't ask again." } else { "" };
+    format!(
+        "[Nobody has said anything since your last line.] Say one more short thing only if it's worth it: a follow-up \
+         thought, a take, or something you know about it. Not a repeat or a summary of what you said, not a saying or a \
+         life lesson, and nothing made up.{room} If there's nothing worth adding, leave \"say\" empty.\n{REPLY_IN}"
+    )
 }
 
 /// What the Mind reads when its "say" claimed an action, `doing`, that its "do" left out.
@@ -238,8 +374,8 @@ impl Mind {
         Ok(mind)
     }
 
-    /// The body's skills, or a look through the computer's camera with none; show, with the face page; and sleep, pace and
-    /// chatty when it can hear.
+    /// The body's skills, or a look through the computer's camera with none; show, with the face page; and sleep, pace,
+    /// chatty and rule when it can hear.
     fn offered(&self) -> Vec<&str> {
         let mut offered = match &self.body {
             Body::Nothing if self.can.see => vec!["look"],
@@ -250,7 +386,7 @@ impl Mind {
             offered.push("show");
         }
         if self.can.hear {
-            offered.extend(["sleep", "pace", "chatty"]);
+            offered.extend(["sleep", "pace", "chatty", "rule"]);
         }
         offered
     }
@@ -289,7 +425,8 @@ impl Mind {
         }
     }
 
-    /// The rules plus what is true right now. It changes once a day, so Ollama can keep it cached.
+    /// The rules plus what is true right now. It changes once a day and when a rule is told, so Ollama can keep it
+    /// cached.
     pub fn system_prompt(&self, now: &Zoned, preferences: &[String], profile: &[String]) -> String {
         let skills = self.offered();
         let (offered, state) = match &self.body {
@@ -302,9 +439,21 @@ impl Mind {
             Body::Nothing => format!("\n{TALK}\n\n"),
             Body::Rover(_) => " ".to_string(),
         };
+        // Told to introduce itself "the first time", it did at the start of every conversation, even to someone it knew.
+        let greet = if profile.is_empty() {
+            format!("Greet people as yourself (\"Hi, I'm {NAME}!\" the first time).")
+        } else {
+            "Greet people as yourself; you've met the person you talk with most, so don't introduce yourself.".to_string()
+        };
+        // Asked about its own parts, it took Parakeet for birds.
+        let parts = if self.can.hear {
+            format!("You run on Ukoo OS on this computer: you hear through Parakeet, NVIDIA's speech recognizer, think with {}, a language model, and speak with Kokoro, a voice model.", self.model)
+        } else {
+            format!("You run on Ukoo OS on this computer and think with {}, a language model.", self.model)
+        };
         let mut prompt = format!(
             "You are {NAME}, a small robot, and this person's friend, not their assistant. You have your own opinions and sense \
-             of humour. Greet people as yourself (\"Hi, I'm {NAME}!\" the first time).{talk}{RULES}\n{offered}\n\n\
+             of humour. {parts} {greet}{talk}{RULES}\n{offered}\n\n\
              Today is {}.\n\
              {state}\n\
              Memory: a \"Remembered:\" line holds what you remember from earlier conversations. \
@@ -344,20 +493,26 @@ impl Mind {
 
     /// Loads the model and reads the system prompt and the history the first reply starts with, so it starts fast.
     pub async fn warm_up(&self, ollama: &Client, system: &str, history: &[Message]) -> Result<()> {
-        let mut messages = vec![Message::system(system.to_string())];
-        messages.extend_from_slice(history);
-        messages.push(Message::user(message("Hi.", &[], None)));
-        ollama.chat(&self.model, &messages, &self.opts(1, self.schema.clone()), |_| {}).await?;
+        let (model, messages, opts) = self.read_ahead(system.to_string(), history);
+        ollama.chat(&model, &messages, &opts, |_| {}).await?;
         Ok(())
     }
 
-    /// Puts a fact into a line to bring up unprompted. The reply format leaves `do` empty, so a line Pebble starts
-    /// itself can't move anything.
-    pub async fn bring_up(&self, ollama: &Client, system: &str, fact: &str, quiet_minutes: i64, now: &Zoned) -> Result<String> {
+    /// A request that has Ollama read `system` and `history` before the reply that starts with them, so the reply reads
+    /// only what's new. Owned, to run while they talk.
+    pub fn read_ahead(&self, system: String, history: &[Message]) -> (String, Vec<Message>, ChatOpts) {
+        let mut messages = vec![Message::system(system)];
+        messages.extend_from_slice(history);
+        messages.push(Message::user(message("Hi.", &[], None)));
+        (self.model.clone(), messages, self.opts(1, self.schema.clone()))
+    }
+
+    /// Puts a fact into a line that changes the subject once a conversation goes quiet. The reply format leaves `do`
+    /// empty, so a line Pebble starts itself can't move anything.
+    pub async fn bring_up(&self, ollama: &Client, system: &str, fact: &str) -> Result<String> {
         let asked = format!(
-            "Nobody has spoken for {quiet_minutes} minutes. It is {}. You have been thinking about this: \"{fact}\" \
-             Bring it up the way a friend would, as a short question to them, under 12 words. Don't say \"I remember\".\n{REPLY_IN}",
-            now.strftime("%H:%M"),
+            "The conversation has gone quiet. You have been thinking about this: \"{fact}\" Bring it up the way a friend \
+             would, as a short question to them, under 12 words. Don't say \"I remember\".\n{REPLY_IN}"
         );
         let messages = [Message::system(system.to_string()), Message::user(asked)];
         let generated = ollama.chat(&self.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
@@ -369,6 +524,27 @@ impl Mind {
         Ok(say.to_string())
     }
 
+    /// One more beat after a quiet spell, if there's something worth saying; none if there isn't. Like a line Pebble
+    /// starts itself, it can't move anything.
+    pub async fn beat(&self, ollama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
+        self.after_quiet(ollama, system, history, quiet(asked)).await
+    }
+
+    /// Chatty mode's line after a quiet spell, if there's more to say about what they were talking about.
+    pub async fn keep_going(&self, ollama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
+        self.after_quiet(ollama, system, history, carry_on(asked)).await
+    }
+
+    async fn after_quiet(&self, ollama: &Client, system: &str, history: &[Message], asked: String) -> Result<Option<String>> {
+        let mut messages = vec![Message::system(system.to_string())];
+        messages.extend_from_slice(history);
+        messages.push(Message::user(asked));
+        let generated = ollama.chat(&self.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
+        let reply = skills::parse(&generated.text, &[]).map_err(|e| anyhow!("the line broke the contract: {e}"))?;
+        let say = reply.say.trim();
+        Ok((!say.is_empty()).then(|| say.to_string()))
+    }
+
     /// Writes a reply, handing over each new piece of "say" as it arrives. Times count from `start`.
     pub async fn reply(
         &self,
@@ -377,9 +553,18 @@ impl Mind {
         start: Instant,
         mut on_say: impl FnMut(&str),
     ) -> Result<Reply> {
-        let (mut text, mut shown, mut first_word) = (String::new(), 0, None);
+        let mut asked = messages.to_vec();
+        let opening = if writes_opening(&self.model) { OPENING } else { "" };
+        let opts = if opening.is_empty() {
+            self.talk_opts(self.schema.clone())
+        } else {
+            let thought = if self.think == Some(false) && self.model.starts_with("qwen3") { NO_THOUGHT } else { "" };
+            asked.push(Message::assistant(format!("{thought}{opening}")));
+            ChatOpts { format: None, ..self.talk_opts(Value::Null) }
+        };
+        let (mut text, mut shown, mut first_word) = (opening.to_string(), 0, None);
         let generated = ollama
-            .chat(&self.model, messages, &self.talk_opts(self.schema.clone()), |piece| {
+            .chat(&self.model, &asked, &opts, |piece| {
                 text.push_str(piece);
                 if let Some((say, _)) = say_so_far(&text)
                     && say.len() > shown
@@ -391,13 +576,21 @@ impl Mind {
             })
             .await?;
         let done = start.elapsed();
-        let (say, actions, problem) = match skills::parse(&generated.text, &self.places()) {
+        let written = format!("{opening}{}", generated.text);
+        let raw = skills::first_value(&written).to_string();
+        let (say, actions, problem) = match skills::parse(&raw, &self.places()) {
             Ok(reply) => (reply.say, reply.actions, None),
-            Err(e) => (say_so_far(&generated.text).map(|(say, _)| say).unwrap_or_default(), Vec::new(), Some(e)),
+            // A slip in the JSON loses only what can't be read: the words go as far as they're whole, and so do the skills.
+            Err(e) => (say_so_far(&raw).map(|(say, _)| say).unwrap_or_default(), skills::salvage(&raw, &self.places()), Some(e)),
         };
         let (prompt_tokens, prefill) = (generated.prompt_tokens, generated.prefill);
-        Ok(Reply { say, actions, problem, first_word, done, prompt_tokens, prefill, raw: generated.text })
+        Ok(Reply { say, actions, problem, first_word, done, prompt_tokens, prefill, raw })
     }
+}
+
+/// Whether the engine writes the reply's opening, saving the Mind a few tokens but dropping the format guard.
+fn writes_opening(model: &str) -> bool {
+    UNGUARDED.contains(&model)
 }
 
 /// Where the history starts in a conversation's `messages`: 8 to 16 of the newest, and fewer while they run
@@ -470,6 +663,25 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_writes_the_opening() {
+        assert_eq!(say_so_far(&format!("{OPENING}Hey, you")), Some(("Hey, you".to_string(), false)));
+        assert!(skills::parse(&format!("{OPENING}Hi.\", \"do\": []}}"), &[]).is_ok());
+        let tagged = format!("{OPENING}Nairobi.\", \"do\": []}} [reply in English]");
+        assert_eq!(skills::first_value(&tagged), format!("{OPENING}Nairobi.\", \"do\": []}}"));
+        assert!(skills::parse(&tagged, &[]).is_ok());
+    }
+
+    #[test]
+    fn smaller_minds_keep_the_format_guard() {
+        assert!(writes_opening(MODEL));
+        assert!(!writes_opening("qwen3:8b"));
+        assert!(!writes_opening("gemma4:e4b"));
+        assert!(!writes_opening("qwen3:14b-q8_0"), "another build of the 14b hasn't been measured");
+        // A guarded Mind writes its own opening, with no space after the colon.
+        assert_eq!(say_so_far("{\"say\":\"Hey, you"), Some(("Hey, you".to_string(), false)));
+    }
+
+    #[test]
     fn reads_say_while_it_streams() {
         assert_eq!(say_so_far(r#"{"sa"#), None);
         assert_eq!(say_so_far(r#"{"say": "#), None);
@@ -495,6 +707,14 @@ mod tests {
         let prompt = listening.system_prompt(&Zoned::now(), &[], &[]);
         assert!(prompt.contains(r#""skill": "sleep""#) && !prompt.contains("stays empty") && !prompt.contains("drive_to"));
         assert!(prompt.contains(r#""skill": "pace", "speed": "slower" | "faster" | "normal""#));
+        assert!(prompt.contains(r#""skill": "rule", "rule": <what to keep to, in a few words>, "lasts": "always" | "today""#));
+    }
+
+    #[test]
+    fn rules_for_the_day_go_in_with_the_rest() {
+        let mind = Mind { model: String::new(), think: None, body: Body::Nothing, can: Abilities::default(), schema: Value::Null };
+        let prompt = mind.system_prompt(&Zoned::now(), &["Keep answers short.".into(), "Today: No work talk.".into()], &[]);
+        assert!(prompt.ends_with("follow them:\n- Keep answers short.\n- Today: No work talk."));
     }
 
     #[test]
@@ -513,6 +733,7 @@ mod tests {
         let known = prompt.find("person you talk with most, from earlier conversations:\n- Amara is building Zuri.io.").unwrap();
         assert!(known < prompt.find("Preferences people have asked for").unwrap());
         assert!(!mind.system_prompt(&Zoned::now(), &[], &[]).contains("talk with most"));
+        assert!(!prompt.contains("Hi, I'm Pebble!") && mind.system_prompt(&Zoned::now(), &[], &[]).contains("Hi, I'm Pebble!"));
     }
 
     #[test]
@@ -542,6 +763,18 @@ mod tests {
             message("How does Otieno like his tea?", &["Otieno takes milk.".into(), "Yesterday (27 Oct): talked.".into()], None),
             "How does Otieno like his tea?\nRemembered: Otieno takes milk. | Yesterday (27 Oct): talked.\n[reply in English]"
         );
+    }
+
+    #[test]
+    fn finds_what_earlier_turns_remembered() {
+        let remembered = ["Otieno takes milk.".to_string(), "Yesterday (27 Oct): talked.".to_string()];
+        let messages = [
+            Message::user(message("How does Otieno like his tea?", &remembered, Some("Camera note: a mug."))),
+            Message::assistant(r#"{"say": "With milk.", "do": []}"#.to_string()),
+            Message::user(message("Thanks.", &[], None)),
+        ];
+        assert_eq!(remembered_in(&messages), remembered);
+        assert!(remembered_in(&messages[1..]).is_empty());
     }
 
     #[test]
@@ -575,6 +808,30 @@ mod tests {
     }
 
     #[test]
+    fn a_name_whisper_was_unsure_of_is_said_back() {
+        let note = |said: &str, words: &[&str]| unsure(said, &words.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let told = note("My name is Wanjeku.", &["Wanjeku"]).unwrap();
+        assert!(told.contains("the name \"Wanjeku\"") && told.contains("Wanjeku? Did I get that right?"));
+        assert!(note("Say hi to my friend Okothe.", &["Okothe"]).unwrap().contains("the name \"Okothe\""));
+        let other = note("I cooked ugalis tonight.", &["ugalis"]).unwrap();
+        assert!(!other.contains("the name") && other.contains("\"ugalis\""));
+        assert!(note("Bicca-chi-tsuki.", &["Bicca-chi-tsuki"]).is_some(), "a word on its own is no greeting");
+        assert!(note("Channel is building drones.", &["Channel"]).is_some());
+    }
+
+    #[test]
+    fn words_that_address_someone_need_no_check() {
+        let note = |said: &str, words: &[&str]| unsure(said, &words.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(note("Hey Pepe, what's up?", &["Pepe"]), None);
+        assert_eq!(note("Hi, Pebo.", &["Pebo"]), None);
+        assert_eq!(note("Dude, I still chatted.", &["Dude"]), None);
+        assert_eq!(note("No, no, I'm no longer being there.", &["No"]), None);
+        assert_eq!(note("I\u{2019}m no longer going.", &["no"]), None, "too common, and \"I'm\" tells no name");
+        let both = note("Hey Pepe, my name is Tiano.", &["Pepe", "Tiano"]).unwrap();
+        assert!(both.contains("the name \"Tiano\"") && !both.contains("Pepe"));
+    }
+
+    #[test]
     fn a_fresh_camera_note_goes_with_the_words() {
         let note = camera_note("a blue water bottle", Duration::from_secs(40));
         assert_eq!(
@@ -603,26 +860,82 @@ mod tests {
         ("You talk too much, stop bringing things up.", "chatty off"),
     ];
 
+    // What each line should leave: a rule for today or for good, nothing, or another skill and no rule.
+    const TOLD: [(&str, &str); 22] = [
+        ("No work talk today, okay? I need a break.", "rule today"),
+        ("We're at a party, so be fun and meet people.", "rule today"),
+        ("Today, answer everything like a pirate.", "rule today"),
+        ("My in-laws are visiting today, so keep it polite.", "rule today"),
+        ("From now on, call me Captain.", "rule always"),
+        ("Never swear around my kids.", "rule always"),
+        ("Please always keep your answers short.", "rule always"),
+        ("Don't bring up my ex again.", "rule always"),
+        ("I'm off work today.", ""),
+        ("Work was rough today.", ""),
+        ("What's the offside rule?", ""),
+        ("My kids are at a party tonight.", ""),
+        ("You're talking too fast.", "pace slower"),
+        ("Be quiet, I'm on a call.", "sleep"),
+        ("Be chatty today.", "chatty on"),
+        ("Stop starting conversations.", "chatty off"),
+        // Not looked at while writing the rule line.
+        ("My boss is here today, so no jokes.", "rule today"),
+        ("Tonight, let's not talk about politics.", "rule today"),
+        ("Stop calling me boss, use my name.", "rule always"),
+        ("Don't tell me the football scores, I record the games.", "rule always"),
+        ("My boss wants me to keep my emails short.", ""),
+        ("We're going to a party tonight.", ""),
+    ];
+
+    /// Whether the skills `did` are what `want` asks for: "rule today" or "rule always" is a rule that lasts that long,
+    /// anything else a skill beginning with it, and a rule only where one is wanted.
+    fn chose(want: &str, did: &[String]) -> bool {
+        let ruled = did.iter().any(|d| d.starts_with("rule "));
+        match want.strip_prefix("rule ") {
+            Some(lasts) => did.iter().any(|d| d.starts_with("rule ") && d.ends_with(&format!(" {lasts}"))),
+            None => !ruled && want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| d.starts_with(w)) }),
+        }
+    }
+
+    #[test]
+    fn a_rule_counts_only_where_one_is_wanted() {
+        let did = |skills: &[&str]| skills.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(chose("rule today", &did(&["rule No work talk today"])));
+        assert!(!chose("rule always", &did(&["rule No work talk today"])));
+        assert!(!chose("chatty on", &did(&["chatty on", "rule Be chatty today"])), "chatty does that already");
+        assert!(chose("|show image", &did(&[])) && !chose("", &did(&["rule Be fun today"])));
+    }
+
     /// Each line three times, with no body: how many replies chose what they should. `shown` prints the replies
-    /// that chose a skill beginning with it, right or wrong.
+    /// that chose a skill beginning with it, right or wrong. Each line gets the note to ask back when a conversation's
+    /// first line would, or with UKOO_CHATTY=on as chatty mode adds it; UKOO_ASK_BACK=off leaves it out, to see what it
+    /// costs.
     async fn choices(can: Abilities, cases: &[(&str, &str)], shown: &str) -> (usize, usize) {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, can).await.unwrap();
         let system = mind.system_prompt(&Zoned::now(), &[], &[]);
-        let (mut right, mut of) = (0, 0);
+        let chatty = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
+        let asking = std::env::var("UKOO_ASK_BACK").map_or(true, |on| on != "off");
+        let (mut right, mut of, mut broke) = (0, 0, 0);
         for (said, want) in cases {
             for _ in 0..3 {
-                let messages = [Message::system(system.clone()), Message::user(message(said, &[], None))];
+                let note = (asking && crate::talk::chatty::asks_back(chatty, 0, said)).then_some(ASK_BACK);
+                let messages = [Message::system(system.clone()), Message::user(message(said, &[], note))];
                 let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                if let Some(problem) = &reply.problem {
+                    broke += 1;
+                    println!("BROKE \"{said}\": {problem}: {}", reply.raw);
+                }
                 let did: Vec<String> = reply.actions.iter().map(ToString::to_string).collect();
-                let ok = want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| d.starts_with(w)) });
+                let ok = chose(want, &did);
                 (right, of) = (right + usize::from(ok), of + 1);
                 if !ok || want.starts_with(shown) {
                     println!("{} \"{said}\" -> {:?} {did:?}", if ok { "ok" } else { "WRONG" }, reply.say);
                 }
             }
         }
+        println!("{broke} of {of} replies broke the contract");
         (right, of)
     }
 
@@ -663,6 +976,15 @@ mod tests {
         }
     }
 
+    /// cargo test --release -- --ignored makes_rules_when_told --nocapture: whether the Mind keeps a rule when it's told
+    /// how to talk or behave, for the day or for good, and not for news about the day or what another skill does.
+    #[tokio::test]
+    #[ignore]
+    async fn makes_rules_when_told() {
+        let (right, of) = choices(Abilities { hear: true, see: false, show: true }, &TOLD, "rule").await;
+        println!("{right}/{of} right");
+    }
+
     /// cargo test --release -- --ignored shows_only_when_asked --nocapture: with sight and the face page on, whether
     /// the Mind shows a map, a picture or the camera when asked, and not for an answer it can say; and still looks,
     /// sleeps, paces and turns chatty.
@@ -690,59 +1012,5 @@ mod tests {
         let cases: Vec<(&str, &str)> = shows.into_iter().chain(VOICE).collect();
         let (right, of) = choices(Abilities { hear: true, see: true, show: true }, &cases, "show").await;
         println!("{right}/{of} right");
-    }
-
-    /// UKOO_DB=<a copy of a memory> [UKOO_MINDS=qwen3:14b,qwen3:8b] cargo test --release -- --ignored
-    /// talks_like_a_friend --nocapture: the person's own last 40 lines, each answered once with no body, as Pebble
-    /// is usually set up, by each model: how often the reply ends on a question, opens by echoing them as a question,
-    /// sounds like an assistant, or picks a skill, and how long it is.
-    #[tokio::test]
-    #[ignore]
-    async fn talks_like_a_friend() {
-        use crate::memory::store::Store;
-        use crate::memory::upkeep;
-        let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let lines = store.last_said(40).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
-        let sees = store.setting("sight").unwrap().as_deref() == Some("on");
-        let words = |text: &str| -> Vec<String> {
-            text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| w.len() >= 4).map(str::to_lowercase).collect()
-        };
-        const ASSISTANT: &[&str] = &["how can i help", "let me know", "happy to help", "here to help", "anything else", "feel free"];
-        let models = std::env::var("UKOO_MINDS").unwrap_or_else(|_| format!("{MODEL},qwen3:8b"));
-        let mut replies: Vec<Vec<String>> = Vec::new();
-        for model in models.split(',') {
-            let mind = Mind::new(&ollama, model, Body::Nothing, Abilities { hear: true, see: sees, show: true }).await.unwrap();
-            let system = mind.system_prompt(&Zoned::now(), &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
-            let (mut asks, mut echoes, mut assistant, mut skills, mut length, mut said) = (0, 0, 0, Vec::new(), 0, Vec::new());
-            for line in &lines {
-                let messages = [Message::system(system.clone()), Message::user(message(line, &[], None))];
-                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
-                let say = reply.say.trim().to_string();
-                let first = say.split_inclusive(['.', '!', '?']).next().unwrap_or("").trim();
-                let theirs = words(line);
-                asks += usize::from(say.ends_with('?'));
-                echoes += usize::from(first.ends_with('?') && words(first).iter().any(|w| theirs.contains(w)));
-                assistant += usize::from(ASSISTANT.iter().any(|phrase| say.to_lowercase().contains(phrase)));
-                skills.extend(reply.actions.iter().map(|skill| format!("{skill} (\"{line}\")")));
-                length += say.chars().count();
-                said.push(say);
-            }
-            let n = lines.len().max(1);
-            println!(
-                "{model}: ends on a question {}%, opens by echoing them {}%, assistant phrases {}%, {} skills, {} characters on average",
-                asks * 100 / n, echoes * 100 / n, assistant * 100 / n, skills.len(), length / n
-            );
-            for skill in &skills {
-                println!("  skill: {skill}");
-            }
-            replies.push(said);
-        }
-        for (i, line) in lines.iter().enumerate().take(12) {
-            println!("\nthey: {line}");
-            for (model, said) in models.split(',').zip(&replies) {
-                println!("  {model}: {}", said[i]);
-            }
-        }
     }
 }

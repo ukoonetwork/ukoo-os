@@ -1,16 +1,22 @@
-//! What people say to Pebble, kept as sound next to its memory, so a recognizer can later learn how they speak. Off
-//! until `ukoo memory speech on`. Pebble can't tell voices apart yet, so while it's on, anyone it hears is kept.
+//! What people say to Pebble, kept as sound next to its memory, so a recognizer can later learn how they speak, and
+//! Pebble its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Pebble is kept too. In an encrypted
+//! memory every file is sealed (`vault`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 
-use crate::ears;
 use crate::memory::store::Store;
+use crate::memory::vault::{self, Files};
+use crate::audio::wav;
 
 const SETTING: &str = "keep_speech";
 /// Past this, the oldest conversations' sound goes first: about 17 hours of speech.
 pub const SIZE_CAP: u64 = 2 << 30;
+// 16-bit samples at 16 kHz, after a 44-byte header.
+const HEADER: u64 = 44;
+const BYTES_A_SECOND: f64 = 32_000.0;
 
 pub fn is_on(store: &Store) -> Result<bool> {
     Ok(store.setting(SETTING)?.as_deref() == Some("on"))
@@ -22,12 +28,12 @@ pub fn switch(store: &Store, on: bool) -> Result<()> {
 
 /// Keeps `sound`, at 16 kHz, as turn `turn` of `conversation`, when keeping speech is on.
 pub fn keep(store: &Store, conversation: i64, turn: i64, sound: &[f32]) -> Result<()> {
-    let Some(dir) = store.speech_of(conversation) else {
+    let (Some(dir), Some(files)) = (store.speech_of(conversation), store.files()) else {
         return Ok(());
     };
     if is_on(store)? {
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(format!("t{turn}.wav")), ears::wav(sound))?;
+        files.write(&dir.join(format!("t{turn}.wav")), &wav::wav(sound))?;
     }
     Ok(())
 }
@@ -50,8 +56,8 @@ fn conversations(speech: &Path) -> Result<Vec<(i64, PathBuf, u64)>> {
     Ok(found)
 }
 
-/// Each kept turn's sound, and whether it has a label beside it, oldest first.
-fn sounds(store: &Store) -> Result<Vec<(i64, PathBuf, bool)>> {
+/// Every file kept for the turns, their sound and their labels, oldest conversation first.
+pub fn kept_files(store: &Store) -> Result<Vec<PathBuf>> {
     let Some(speech) = store.speech() else {
         return Ok(Vec::new());
     };
@@ -59,30 +65,73 @@ fn sounds(store: &Store) -> Result<Vec<(i64, PathBuf, bool)>> {
     for (_, folder, _) in conversations(&speech)? {
         for entry in std::fs::read_dir(folder)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "wav")
-                && let Some(turn) = path.file_stem().and_then(|stem| stem.to_str()?.strip_prefix('t')?.parse().ok())
-            {
-                found.push((turn, path.clone(), path.with_extension("json").exists()));
+            if path.extension().is_some_and(|e| e == "wav" || e == "json") {
+                found.push(path);
             }
         }
     }
-    found.sort_by_key(|(turn, _, _)| *turn);
     Ok(found)
 }
 
-/// The kept turns with no label yet: their ids and sound.
-pub fn unlabelled(store: &Store) -> Result<Vec<(i64, PathBuf)>> {
-    Ok(sounds(store)?.into_iter().filter(|(_, _, labelled)| !labelled).map(|(turn, path, _)| (turn, path)).collect())
+/// Each kept turn's conversation, turn and sound, and whether it has a label beside it, oldest first.
+fn sounds(store: &Store) -> Result<Vec<(i64, i64, PathBuf, bool)>> {
+    let mut found: Vec<(i64, i64, PathBuf, bool)> = kept_files(store)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "wav"))
+        .filter_map(|path| {
+            let turn = path.file_stem()?.to_str()?.strip_prefix('t')?.parse().ok()?;
+            let conversation = path.parent()?.file_name()?.to_str()?.strip_prefix('c')?.parse().ok()?;
+            let labelled = path.with_extension("json").exists();
+            Some((conversation, turn, path, labelled))
+        })
+        .collect();
+    found.sort_by_key(|(_, turn, _, _)| *turn);
+    Ok(found)
+}
+
+/// Seconds of sound in a kept file `bytes` long.
+fn seconds(bytes: u64, sealed: bool) -> f64 {
+    let overhead = HEADER + if sealed { vault::OVERHEAD } else { 0 };
+    bytes.saturating_sub(overhead) as f64 / BYTES_A_SECOND
+}
+
+/// One kept turn's sound, which can be read without the memory open: Pebble learns its owner's voice from these on
+/// another thread.
+pub struct Kept {
+    pub conversation: i64,
+    pub turn: i64,
+    pub seconds: f32,
+    path: PathBuf,
+    files: Arc<Files>,
+}
+
+impl Kept {
+    pub fn sound(&self) -> Result<Vec<f32>> {
+        wav::samples(&self.files.read(&self.path)?).with_context(|| format!("reading the sound of turn {}", self.turn))
+    }
+}
+
+/// Each kept turn's sound, newest first.
+pub fn newest_first(store: &Store) -> Result<Vec<Kept>> {
+    let Some(files) = store.files() else {
+        return Ok(Vec::new());
+    };
+    let (sealed, files) = (files.sealed(), Arc::new(files));
+    let bytes = |path: &Path| std::fs::metadata(path).map_or(0, |meta| meta.len());
+    Ok(sounds(store)?
+        .into_iter()
+        .rev()
+        .map(|(conversation, turn, path, _)| Kept { conversation, turn, seconds: seconds(bytes(&path), sealed) as f32, path, files: files.clone() })
+        .collect())
 }
 
 /// How many turns are kept and labelled, how many seconds of sound and how many bytes.
 pub fn kept(store: &Store) -> Result<(usize, usize, f64, u64)> {
     let sounds = sounds(store)?;
-    let labelled = sounds.iter().filter(|(_, _, labelled)| *labelled).count();
-    let bytes: u64 = sounds.iter().filter_map(|(_, path, _)| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum();
-    // 16-bit samples at 16 kHz after a 44-byte header.
-    let seconds = bytes.saturating_sub(44 * sounds.len() as u64) as f64 / 32_000.0;
-    Ok((sounds.len(), labelled, seconds, bytes))
+    let labelled = sounds.iter().filter(|(_, _, _, labelled)| *labelled).count();
+    let sizes: Vec<u64> = sounds.iter().filter_map(|(_, _, path, _)| std::fs::metadata(path).ok()).map(|meta| meta.len()).collect();
+    let sealed = store.files().is_some_and(|files| files.sealed());
+    Ok((sounds.len(), labelled, sizes.iter().map(|&bytes| seconds(bytes, sealed)).sum(), sizes.iter().sum()))
 }
 
 /// Past `cap`, deletes the oldest conversations' sound until a tenth of the cap is free again.
@@ -107,18 +156,53 @@ pub fn keep_under(store: &Store, cap: u64) -> Result<usize> {
     Ok(cut)
 }
 
-/// Deletes all of it.
+/// Where the keyword examples heard since are kept (ONBOARDING.md): people's voices too, so they go with the speech.
+pub const HEARD: &str = "keywords/heard";
+
+/// Deletes all of it, and the keyword examples heard since.
 pub fn forget_all(store: &Store) -> Result<()> {
-    match store.speech().map(std::fs::remove_dir_all) {
-        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    let Some(files) = store.files() else {
+        return Ok(());
+    };
+    vault::remove_folder(&files.folder().join("speech"))?;
+    vault::remove_folder(&files.folder().join(HEARD))
+}
+
+/// Writes the kept speech unsealed into a new folder laid out as `speech/` is, for training tools that can't open sealed
+/// files (learn/keywords.py). Each turn's words go beside its sound in t<turn>.json: its label when it
+/// has one, which says what Pebble heard too, otherwise {"heard": …}. Returns how many turns it wrote.
+pub fn copy(store: &Store, to: &Path) -> Result<usize> {
+    let (Some(speech), Some(files)) = (store.speech(), store.files()) else {
+        return Ok(0);
+    };
+    let to = std::path::absolute(to)?;
+    ensure!(!to.starts_with(files.folder()), "a plain copy belongs outside the memory's folder");
+    ensure!(std::fs::read_dir(&to).map_or(true, |mut entries| entries.next().is_none()), "{} isn't empty", to.display());
+    std::fs::create_dir_all(&to)?;
+    vault::set_mode(&to, 0o700)?;
+    let mut turns = 0;
+    for (_, turn, path, labelled) in sounds(store)? {
+        let out = to.join(path.strip_prefix(&speech)?);
+        std::fs::create_dir_all(out.parent().context("a kept file outside a conversation's folder")?)?;
+        vault::write_whole(&out, &files.read(&path)?, false)?;
+        turns += 1;
+        let words = if labelled {
+            files.read(&path.with_extension("json"))?
+        } else if let Some((heard, _)) = store.with_before(turn)? {
+            serde_json::to_vec(&serde_json::json!({ "heard": heard }))?
+        } else {
+            continue;
+        };
+        vault::write_whole(&out.with_extension("json"), &words, false)?;
     }
+    Ok(turns)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::memory::store::{MemoryId, Speaker};
+    use crate::memory::vault::MemoryKey;
 
     fn store_in(name: &str) -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("ukoo-speech-{name}-{}", std::process::id()));
@@ -137,10 +221,24 @@ mod tests {
         keep(&store, conversation, turn, &[0.1; 16_000]).unwrap();
         let (turns, labelled, seconds, _) = kept(&store).unwrap();
         assert_eq!((turns, labelled, seconds.round()), (1, 0, 1.0));
-        assert_eq!(unlabelled(&store).unwrap().len(), 1);
         assert_eq!(store.with_before(turn).unwrap(), Some(("Hi.".to_string(), String::new())));
         store.forget(MemoryId::Conversation(conversation)).unwrap();
         assert_eq!(kept(&store).unwrap().0, 0, "forgetting the conversation deletes its sound");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn forgetting_all_speech_takes_the_keyword_examples_too() {
+        let (store, dir) = store_in("forget-all");
+        switch(&store, true).unwrap();
+        keep(&store, 1, 1, &[0.1; 16_000]).unwrap();
+        std::fs::create_dir_all(dir.join(HEARD).join("pebble")).unwrap();
+        std::fs::write(dir.join(HEARD).join("pebble/1.wav"), b"RIFF").unwrap();
+        std::fs::write(dir.join("keywords/stop.wav"), b"RIFF").unwrap();
+        forget_all(&store).unwrap();
+        assert!(!dir.join("speech").exists() && !dir.join(HEARD).exists());
+        assert!(dir.join("keywords/stop.wav").exists(), "the owner's recordings stay; forget everything takes them");
+        forget_all(&store).unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -151,9 +249,43 @@ mod tests {
         for conversation in 1..=3 {
             keep(&store, conversation, conversation, &[0.1; 16_000]).unwrap();
         }
+        let newest: Vec<(i64, f32)> = newest_first(&store).unwrap().into_iter().map(|kept| (kept.conversation, kept.seconds)).collect();
+        assert_eq!(newest, [(3, 1.0), (2, 1.0), (1, 1.0)]);
         assert_eq!(keep_under(&store, 100_000).unwrap(), 0);
         assert_eq!(keep_under(&store, 80_000).unwrap(), 1);
         assert!(!store.speech_of(1).unwrap().exists() && store.speech_of(3).unwrap().exists());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_encrypted_memory_keeps_its_speech_sealed() {
+        let dir = std::env::temp_dir().join(format!("ukoo-speech-sealed-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let store = Store::open_with(&dir.join("memory.sqlite"), Some(&MemoryKey::new())).unwrap();
+        switch(&store, true).unwrap();
+        let turn = store.add_turn(store.start_conversation(0).unwrap(), 0, Speaker::Person, "Hi.", None).unwrap();
+        keep(&store, 1, turn, &[0.25; 16_000]).unwrap();
+        let file = store.speech_of(1).unwrap().join(format!("t{turn}.wav"));
+        assert!(vault::is_sealed(&std::fs::read(&file).unwrap()));
+        assert_eq!(kept(&store).unwrap().2.round(), 1.0, "the sealing isn't counted as sound");
+        let newest = newest_first(&store).unwrap();
+        assert_eq!((newest[0].turn, newest[0].seconds), (turn, 1.0));
+        assert!(newest[0].sound().unwrap().iter().all(|&x| (x - 0.25).abs() < 1e-3));
+
+        store.files().unwrap().write(&file.with_extension("json"), br#"{"heard": "Hi.", "label": "Hi."}"#).unwrap();
+        let unlabelled = store.add_turn(1, 1, Speaker::Person, "Stop there.", None).unwrap();
+        keep(&store, 1, unlabelled, &[0.25; 16_000]).unwrap();
+        let out = std::env::temp_dir().join(format!("ukoo-speech-copy-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        assert_eq!(copy(&store, &out).unwrap(), 2);
+        let copied = out.join("c1").join(format!("t{turn}.wav"));
+        assert_eq!(wav::read_wav(&copied).unwrap().len(), 16_000, "plain, for the training tools");
+        assert_eq!(std::fs::read(copied.with_extension("json")).unwrap(), br#"{"heard": "Hi.", "label": "Hi."}"#);
+        let words: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("c1").join(format!("t{unlabelled}.json"))).unwrap()).unwrap();
+        assert_eq!(words, serde_json::json!({ "heard": "Stop there." }), "what Pebble heard, with no label yet");
+        assert!(copy(&store, &out).is_err(), "never over an earlier copy");
+        assert!(copy(&store, &dir.join("plain")).is_err(), "never into the memory's folder");
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(out).ok();
     }
 }

@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::memory::store::Store;
 use crate::mind::NAME;
-use crate::ollama::{ChatOpts, Client, Message};
+use crate::mind::ollama::{ChatOpts, Client, Message};
+use crate::protocol::{Card, Shows};
 
 /// Chosen 4 Nov: with Whisper loaded, the 4b pushed the Mind out of memory and a look took 20 s; this fits beside both.
 pub const MODEL: &str = "qwen3-vl:2b-instruct";
@@ -49,11 +49,16 @@ pub fn is_on(store: &Store) -> Result<bool> {
     Ok(store.setting(SETTING)?.as_deref() == Some("on"))
 }
 
+/// Sight on or off, from the next `ukoo talk`.
+pub fn switch(store: &Store, on: bool) -> Result<()> {
+    store.set_setting(SETTING, if on { "on" } else { "off" })
+}
+
 /// `ukoo sight`: turns sight on or off, or says which it is.
 pub async fn command(store: &Store, ollama: &Client, change: Option<Change>) -> Result<()> {
     match change {
         Some(Change::On) => {
-            store.set_setting(SETTING, "on")?;
+            switch(store, true)?;
             println!(
                 "Sight on, from the next `ukoo talk`. Asked about what's around, {NAME} takes one photo with the camera and \
                  {MODEL} describes it; the photo isn't kept. It can't look while a body is connected."
@@ -63,7 +68,7 @@ pub async fn command(store: &Store, ollama: &Client, change: Option<Change>) -> 
             }
         }
         Some(Change::Off) => {
-            store.set_setting(SETTING, "off")?;
+            switch(store, false)?;
             println!("Sight off.");
         }
         None => println!("Sight is {}.", if is_on(store)? { "on" } else { "off; `ukoo sight on` turns it on" }),
@@ -123,10 +128,11 @@ impl Eyes {
 
 impl Eyes {
     /// A photo taken now, as a card for the face page; it goes to the page in memory and is never saved.
-    pub async fn snapshot(&self) -> Result<Value> {
+    pub async fn snapshot(&self) -> Result<Card> {
         let photo = base64::engine::general_purpose::STANDARD.encode(self.photo().await?);
-        let taken = jiff::Zoned::now().strftime("%H:%M").to_string();
-        Ok(json!({ "type": "show", "kind": "camera", "src": format!("data:image/jpeg;base64,{photo}"), "title": "What I see", "caption": taken }))
+        let caption = jiff::Zoned::now().strftime("%H:%M").to_string();
+        let shows = Shows::Camera { src: format!("data:image/jpeg;base64,{photo}") };
+        Ok(Card { shows, title: "What I see".to_string(), caption, source: None, link: None })
     }
 }
 

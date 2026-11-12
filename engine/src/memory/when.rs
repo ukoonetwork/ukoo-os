@@ -150,6 +150,15 @@ pub fn date_day_words(text: &str, said_on: Date) -> String {
     out
 }
 
+/// When a rule told for today ends, in Unix seconds: the next 04:00, so a night out counts as the day it began on.
+pub fn day_ends(now: &jiff::Zoned) -> i64 {
+    let four = |day: Date| day.at(4, 0, 0, 0).to_zoned(now.time_zone().clone()).ok();
+    let today = four(now.date()).filter(|four| four > now);
+    today
+        .or_else(|| now.date().tomorrow().ok().and_then(four))
+        .map_or(now.timestamp().as_second() + 24 * 60 * 60, |end| end.timestamp().as_second())
+}
+
 /// Each "29 October", "29th of Oct" or "October 29" in `text`: the day, the month and where it is.
 pub fn day_months(text: &str) -> Vec<(i8, i8, Range<usize>)> {
     let lower = text.to_ascii_lowercase();
@@ -385,5 +394,14 @@ mod tests {
     fn no_time_words() {
         assert_eq!(asked("How does Otieno like his tea?", TODAY), None);
         assert_eq!(asked("Go to the red tent.", TODAY), None);
+    }
+
+    #[test]
+    fn a_day_ends_at_four_in_the_morning() {
+        let at = |day: i8, hour: i8| date(2026, 11, day).at(hour, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC).unwrap();
+        let four_on_thursday = at(12, 4).timestamp().as_second();
+        assert_eq!(day_ends(&at(11, 9)), four_on_thursday, "said in the morning, it lasts the night");
+        assert_eq!(day_ends(&at(12, 1)), four_on_thursday, "after midnight it's still the night before");
+        assert_eq!(day_ends(&at(11, 4)), four_on_thursday);
     }
 }

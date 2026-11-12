@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::onnx::{self, MELS, Picture};
+use crate::audio::onnx::{self, MELS, Picture};
 
 const SAMPLES: usize = 8 * 16_000;
 
@@ -37,7 +37,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::ears::read_wav;
+    use crate::audio::ears::read_wav;
 
     /// UKOO_CLIPS=<16 kHz WAVs> UKOO_FEATURES=<dir> cargo test --release -- --ignored hears_turns_end --nocapture: the
     /// chance each recording is a finished turn, whole and cut off part way; with UKOO_FEATURES, writes each whole
@@ -47,7 +47,7 @@ mod tests {
     fn hears_turns_end() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
         // In Pebble, sherpa-onnx has started ONNX Runtime by the time this loads.
-        let _detector = sherpa_onnx::VoiceActivityDetector::create(&crate::ears::detector(&models), 30.0).unwrap();
+        let _detector = sherpa_onnx::VoiceActivityDetector::create(&crate::audio::ears::detector(&models), 30.0).unwrap();
         let mut turn = Turn::load(&models).unwrap();
         let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: recordings"))
             .unwrap()

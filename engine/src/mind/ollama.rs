@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 // Long enough that a pause in the conversation doesn't unload the model.
 const KEEP_ALIVE: &str = "30m";
+const CONNECT_WITHIN: Duration = Duration::from_secs(5);
+// Per read, not per reply, and generous: a model loaded cold on a swapping Mac can take a minute to say anything.
+const SILENT_FOR_AT_MOST: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct Client {
@@ -100,7 +103,11 @@ impl Client {
     pub fn new(base: &str) -> Result<Self> {
         Ok(Self {
             // A proxy configured for the office network must not intercept localhost calls.
-            http: reqwest::Client::builder().no_proxy().build()?,
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(CONNECT_WITHIN)
+                .read_timeout(SILENT_FOR_AT_MOST)
+                .build()?,
             base: base.trim_end_matches('/').to_string(),
         })
     }

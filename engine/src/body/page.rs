@@ -1,20 +1,26 @@
 //! Pebble's face in the browser: one page, and a WebSocket that carries the conversation both ways.
 
+use std::mem::discriminant;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+use crate::protocol::{Face, FromClient, ToClient, VERSION};
 
 pub const ADDRESS: &str = "127.0.0.1:7700";
 pub const URL: &str = "http://localhost:7700";
 const PAGE: &str = include_str!("page.html");
+// The first of the close codes WebSocket leaves to applications: the client speaks another protocol.
+const OTHER_PROTOCOL: u16 = 4000;
 
 /// What the page sends: words typed into it, that someone is typing, or a press of its wake or stop button.
 pub enum FromPage {
@@ -33,32 +39,28 @@ pub struct Page {
 
 #[derive(Default)]
 struct Replay {
-    log: Vec<Value>,
-    latest: Vec<(String, String)>,
+    log: Vec<ToClient>,
+    latest: Vec<ToClient>,
 }
 
 // Enough of the conversation and the activity to fill the page after a reload.
 const REPLAYED: usize = 300;
 
 impl Replay {
-    fn keep(&mut self, event: &Value, text: &str) {
-        let kind = event["type"].as_str().unwrap_or("");
-        match kind {
+    fn keep(&mut self, event: &ToClient) {
+        match event {
             // What's on show stays until it's closed, so a page opened later shows it too.
-            "hide" => self.latest.retain(|(k, _)| k != "show"),
-            "state" | "status" | "timing" | "show" => {
-                self.latest.retain(|(k, _)| k != kind);
-                self.latest.push((kind.to_string(), text.to_string()));
+            ToClient::Hide => self.latest.retain(|kept| !matches!(kept, ToClient::Show(_))),
+            ToClient::State { .. } | ToClient::Status { .. } | ToClient::Timing { .. } | ToClient::Show(_) => {
+                self.latest.retain(|kept| discriminant(kept) != discriminant(event));
+                self.latest.push(event.clone());
             }
-            "pebble" => match self.log.last_mut() {
-                Some(open) if open["type"] == "pebble" => {
-                    let piece = format!("{}{}", open["piece"].as_str().unwrap_or(""), event["piece"].as_str().unwrap_or(""));
-                    open["piece"] = Value::String(piece);
-                }
+            ToClient::Reply { piece } => match self.log.last_mut() {
+                Some(ToClient::Reply { piece: open }) => open.push_str(piece),
                 _ => self.log.push(event.clone()),
             },
-            "you" | "pebble_end" | "note" => self.log.push(event.clone()),
-            _ => {}
+            ToClient::Said { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
+            ToClient::Hello { .. } | ToClient::Pose(_) => {}
         }
         if self.log.len() > REPLAYED {
             self.log.drain(..self.log.len() - REPLAYED);
@@ -66,9 +68,7 @@ impl Replay {
     }
 
     fn all(&self) -> Vec<String> {
-        let mut all: Vec<String> = self.log.iter().map(Value::to_string).collect();
-        all.extend(self.latest.iter().map(|(_, text)| text.clone()));
-        all
+        self.log.iter().chain(&self.latest).map(json).collect()
     }
 }
 
@@ -79,7 +79,7 @@ impl Page {
         let (events, _) = broadcast::channel(512);
         let (to_chat, from_page) = mpsc::unbounded_channel();
         let page = Page { events, replay: Arc::new(Mutex::new(Replay::default())) };
-        page.send(json!({ "type": "state", "state": "idle" }));
+        page.send(ToClient::State { state: Face::Idle });
         let serving = page.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -94,11 +94,15 @@ impl Page {
         self.events.receiver_count() > 0
     }
 
-    pub fn send(&self, event: Value) {
-        let text = event.to_string();
-        self.replay.lock().unwrap().keep(&event, &text);
+    pub fn send(&self, event: ToClient) {
+        let text = json(&event);
+        self.replay.lock().unwrap().keep(&event);
         self.events.send(text).ok();
     }
+}
+
+fn json(event: &ToClient) -> String {
+    serde_json::to_string(event).expect("every message has a JSON form")
 }
 
 /// One connection from the browser: the page itself, or the WebSocket the page opens back.
@@ -133,7 +137,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
     let (mut sink, mut source) = socket.split();
     let mut events = page.events.subscribe();
     let replay = page.replay.lock().unwrap().all();
-    for event in replay {
+    for event in std::iter::once(json(&ToClient::Hello { protocol: VERSION })).chain(replay) {
         if sink.send(Frame::Text(event.into())).await.is_err() {
             return;
         }
@@ -151,18 +155,23 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
             },
             frame = source.next() => match frame {
                 Some(Ok(Frame::Text(text))) => {
-                    let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                    let from = match (message["type"].as_str(), message["text"].as_str()) {
-                        (Some("say"), Some(said)) => FromPage::Said(said.to_string()),
-                        (Some("typing"), _) => FromPage::Typing,
-                        (Some("wake"), _) => FromPage::Wake,
-                        (Some("hush"), _) => FromPage::Hush,
+                    let Ok(message) = serde_json::from_str::<FromClient>(text.as_str()) else { continue };
+                    let from = match message {
+                        FromClient::Hello { protocol } if protocol != VERSION => {
+                            let reason = format!("speaks protocol {VERSION}").into();
+                            sink.send(Frame::Close(Some(CloseFrame { code: CloseCode::from(OTHER_PROTOCOL), reason }))).await.ok();
+                            break;
+                        }
+                        FromClient::Hello { .. } => continue,
+                        FromClient::Say { text } => FromPage::Said(text),
+                        FromClient::Typing => FromPage::Typing,
+                        FromClient::Wake => FromPage::Wake,
+                        FromClient::Hush => FromPage::Hush,
                         // Closed on one page, it closes on all of them; the chat needn't know.
-                        (Some("hide"), _) => {
-                            page.send(json!({ "type": "hide" }));
+                        FromClient::Hide => {
+                            page.send(ToClient::Hide);
                             continue;
                         }
-                        _ => continue,
                     };
                     to_chat.send(from).ok();
                 }
@@ -170,5 +179,42 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                 _ => break,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{Card, Pose, Shows};
+
+    #[test]
+    fn the_page_speaks_the_engines_protocol() {
+        assert!(PAGE.contains(&format!("const PROTOCOL = {VERSION};")), "page.html and protocol::VERSION differ");
+    }
+
+    #[test]
+    fn a_page_opened_late_gets_the_conversation_so_far() {
+        let card = Card { shows: Shows::Camera { src: "data:,".into() }, title: String::new(), caption: String::new(), source: None, link: None };
+        let mut replay = Replay::default();
+        for event in [
+            ToClient::State { state: Face::Thinking },
+            ToClient::Said { text: "Hi.".into() },
+            ToClient::Reply { piece: "Hey".into() },
+            ToClient::Reply { piece: " there.".into() },
+            ToClient::ReplyEnd,
+            ToClient::Show(card),
+            ToClient::Hide,
+            ToClient::Pose(Pose { x: 1.0, y: 2.0, yaw: 0.0 }),
+            ToClient::State { state: Face::Idle },
+        ] {
+            replay.keep(&event);
+        }
+        let expected = [
+            r#"{"type":"said","text":"Hi."}"#,
+            r#"{"type":"reply","piece":"Hey there."}"#,
+            r#"{"type":"reply_end"}"#,
+            r#"{"type":"state","state":"idle"}"#,
+        ];
+        assert_eq!(replay.all(), expected, "the reply in one piece, the latest state, nothing closed or moving");
     }
 }

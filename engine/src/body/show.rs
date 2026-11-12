@@ -5,7 +5,9 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use crate::protocol::{Card, Shows};
 
 // Both services ask callers to say who they are.
 const USER_AGENT: &str = "Ukoo-OS/0.1 (Pebble, a robot; https://github.com/ukoonetwork/ukoo-os)";
@@ -32,7 +34,7 @@ impl Lookups {
 
     /// The main picture of the Wikipedia page that best matches `query`, as a card for the face page. A drawing (the
     /// Eiffel Tower's page leads with its logo) gives way to the page's first photo.
-    pub async fn picture(&self, query: &str) -> Result<Value> {
+    pub async fn picture(&self, query: &str) -> Result<Card> {
         let found = self.get(&format!("{WIKIPEDIA}/w/rest.php/v1/search/page"), &[("q", query), ("limit", "1")]).await?;
         let key = found["pages"][0]["key"].as_str().context("no page")?;
         let page = self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/summary/{key}"), &[]).await?;
@@ -44,7 +46,7 @@ impl Lookups {
     }
 
     /// Where `query` is, as a map card for the face page.
-    pub async fn place(&self, query: &str) -> Result<Value> {
+    pub async fn place(&self, query: &str) -> Result<Card> {
         let found = self.get(&format!("{NOMINATIM}/search"), &[("q", query), ("format", "jsonv2"), ("limit", "1")]).await?;
         map_card(&found[0]).context("no such place")
     }
@@ -80,21 +82,31 @@ fn at_width(thumbnail: &str) -> Option<String> {
     Some(format!("{path}/{WIDTH}px-{rest}"))
 }
 
-fn picture_card(page: &Value, image: &str) -> Value {
-    json!({
-        "type": "show", "kind": "image", "src": image, "title": page["title"], "caption": page["description"],
-        "source": "Wikipedia", "link": page["content_urls"]["desktop"]["page"],
-    })
+fn picture_card(page: &Value, image: &str) -> Card {
+    Card {
+        shows: Shows::Image { src: image.to_string() },
+        title: text(&page["title"]),
+        caption: text(&page["description"]),
+        source: Some("Wikipedia".to_string()),
+        link: page["content_urls"]["desktop"]["page"].as_str().map(str::to_string),
+    }
 }
 
-fn map_card(place: &Value) -> Option<Value> {
+fn map_card(place: &Value) -> Option<Card> {
     let lat: f64 = place["lat"].as_str()?.parse().ok()?;
     let lon: f64 = place["lon"].as_str()?.parse().ok()?;
     let bounds: Vec<f64> = place["boundingbox"].as_array()?.iter().filter_map(|b| b.as_str()?.parse().ok()).collect();
-    Some(json!({
-        "type": "show", "kind": "map", "lat": lat, "lon": lon, "zoom": zoom_for(&bounds, lat),
-        "title": place["name"], "caption": place["display_name"], "source": "© OpenStreetMap contributors",
-    }))
+    Some(Card {
+        shows: Shows::Map { lat, lon, zoom: zoom_for(&bounds, lat) },
+        title: text(&place["name"]),
+        caption: text(&place["display_name"]),
+        source: Some("© OpenStreetMap contributors".to_string()),
+        link: None,
+    })
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
 }
 
 /// The closest zoom whose map still holds the place's bounds, [south, north, west, east], from a city to a country.
@@ -108,6 +120,7 @@ fn zoom_for(bounds: &[f64], lat: f64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn fits_the_map_to_the_place() {
@@ -128,7 +141,7 @@ mod tests {
         let image = lead_image(&page).unwrap();
         assert_eq!(image, "https://thumb.wikimedia.org/thumb/a/a6/Lion.jpg/960px-Lion.jpg?utm_source=api", "not the 5168-pixel original");
         let card = picture_card(&page, &image);
-        assert_eq!((card["kind"].as_str(), card["title"].as_str()), (Some("image"), Some("Lion")));
+        assert_eq!((card.shows, card.title.as_str()), (Shows::Image { src: image }, "Lion"));
         let small = json!({ "originalimage": { "source": "https://upload.wikimedia.org/z.jpg", "width": 800 } });
         assert_eq!(lead_image(&small).as_deref(), Some("https://upload.wikimedia.org/z.jpg"));
         let logo = json!({ "originalimage": { "source": "https://upload.wikimedia.org/Eiffel_Tower_logo.svg" } });
@@ -141,7 +154,7 @@ mod tests {
         let place = json!({ "lat": "-1.2864", "lon": "36.8172", "name": "Nairobi", "display_name": "Nairobi, Kenya",
                             "boundingbox": ["-1.444", "-1.163", "36.65", "37.105"] });
         let card = map_card(&place).unwrap();
-        assert_eq!((card["lat"].as_f64(), card["zoom"].as_u64()), (Some(-1.2864), Some(10)));
+        assert_eq!(card.shows, Shows::Map { lat: -1.2864, lon: 36.8172, zoom: 10 });
         assert!(map_card(&Value::Null).is_none());
     }
 
@@ -152,11 +165,11 @@ mod tests {
         let lookups = Lookups::new().unwrap();
         for query in ["lion", "Eiffel Tower", "a zebra"] {
             let card = lookups.picture(query).await;
-            println!("picture of {query}: {:?}", card.map(|card| (card["title"].clone(), card["src"].clone())));
+            println!("picture of {query}: {:?}", card.map(|card| (card.title, card.shows)));
         }
         for query in ["Nairobi", "Mombasa", "Kenya", "Atlantis"] {
             let card = lookups.place(query).await;
-            println!("map of {query}: {:?}", card.map(|card| (card["caption"].clone(), card["zoom"].clone())));
+            println!("map of {query}: {:?}", card.map(|card| (card.caption, card.shows)));
         }
     }
 }

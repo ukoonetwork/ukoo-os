@@ -3,35 +3,124 @@
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use jiff::Zoned;
     use sherpa_onnx::GenerationConfig;
 
-    use crate::ears::{self, END_OF_SPEECH, read_wav, start_whisper, transcribe};
+    use crate::audio::ears::{self, END_OF_SPEECH, read_wav};
     use crate::memory::{recall, store::Store, upkeep};
+    use crate::audio::parakeet::Parakeet;
     use crate::mind::{self, Abilities, Body, Mind};
-    use crate::mouth::{self, Clauses};
-    use crate::ollama::{Client, Message};
+    use crate::audio::mouth::{self, Clauses};
+    use crate::mind::ollama::{Client, Message};
 
     fn median(mut values: Vec<f64>) -> f64 {
         values.sort_by(f64::total_cmp);
         values.get(values.len() / 2).copied().unwrap_or(0.0)
     }
 
+    /// cargo test --release -- --ignored reads_ahead_when_the_history_moves --nocapture (needs Ollama): a made-up
+    /// conversation at the turn where its history's start moves by a block, as every fourth turn's does, replied to
+    /// straight after the turn before, and again with the shortened prompt read ahead: what Ollama read for the reply.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_ahead_when_the_history_moves() {
+        let ollama = Client::new("http://localhost:11434").unwrap();
+        let mind = Mind::new(&ollama, mind::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
+        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let line = |i: usize| {
+            format!("Turn {i}: the goats got into the garden again, ate half the beans, and the fence I fixed on Sunday is down by the gate.")
+        };
+        let talk: Vec<Message> = (0..26)
+            .map(|i| match i % 2 {
+                0 => Message::user(mind::message(&line(i), &[], None)),
+                _ => Message::assistant(serde_json::json!({ "say": format!("Reply {i}: goats always win; put the wire lower."), "do": [] }).to_string()),
+            })
+            .collect();
+        let asked = |before: &[Message], i: usize| {
+            let mut messages = vec![Message::system(system.clone())];
+            messages.extend_from_slice(&before[mind::history_start(before)..]);
+            messages.push(Message::user(mind::message(&line(i), &[], None)));
+            messages
+        };
+        assert_ne!(mind::history_start(&talk[..24]), mind::history_start(&talk));
+        for ahead in [false, true] {
+            mind.reply(&ollama, &asked(&talk[..24], 24), Instant::now(), |_| {}).await.unwrap();
+            if ahead {
+                let (model, messages, opts) = mind.read_ahead(system.clone(), &talk[mind::history_start(&talk)..]);
+                ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
+            }
+            let reply = mind.reply(&ollama, &asked(&talk, 26), Instant::now(), |_| {}).await.unwrap();
+            println!(
+                "{}: read {} tokens in {:.2} s for the reply",
+                if ahead { "read ahead" } else { "as before" },
+                reply.prompt_tokens.unwrap_or(0),
+                reply.prefill.unwrap_or_default().as_secs_f64()
+            );
+        }
+    }
+
+    /// [UKOO_SPEECH=<a folder of kept speech>] cargo test --release -- --ignored pauses_mid_turn --nocapture: how a shorter
+    /// silence would cut people off. Each kept turn is split at its first pause at least that long, and what came
+    /// before is heard and judged as Pebble judges the end of a turn.
+    #[test]
+    #[ignore]
+    fn pauses_mid_turn() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let kept = std::env::var("UKOO_SPEECH").map(PathBuf::from).unwrap_or_else(|_| Path::new(&std::env::var("HOME").unwrap()).join(".ukoo/pebble/speech"));
+        let parakeet = Parakeet::load(&models).unwrap();
+        let mut files = Vec::new();
+        for folder in std::fs::read_dir(&kept).unwrap().flatten() {
+            files.extend(std::fs::read_dir(folder.path()).unwrap().flatten().map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "wav")));
+        }
+        files.sort();
+        const SILENCES: [usize; 5] = [250, 300, 350, 400, 500];
+        // At each silence: turns cut, and of those, what came before looked finished, unfinished, or neither.
+        let mut cuts = [[0usize; 4]; SILENCES.len()];
+        let mut heard: HashMap<(usize, usize), String> = HashMap::new();
+        let mut shown = 0;
+        for (n, file) in files.iter().enumerate() {
+            let samples = read_wav(file).unwrap();
+            let speech = ears::speech_in(&models, &samples, Duration::from_millis(SILENCES[0] as u64));
+            for (k, silence) in SILENCES.iter().enumerate() {
+                let Some(cut) = speech.windows(2).find(|pair| pair[1].0.saturating_sub(pair[0].1) >= silence * 16).map(|pair| pair[0].1) else { continue };
+                let before = heard.entry((n, cut)).or_insert_with(|| parakeet.hear(&samples[..cut]).map(|heard| heard.text).unwrap_or_default()).clone();
+                let judged = ears::finished(&before);
+                cuts[k][0] += 1;
+                cuts[k][match judged {
+                    Some(true) => 1,
+                    Some(false) => 2,
+                    None => 3,
+                }] += 1;
+                if *silence == 300 && judged == Some(true) && shown < 30 {
+                    shown += 1;
+                    let after = parakeet.hear(&samples[cut..]).map(|heard| heard.text).unwrap_or_default();
+                    println!("cut at 0.3 s: \"{before}\" | \"{after}\"");
+                }
+            }
+        }
+        println!("{} kept turns", files.len());
+        for (k, silence) in SILENCES.iter().enumerate() {
+            let [cut, done, unfinished, unclear] = cuts[k];
+            println!("silence {silence} ms: {cut} turns cut; before the cut it looked finished in {done}, unfinished in {unfinished}, unclear in {unclear}");
+        }
+    }
+
     /// UKOO_CLIPS=<folder of 16 kHz WAVs> UKOO_DB=<a copy of a memory> [UKOO_MIND=<model>] \
-    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama and whisper-server): each stage as
-    /// Pebble does it now, Whisper starting at the pause and openers made in advance, against all of it after the silence.
+    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama): each stage as Pebble does it now,
+    /// Parakeet starting at the pause and openers made in advance, against Parakeet on all of it after the silence and
+    /// the first clause made then.
     #[tokio::test]
     #[ignore]
     async fn voice_round_trip() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let clips = PathBuf::from(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: a folder of recordings"));
         let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let (ollama, http) = (Client::new("http://localhost:11434").unwrap(), reqwest::Client::new());
-        let _whisper = start_whisper(&http, &root.join("models/whisper/ggml-large-v3-turbo.bin")).await.unwrap();
+        let ollama = Client::new("http://localhost:11434").unwrap();
+        let parakeet = Parakeet::load(&root.join("models")).unwrap();
         // UKOO_MIND tries another model; Pebble's is qwen3:14b.
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| mind::MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
@@ -60,7 +149,7 @@ mod tests {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
         files.sort();
         // The first request after loading is slow while the model pages in.
-        transcribe(&http, &read_wav(&files[0]).unwrap(), "").await.unwrap();
+        parakeet.hear(&read_wav(&files[0]).unwrap()).unwrap();
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         // What Pebble has ready to say at once: the openers it makes while idle, and any short clause made before.
         let mut kept: HashSet<String> = mouth::OPENERS.iter().map(|opener| opener.to_string()).collect();
@@ -73,30 +162,30 @@ mod tests {
         );
         for file in &files {
             let samples = read_wav(file).unwrap();
-            // As Pebble hears it now: Whisper gets the guess at the pause, and only what it takes past the silence counts.
+            // As Pebble hears it now: Parakeet gets the guess at the pause, and only what it takes past the silence counts.
             let mut pieces = ears::pieces_of(&root.join("models"), &samples);
             // More than one piece: Pebble would have taken its turn before the recording ended, cutting the person off.
             cut_off += usize::from(pieces.len() > 1);
             let Some((whole, guessed)) = pieces.pop() else { continue };
             let heard_at = Instant::now();
             let (said, hear) = match &guessed {
-                Some((guess, ahead)) => (transcribe(&http, guess, "").await, heard_at.elapsed().saturating_sub(*ahead)),
-                None => (transcribe(&http, &whole, "").await, heard_at.elapsed()),
+                Some((guess, ahead)) => (parakeet.hear(guess).map(|heard| heard.text), heard_at.elapsed().saturating_sub(*ahead)),
+                None => (parakeet.hear(&whole).map(|heard| heard.text), heard_at.elapsed()),
             };
             let said = match said {
                 Ok(said) if !said.is_empty() => said,
                 Ok(_) => continue,
                 Err(e) => {
-                    println!("{}: Whisper failed: {e}", file.display());
+                    println!("{}: Parakeet failed: {e}", file.display());
                     continue;
                 }
             };
-            // As on 3 Nov: Whisper on the whole recording, once the silence is over.
+            // Without the guess: Parakeet on the whole recording, once the silence is over.
             let heard_at = Instant::now();
-            transcribe(&http, &samples, "").await.unwrap();
+            parakeet.hear(&samples).unwrap();
             let hear_then = heard_at.elapsed();
             let recalled_at = Instant::now();
-            let memories = recall::recall(&store, &ollama, "embeddinggemma", &said, &now, None).await.unwrap();
+            let memories = recall::recall(&store, &ollama, "embeddinggemma", &recall::Request::new(&said), &now).await.unwrap();
             let recall = recalled_at.elapsed();
             let messages = [Message::system(system.clone()), Message::user(mind::message(&said, &memories.lines, None))];
             let (start, mut clauses, mut first): (Instant, Clauses, Option<(Duration, String)>) = (Instant::now(), Clauses::default(), None);
@@ -144,7 +233,7 @@ mod tests {
         let under = rows.iter().filter(|r| r[7] < 1500.0).count();
         println!("Kokoro on {threads} threads; the whole reply written in {:.0} ms (median); {cut_off} recordings cut off", median(dones));
         println!(
-            "median ms: end of speech {:.0}, hear {:.0} (whole recording {:.0}), recall {:.0}, prompt read {:.0}, first word {:.0}, first clause {:.0}, voice {:.0}; total {:.0} now, {:.0} as on 3 Nov; {under} of {} under 1.5 s; words remembered {:.0}",
+            "median ms: end of speech {:.0}, hear {:.0} (whole recording {:.0}), recall {:.0}, prompt read {:.0}, first word {:.0}, first clause {:.0}, voice {:.0}; total {:.0} now, {:.0} without the guess or openers; {under} of {} under 1.5 s; words remembered {:.0}",
             ms(END_OF_SPEECH), column(0), column(1), column(2), column(3), column(4), column(5), column(6), column(7), column(8), rows.len(), column(9)
         );
     }

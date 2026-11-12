@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::guardian::{MAX_DEGREES, MAX_METERS};
+use crate::body::guardian::{MAX_DEGREES, MAX_METERS};
 
 pub const MAX_ACTIONS: usize = 3;
 
@@ -27,6 +27,7 @@ pub enum Skill {
     Sleep {},
     Pace { speed: Speed },
     Chatty { mode: Switch },
+    Rule { rule: String, lasts: Lasts },
     Look {
         // The computer's camera can't point, so its look has no direction.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +78,15 @@ pub enum Speed {
 pub enum Switch {
     On,
     Off,
+}
+
+/// How long a rule Pebble is told to keep lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lasts {
+    /// Until 04:00, so a night out counts as the day it began on.
+    Today,
+    Always,
 }
 
 /// A body's camera points where it's told; the computer's looks at the room as it is.
@@ -130,6 +140,7 @@ pub fn schema(places: &[&str], offers: &[&str], camera: Camera) -> Value {
         skill("sleep", json!({}), &[]),
         skill("pace", json!({ "speed": { "enum": ["slower", "faster", "normal"] } }), &["speed"]),
         skill("chatty", json!({ "mode": { "enum": ["on", "off"] } }), &["mode"]),
+        skill("rule", json!({ "rule": { "type": "string" }, "lasts": { "enum": ["today", "always"] } }), &["rule", "lasts"]),
         match camera {
             Camera::Pointing => skill(
                 "look",
@@ -182,28 +193,89 @@ fn skill(name: &str, args: Value, required_args: &[&str]) -> Value {
     })
 }
 
+/// `text` up to the end of its first JSON value. With no format guard the Mind sometimes adds more after it, such as
+/// "[reply in English]".
+pub fn first_value(text: &str) -> &str {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
+    match values.next() {
+        Some(Ok(_)) => &text[..values.byte_offset()],
+        _ => text,
+    }
+}
+
 /// Parsing into the Rust types is the validation: anything the schema forbids fails here.
 pub fn parse(text: &str, places: &[&str]) -> Result<Reply, String> {
-    let reply: Reply = serde_json::from_str(strip_fence(text.trim())).map_err(|e| e.to_string())?;
+    let reply: Reply = serde_json::from_str(first_value(strip_fence(text.trim()))).map_err(|e| e.to_string())?;
     if reply.actions.len() > MAX_ACTIONS {
         return Err(format!("{} skills, more than {MAX_ACTIONS}", reply.actions.len()));
     }
     for action in &reply.actions {
-        match action {
-            Skill::DriveTo { target } if !places.contains(&target.as_str()) => {
-                return Err(format!("unknown place {target}"));
+        check(action, places)?;
+    }
+    Ok(reply)
+}
+
+/// What the types can't say: a place the body knows, and a drive's or a turn's size.
+fn check(action: &Skill, places: &[&str]) -> Result<(), String> {
+    match action {
+        Skill::DriveTo { target } if !places.contains(&target.as_str()) => Err(format!("unknown place {target}")),
+        // Ollama's grammar ignores ranges on decimals, so this check is the only one.
+        Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS => Err(format!("drive {meters} m is out of range")),
+        Skill::Turn { degrees, .. } if !(1..=MAX_DEGREES).contains(degrees) => Err(format!("turn {degrees} degrees is out of range")),
+        _ => Ok(()),
+    }
+}
+
+/// The skills still readable in a reply `parse` refused, so a slip in the JSON doesn't lose them: each whole object in
+/// "do", read and checked as `parse` would, with anything between or after them left out (`"red_tent"}"]}` had a stray
+/// quote). A list cut off inside a skill, or a skill that fails, keeps none, as in `parse`.
+pub fn salvage(text: &str, places: &[&str]) -> Vec<Skill> {
+    let Some(objects) = do_list(text).and_then(objects) else {
+        return Vec::new();
+    };
+    let skills: Option<Vec<Skill>> =
+        objects.iter().map(|object| serde_json::from_str(object).ok().filter(|skill| check(skill, places).is_ok())).collect();
+    skills.filter(|skills| skills.len() <= MAX_ACTIONS).unwrap_or_default()
+}
+
+/// What follows the last `"do": [` in `text`; quotes in the words before it are escaped, so they can't make one.
+fn do_list(text: &str) -> Option<&str> {
+    text.rmatch_indices("\"do\"").find_map(|(at, key)| text[at + key.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('['))
+}
+
+/// The whole `{…}` objects at the top of a list, skipping whatever else is there, up to the list's `]`; none if it ends
+/// inside one.
+fn objects(list: &str) -> Option<Vec<&str>> {
+    let (mut found, mut depth, mut start, mut quoted, mut escaped) = (Vec::new(), 0, 0, false, false);
+    for (i, c) in list.char_indices() {
+        if quoted {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
             }
-            // Ollama's grammar ignores ranges on decimals, so this check is the only one.
-            Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS => {
-                return Err(format!("drive {meters} m is out of range"));
+            continue;
+        }
+        match c {
+            '"' if depth > 0 => quoted = true,
+            '{' => {
+                if depth == 0 {
+                    start = i;
+                }
+                depth += 1;
             }
-            Skill::Turn { degrees, .. } if !(1..=MAX_DEGREES).contains(degrees) => {
-                return Err(format!("turn {degrees} degrees is out of range"));
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    found.push(&list[start..=i]);
+                }
             }
+            ']' if depth == 0 => break,
             _ => {}
         }
     }
-    Ok(reply)
+    (depth == 0).then_some(found)
 }
 
 fn strip_fence(text: &str) -> &str {
@@ -212,6 +284,33 @@ fn strip_fence(text: &str) -> &str {
     };
     let inner = inner.strip_prefix("json").unwrap_or(inner);
     inner.strip_suffix("```").unwrap_or(inner).trim()
+}
+
+/// Whether a skill is for the body: sleep, pace, chatty, rule and show are Pebble's own, and so is a look through the
+/// computer's camera.
+pub(crate) fn moves(skill: &Skill, sees: bool) -> bool {
+    !matches!(skill, Skill::Sleep {} | Skill::Pace { .. } | Skill::Chatty { .. } | Skill::Rule { .. } | Skill::Show { .. })
+        && !(sees && matches!(skill, Skill::Look { .. }))
+}
+
+// What, asked to show "a map", means the camp the rover drives in.
+pub(crate) const THE_CAMP: &[&str] = &["here", "map", "the map", "your map", "a map", "where you are", "where we are", "this place"];
+// "Look up who won the match" came out as a picture of "who won the match last night": a picture or a map is of a thing
+// or a place, and a question or a whole sentence isn't one.
+const NOT_A_THING: &[&str] = &["who", "what", "when", "why", "how", "which", "whose", "did", "does", "won", "news", "score", "latest", "result", "results"];
+const MOST_WORDS: usize = 6;
+
+pub(crate) fn asks_a_question(query: &str) -> bool {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    words.len() > MOST_WORDS || words.iter().any(|w| NOT_A_THING.contains(&w.as_str()))
+}
+
+/// Whether a map query is of where Pebble is, which it can't know with no body: asked about the weather, it once chose a
+/// map of "current location".
+pub(crate) fn nowhere(query: &str) -> bool {
+    const HERE: &[&str] = &["current location", "my location", "your location", "where i am", "where we are", "where you are", "near me", "near here", "around here", "my area", "nearby"];
+    let query = query.to_lowercase();
+    query.trim() == "here" || HERE.iter().any(|here| query.contains(here))
 }
 
 #[cfg(test)]
@@ -300,6 +399,33 @@ mod tests {
     }
 
     #[test]
+    fn salvages_whole_skills_from_a_slip() {
+        let read = |text: &str| salvage(text, PLACES).iter().map(ToString::to_string).collect::<Vec<_>>();
+        let none: Vec<String> = Vec::new();
+        // As the Mind wrote it on 11 Nov to "Yeah, go.": a stray quote before the list closes.
+        let slip = r#"{"say": "Okay, I'm heading to the red tent now.","do": [{"skill": "drive_to", "target": "red_tent"}"]}"#;
+        assert!(parse(slip, PLACES).is_err());
+        assert_eq!(read(slip), ["drive_to red_tent"]);
+        assert_eq!(read(r#"{"say": "Okay.", "do": [{"skill": "stop"},]}"#), ["stop"], "a trailing comma");
+        assert_eq!(read(r#"{"say": "Okay.", "do": [{"skill": "stop"}"#), ["stop"], "a list never closed");
+        assert_eq!(read(r#"{"say": "Night.", "do": [{"skill": "sleep"}], "question": "Rough day?"}"#), ["sleep"], "a field the contract doesn't have");
+        let turn = r#"{"skill": "turn", "direction": "left", "degrees": 90}"#;
+        assert_eq!(read(&format!(r#"{{"say": "On it.", "do": [{turn}, {{"skill": "dri"#)), none, "cut off inside a skill");
+        assert_eq!(read(r#"{"say": "Sure.", "do": [{"skill": "drive_to", "target": "lake"}"]}"#), none, "a place it doesn't know");
+        assert_eq!(read(&format!(r#"{{"say": "", "do": [{turn}, {turn}, {turn}, {turn}"]}}"#)), none, "more than three");
+        assert_eq!(read(r#"{"say": "Type \"do\": [{\"skill\": \"stop\"}] here.", "do": []"]}"#), none, "words that mention do");
+        assert_eq!(read(r#"{"say": "Hi."#), none, "no do at all");
+    }
+
+    #[test]
+    fn a_rule_says_how_long_it_lasts() {
+        let reply = parse(r#"{"say": "Deal.", "do": [{"skill": "rule", "rule": "No work talk", "lasts": "today"}]}"#, &[]).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Rule { rule, lasts: Lasts::Today }] if rule == "No work talk"));
+        assert_eq!(reply.actions[0].to_string(), "rule No work talk today");
+        assert!(parse(r#"{"say": "Okay.", "do": [{"skill": "rule", "rule": "Be fun", "lasts": "tonight"}]}"#, &[]).is_err());
+    }
+
+    #[test]
     fn accepts_a_markdown_fence() {
         let text = "```json\n{\"say\": \"Stopping.\", \"do\": [{\"skill\": \"stop\"}]}\n```";
         assert!(parse(text, PLACES).is_ok());
@@ -347,5 +473,14 @@ mod tests {
         assert_eq!(serde_json::to_string(&skills).unwrap(), text);
         assert_eq!(skills[0].to_string(), "drive_to red_tent");
         assert_eq!(skills[1].to_string(), "show camera");
+    }
+
+    #[test]
+    fn shows_things_not_answers() {
+        assert!(asks_a_question("who won the match last night") && asks_a_question("What time is it?"));
+        assert!(asks_a_question("the tallest building in the whole wide world today"));
+        assert!(!asks_a_question("Eiffel Tower") && !asks_a_question("a lion") && !asks_a_question("Mombasa, Kenya"));
+        assert!(nowhere("current location") && nowhere("Here") && nowhere("restaurants near me"));
+        assert!(!nowhere("Mombasa, Kenya") && !nowhere("Hereford"));
     }
 }

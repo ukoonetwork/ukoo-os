@@ -290,6 +290,8 @@
   // Shared with the 3D module below: Pebble's state, the pointer and the latest move.
   const face = window.face = { state: "asleep", mouse: [0, 0], move: null };
   const $ = (id) => document.getElementById(id);
+  // A page left open across an upgrade reloads itself when the engine says another number.
+  const PROTOCOL = 1;
   const labels = { idle: "Ready", listening: "Listening", thinking: "Thinking", looking: "Looking", speaking: "Speaking", asleep: "Asleep", calling: "Calling you" };
   const hints = {
     idle: "Type, or press Talk and speak.",
@@ -393,7 +395,7 @@
       body.append(Object.assign(new Image(), { className: "picture", alt: event.title ?? "", src: event.src }));
     } else if (event.kind === "map") {
       body.append(tiles(event.lat, event.lon, event.zoom, body.clientWidth || 512));
-    } else if (event.kind === "camp") {
+    } else if (event.kind === "places") {
       camp = drawCamp(event);
       body.append(camp.svg);
     }
@@ -442,33 +444,33 @@
     const move = (at) => {
       if (at?.x !== undefined) rover.setAttribute("transform", `translate(${at.x} ${-at.y}) rotate(${-at.yaw * 180 / Math.PI})`);
     };
-    move(event.rover);
+    move(event.pose);
     return { svg, move };
   }
 
-  const secs = (v) => (v == null ? "–" : `${v.toFixed(2)} s`);
+  const secs = (ms) => (ms == null ? "–" : `${(ms / 1000).toFixed(2)} s`);
   function show(event) {
     switch (event.type) {
+      case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
       case "state": setState(event.state); break;
       case "show": showCard(event); break;
       case "hide": hideCard(false); break;
-      case "rover": camp?.move(event); break;
-      case "you":
+      case "pose": camp?.move(event); break;
+      case "said":
         reply = null;
         addTurn("you", event.text);
         freshen();
         $("heard").textContent = event.text;
         $("saying").textContent = "";
         break;
-      case "pebble":
+      case "reply":
         if (!reply) { reply = addTurn("pebble", ""); freshen(); $("saying").textContent = ""; }
         reply.textContent += event.piece;
         $("saying").textContent += event.piece;
         $("log").scrollTop = $("log").scrollHeight;
         break;
-      case "pebble_end": reply = null; clearTimeout(stale); stale = setTimeout(dim, 14000); break;
+      case "reply_end": reply = null; clearTimeout(stale); stale = setTimeout(dim, 14000); break;
       case "note": addActivity(event.text); break;
-      case "move": face.move = { name: event.move, at: performance.now() }; break;
       case "status":
         $("mind").textContent = event.mind;
         $("memory").textContent = event.memory;
@@ -479,9 +481,9 @@
         break;
       case "timing":
         $("recall").textContent = `${event.recall_ms} ms`;
-        $("first-word").textContent = secs(event.first_word);
-        $("first-sound").textContent = secs(event.first_sound);
-        $("done").textContent = secs(event.done);
+        $("first-word").textContent = secs(event.first_word_ms);
+        $("first-sound").textContent = secs(event.first_sound_ms);
+        $("done").textContent = secs(event.done_ms);
         break;
     }
   }
@@ -489,6 +491,7 @@
   function connect() {
     socket = new WebSocket(`ws://${location.host}/talk`);
     socket.onopen = () => {
+      send({ type: "hello", protocol: PROTOCOL });
       document.body.classList.remove("offline");
       $("link").textContent = "connected";
       $("log").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "Nothing said yet." }));
