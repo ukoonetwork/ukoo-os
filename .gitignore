@@ -7,3 +7,6 @@
 # What Python leaves behind, and the examples learn/ makes with Kokoro: hundreds of MB, made again on demand.
 __pycache__/
 /learn/made/
+
+# What cargo builds, for every crate: gigabytes, made again by any build.
+/target/

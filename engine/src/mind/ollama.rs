@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use ukoo_core::Message;
 
 // Long enough that a pause in the conversation doesn't unload the model.
 const KEEP_ALIVE: &str = "30m";
@@ -14,33 +15,18 @@ const SILENT_FOR_AT_MOST: Duration = Duration::from_secs(120);
 pub struct Client {
     http: reqwest::Client,
     base: String,
+    /// In tests, a Mind whose replies are written beforehand.
+    #[cfg(test)]
+    script: Option<std::sync::Arc<std::sync::Mutex<Script>>>,
 }
 
-#[derive(Clone, Serialize)]
-pub struct Message {
-    pub role: &'static str,
-    pub content: String,
-    /// Pictures for a vision model, base64-encoded.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<String>,
-}
-
-impl Message {
-    pub fn system(content: String) -> Self {
-        Self { role: "system", content, images: Vec::new() }
-    }
-
-    pub fn user(content: String) -> Self {
-        Self { role: "user", content, images: Vec::new() }
-    }
-
-    pub fn assistant(content: String) -> Self {
-        Self { role: "assistant", content, images: Vec::new() }
-    }
-
-    pub fn showing(content: String, image: String) -> Self {
-        Self { role: "user", content, images: vec![image] }
-    }
+/// A Mind for tests: it writes the replies given, in order, and keeps every request it was sent.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Script {
+    pub replies: std::collections::VecDeque<String>,
+    /// Each request's messages, as (role, content).
+    pub sent: Vec<Vec<(&'static str, String)>>,
 }
 
 pub struct ChatOpts {
@@ -103,13 +89,23 @@ impl Client {
     pub fn new(base: &str) -> Result<Self> {
         Ok(Self {
             // A proxy configured for the office network must not intercept localhost calls.
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .connect_timeout(CONNECT_WITHIN)
-                .read_timeout(SILENT_FOR_AT_MOST)
-                .build()?,
+            http: reqwest::Client::builder().no_proxy().connect_timeout(CONNECT_WITHIN).read_timeout(SILENT_FOR_AT_MOST).build()?,
             base: base.trim_end_matches('/').to_string(),
+            #[cfg(test)]
+            script: None,
         })
+    }
+
+    /// A client that never reaches Ollama: chat writes `replies` in order, and embeddings are all one vector.
+    #[cfg(test)]
+    pub fn scripted(replies: &[&str]) -> (Client, std::sync::Arc<std::sync::Mutex<Script>>) {
+        let script = std::sync::Arc::new(std::sync::Mutex::new(Script {
+            replies: replies.iter().map(ToString::to_string).collect(),
+            sent: Vec::new(),
+        }));
+        let mut client = Client::new("http://127.0.0.1:9").unwrap();
+        client.script = Some(script.clone());
+        (client, script)
     }
 
     fn url(&self, path: &str) -> String {
@@ -118,6 +114,10 @@ impl Client {
 
     /// What the model can do, such as "thinking"; fails with a hint when it isn't installed.
     pub async fn capabilities(&self, model: &str) -> Result<Vec<String>> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            return Ok(Vec::new());
+        }
         #[derive(Deserialize)]
         struct Show {
             #[serde(default)]
@@ -138,6 +138,10 @@ impl Client {
 
     /// Embeds `inputs` in one request; vectors come back in input order.
     pub async fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            return Ok(inputs.iter().map(|_| vec![1.0, 0.0]).collect());
+        }
         #[derive(Deserialize)]
         struct Embedded {
             embeddings: Vec<Vec<f32>>,
@@ -156,13 +160,18 @@ impl Client {
     }
 
     /// Streams the reply, handing each piece to `on_text` as it arrives.
-    pub async fn chat(
-        &self,
-        model: &str,
-        messages: &[Message],
-        opts: &ChatOpts,
-        mut on_text: impl FnMut(&str),
-    ) -> Result<Generated> {
+    pub async fn chat(&self, model: &str, messages: &[Message], opts: &ChatOpts, mut on_text: impl FnMut(&str)) -> Result<Generated> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            let mut script = script.lock().unwrap();
+            script.sent.push(messages.iter().map(|m| (m.role, m.content.clone())).collect());
+            // A warm-up or a read-ahead asks for a token, and gets nothing.
+            let text = if opts.num_predict <= 1 { String::new() } else { script.replies.pop_front().unwrap_or_default() };
+            if !text.is_empty() {
+                on_text(&text);
+            }
+            return Ok(Generated { text, prompt_tokens: None, prefill: None, total: Duration::ZERO });
+        }
         let request = ChatRequest {
             model,
             messages,

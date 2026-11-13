@@ -1,6 +1,6 @@
-//! Pebble's name and "stop", caught the moment they're said, without Whisper or the Mind, by a detector learned from its
+//! Fren's name and "stop", caught the moment they're said, without Whisper or the Mind, by a detector learned from its
 //! owner's voice and Kokoro's (learn/keywords.py): Whisper tiny.en's encoder with a small head. It hears the last
-//! second every 0.1 s, asleep or awake. The catcher keeps the last few seconds in memory, so the times Pebble is
+//! second every 0.1 s, asleep or awake. The catcher keeps the last few seconds in memory, so the times Fren is
 //! called, or nearly called, can teach the detector; nothing here is written to disk (ONBOARDING.md says what is).
 
 use std::collections::VecDeque;
@@ -11,20 +11,20 @@ use anyhow::{Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
 use serde::Deserialize;
+use ukoo_core::contract::{self, NAME};
 
-use crate::memory::store::Store;
-use crate::mind::NAME;
 use crate::audio::onnx::{self, MELS, Picture};
+use crate::memory::store::Store;
 
 const RATE: usize = 16_000;
 const EVERY: usize = RATE / 10;
 const SURE: f32 = 0.9;
 // Over this a word may have been said: a spell over it that never gets enough sure checks in a row is a near miss.
 const NEAR: f32 = 0.5;
-// Checks in a row over SURE before a word counts: real ones lasted 6 to 8, a near miss ("stable" for "Pebble") 3.
+// Checks in a row over SURE before a word counts: real ones lasted 6 to 8, a near miss ("stable" for "Pebble", its name then) 3.
 // "Stop" never fired wrongly in tests, and wants to be quick; while the rover moves, one check does, since stopping
 // it by mistake is safe.
-const PEBBLE_RUN: usize = 4;
+const CALL_RUN: usize = 4;
 const STOP_RUN: usize = 2;
 const MOVING_STOP_RUN: usize = 1;
 // What the catcher keeps of the latest sound, and how much of it each moment takes. A call is acted on about 0.4 s
@@ -33,17 +33,17 @@ const KEEP: usize = RATE * 3;
 const CALL: usize = RATE * 3 / 2;
 const MISS: usize = RATE * 2;
 const STOPPED: usize = RATE;
-/// A near miss of its name counts as a call when Pebble is woken by hand, or by its name, within this.
+/// A near miss of its name counts as a call when Fren is woken by hand, or by its name, within this.
 pub const CONFIRM: Duration = Duration::from_secs(5);
 /// How often the ears look for a newly learned detector.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
-/// A call was Pebble's name when a line meant for it follows within this; otherwise it was a false wake.
+/// A call was Fren's name when a line meant for it follows within this; otherwise it was a false wake.
 pub const ANSWERED_WITHIN: Duration = Duration::from_secs(10);
 /// New examples of a word that make learning again worth it.
 pub const LEARN_AFTER: usize = 5;
 // The newest this many examples of each kind are kept.
 const MOST_KEPT: usize = 200;
-// Below this share of free memory, learning waits: the 24 GB Mac froze when heavy jobs stacked on a running Pebble.
+// Below this share of free memory, learning waits: the 24 GB Mac froze when heavy jobs stacked on a running Fren.
 const LEAST_FREE: u32 = 25;
 // The training tools, beside the engine (learn/README.md).
 const LEARN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../learn");
@@ -54,7 +54,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Keyword {
-    Pebble,
+    Call,
     Stop,
 }
 
@@ -91,16 +91,16 @@ impl Keywords {
             self.due -= 1;
             if self.due == 0 {
                 self.due = EVERY;
-                let [_, pebble, stop] = self.chances()?;
+                let [_, call, stop] = self.chances()?;
                 let stop_run = if moving { MOVING_STOP_RUN } else { STOP_RUN };
-                let event = self.runs.check([pebble, stop], stop_run);
+                let event = self.runs.check([call, stop], stop_run);
                 heard = heard.or(event);
             }
         }
         Ok(heard)
     }
 
-    /// The chance the last second is neither word, Pebble's name, or "stop".
+    /// The chance the last second is neither word, Fren's name, or "stop".
     fn chances(&mut self) -> Result<[f32; 3]> {
         let picture = self.picture.of(self.recent.make_contiguous(), RATE);
         let outputs = self.session.run(ort::inputs![Tensor::from_array(([1usize, MELS, RATE / 160], picture))?])?;
@@ -118,10 +118,10 @@ struct Runs {
 }
 
 impl Runs {
-    /// One check's chances of Pebble's name and "stop". A word is heard once, as its run of sure checks reaches its
+    /// One check's chances of Fren's name and "stop". A word is heard once, as its run of sure checks reaches its
     /// length, "stop" first; a spell over NEAR that ends without that is a near miss.
     fn check(&mut self, chances: [f32; 2], stop_run: usize) -> Option<Event> {
-        let lengths = [PEBBLE_RUN, stop_run];
+        let lengths = [CALL_RUN, stop_run];
         let (mut heard, mut missed) = ([false; 2], [false; 2]);
         for word in 0..2 {
             let chance = chances[word];
@@ -138,9 +138,9 @@ impl Runs {
         }
         match (heard, missed) {
             ([_, true], _) => Some(Event::Heard(Keyword::Stop)),
-            ([true, _], _) => Some(Event::Heard(Keyword::Pebble)),
+            ([true, _], _) => Some(Event::Heard(Keyword::Call)),
             (_, [_, true]) => Some(Event::Missed(Keyword::Stop)),
-            (_, [true, _]) => Some(Event::Missed(Keyword::Pebble)),
+            (_, [true, _]) => Some(Event::Missed(Keyword::Call)),
             _ => None,
         }
     }
@@ -149,11 +149,11 @@ impl Runs {
 /// How a moment came to be worth learning from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum How {
-    /// The detector woke Pebble: its name, unless nothing meant for Pebble follows, which makes it a false wake.
+    /// The detector woke Fren: its name, unless nothing meant for Fren follows, which makes it a false wake.
     Called,
-    /// The detector nearly caught its name, and Pebble was woken by hand or by its name straight after.
+    /// The detector nearly caught its name, and Fren was woken by hand or by its name straight after.
     Missed,
-    /// The detector stopped Pebble talking.
+    /// The detector stopped Fren talking.
     Stopped,
 }
 
@@ -165,7 +165,7 @@ pub struct Example {
     pub sound: Vec<f32>,
 }
 
-/// The last few seconds of sound, and a near miss of Pebble's name waiting to see whether the person calls it another way.
+/// The last few seconds of sound, and a near miss of Fren's name waiting to see whether the person calls it another way.
 #[derive(Default)]
 pub struct Catcher {
     recent: VecDeque<f32>,
@@ -184,16 +184,18 @@ impl Catcher {
     }
 
     /// What a detector event gives to learn from: a call while asleep, with a near miss just before it (the name said
-    /// again), and a stop while Pebble talked. A near miss of the name waits for the next call or for `woken`.
+    /// again), and a stop while Fren talked. A near miss of the name waits for the next call or for `woken`.
     pub fn event(&mut self, event: Event, asleep: bool, talking: bool, now: Instant) -> Vec<Example> {
         let mut found = Vec::new();
         match event {
-            Event::Heard(Keyword::Pebble) if asleep => {
+            Event::Heard(Keyword::Call) if asleep => {
                 found.extend(self.confirmed(now));
-                found.push(Example { word: Keyword::Pebble, how: How::Called, sound: self.last(CALL) });
+                found.push(Example { word: Keyword::Call, how: How::Called, sound: self.last(CALL) });
             }
-            Event::Heard(Keyword::Stop) if talking => found.push(Example { word: Keyword::Stop, how: How::Stopped, sound: self.last(STOPPED) }),
-            Event::Missed(Keyword::Pebble) if asleep => {
+            Event::Heard(Keyword::Stop) if talking => {
+                found.push(Example { word: Keyword::Stop, how: How::Stopped, sound: self.last(STOPPED) })
+            }
+            Event::Missed(Keyword::Call) if asleep => {
                 let sound = self.last(MISS);
                 self.missed = Some((now, sound));
             }
@@ -202,14 +204,14 @@ impl Catcher {
         found
     }
 
-    /// Pebble was woken another way (Enter, Talk): a near miss of its name just before was the person calling it.
+    /// Fren was woken another way (Enter, Talk): a near miss of its name just before was the person calling it.
     pub fn woken(&mut self, now: Instant) -> Option<Example> {
         self.confirmed(now)
     }
 
     fn confirmed(&mut self, now: Instant) -> Option<Example> {
         let (at, sound) = self.missed.take()?;
-        (now.duration_since(at) <= CONFIRM).then_some(Example { word: Keyword::Pebble, how: How::Missed, sound })
+        (now.duration_since(at) <= CONFIRM).then_some(Example { word: Keyword::Call, how: How::Missed, sound })
     }
 }
 
@@ -246,7 +248,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-/// Calls waiting to see whether a line meant for Pebble follows: one that does was its name, one that doesn't a false
+/// Calls waiting to see whether a line meant for Fren follows: one that does was its name, one that doesn't a false
 /// wake.
 #[derive(Default)]
 pub struct Awaiting {
@@ -258,7 +260,7 @@ impl Awaiting {
         self.calls.push((now, example));
     }
 
-    /// A line meant for Pebble came: the calls just before it were its name.
+    /// A line meant for Fren came: the calls just before it were its name.
     pub fn answered(&mut self, now: Instant) -> Vec<Example> {
         let (fresh, stale): (Vec<_>, Vec<_>) = self.calls.drain(..).partition(|(at, _)| now.duration_since(*at) <= ANSWERED_WITHIN);
         self.calls = stale;
@@ -276,7 +278,7 @@ impl Awaiting {
 /// Where the examples of a word are kept, or of neither (false wakes).
 pub fn folder_of(keywords: &Path, word: Option<Keyword>) -> PathBuf {
     keywords.join("heard").join(match word {
-        Some(Keyword::Pebble) => "pebble",
+        Some(Keyword::Call) => "call",
         Some(Keyword::Stop) => "stop",
         None => "neither",
     })
@@ -315,9 +317,9 @@ fn examples_in(folder: &Path) -> Vec<(u128, PathBuf)> {
         .collect()
 }
 
-/// How many examples of Pebble's name and of "stop" were kept after `since_ms`.
+/// How many examples of Fren's name and of "stop" were kept after `since_ms`.
 pub fn new_examples(keywords: &Path, since_ms: u128) -> [usize; 2] {
-    [Keyword::Pebble, Keyword::Stop].map(|word| examples_in(&folder_of(keywords, Some(word))).iter().filter(|(at, _)| *at > since_ms).count())
+    [Keyword::Call, Keyword::Stop].map(|word| examples_in(&folder_of(keywords, Some(word))).iter().filter(|(at, _)| *at > since_ms).count())
 }
 
 /// The command that learns the detector again behind the gate, from the person's examples and kept speech; none when
@@ -325,14 +327,14 @@ pub fn new_examples(keywords: &Path, since_ms: u128) -> [usize; 2] {
 pub fn learning(keywords: &Path, speech: &Path) -> Option<tokio::process::Command> {
     let learn = Path::new(LEARN);
     let python = learn.join(".venv/bin/python");
-    if !python.exists() || !learn.join("made/pebble").is_dir() {
+    if !python.exists() || !learn.join("made/call").is_dir() {
         return None;
     }
     let mut command = tokio::process::Command::new(python);
     command.arg("-I").arg(learn.join("keywords.py")).args(["--tune", "2", "--gate"]);
     command.arg("--out").arg(keywords.join("detector.onnx")).arg("--examples").arg(keywords.join("heard"));
     command.arg("--recordings").arg(keywords).arg("--kept").arg(speech);
-    if ["pebble", "stop", "other"].iter().any(|name| !keywords.join(format!("{name}.wav")).exists()) {
+    if ["call", "stop", "other"].iter().any(|name| !keywords.join(format!("{name}.wav")).exists()) {
         command.arg("--no-recordings");
     }
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
@@ -371,15 +373,21 @@ impl Learned {
     pub fn note(&self) -> String {
         let tested = format!("caught {} of {} kept for testing, {} wrong in {:.1} min", self.caught, self.of, self.wrong, self.minutes);
         match (self.written, &self.previous) {
-            (true, Some(before)) => format!("Learned your voice again ({tested}; before, {} and {}): the new detector is listening.", before.caught, before.wrong),
-            (true, None) => format!("Learned a first detector from your voice ({tested}): say \"{NAME}\" to wake me."),
-            (false, Some(before)) => format!("Learned again, and kept the detector in use: the new one did no better ({tested}; before, {} and {}).", before.caught, before.wrong),
+            (true, Some(before)) => format!(
+                "Learned your voice again ({tested}; before, {} and {}): the new detector is listening.",
+                before.caught, before.wrong
+            ),
+            (true, None) => format!("Learned a first detector from your voice ({tested}): say \"{}\" to wake me.", contract::CALL),
+            (false, Some(before)) => format!(
+                "Learned again, and kept the detector in use: the new one did no better ({tested}; before, {} and {}).",
+                before.caught, before.wrong
+            ),
             (false, None) => format!("No detector good enough yet ({tested}), so waking stays by hand."),
         }
     }
 }
 
-/// The keyword detector learning from use: calls waiting for a line meant for Pebble, examples kept with keeping speech
+/// The keyword detector learning from use: calls waiting for a line meant for Fren, examples kept with keeping speech
 /// on, and learning again behind the gate (ONBOARDING.md).
 pub struct Learner {
     keywords: PathBuf,
@@ -408,7 +416,7 @@ impl Learner {
         Learner { keywords, awaiting: Awaiting::default(), soon: false, looked: None, running: None, copy: None, said_waiting: false }
     }
 
-    /// Takes what the ears caught: a call waits for a line meant for Pebble, the rest are kept now, and a call nothing
+    /// Takes what the ears caught: a call waits for a line meant for Fren, the rest are kept now, and a call nothing
     /// answered in time is kept as a false wake. With `keep` off (keeping speech), nothing is. Returns how many were kept.
     pub fn take(&mut self, caught: Vec<Example>, keep: bool, now: Instant) -> Result<usize> {
         let mut kept = 0;
@@ -424,7 +432,7 @@ impl Learner {
         Ok(kept)
     }
 
-    /// A line meant for Pebble came: the calls just before it were its name.
+    /// A line meant for Fren came: the calls just before it were its name.
     pub fn answered(&mut self, keep: bool, now: Instant) -> Result<usize> {
         let mut kept = 0;
         for call in self.awaiting.answered(now) {
@@ -445,7 +453,7 @@ impl Learner {
         keep_example(&self.keywords, Some(word), "tried", sound, now_ms())
     }
 
-    /// Starts learning again when it's due (soon, or LEARN_AFTER new examples of a word while Pebble is `quiet`) and
+    /// Starts learning again when it's due (soon, or LEARN_AFTER new examples of a word while Fren is `quiet`) and
     /// there's room; returns what to say about it.
     pub fn start(&mut self, store: &Store, speech: &Path, quiet: bool, now: Instant) -> Result<Option<String>> {
         if self.running.is_some() || self.looked.is_some_and(|looked| now.duration_since(looked) < LOOK_AGAIN) {
@@ -479,7 +487,7 @@ impl Learner {
         store.set_setting(TRIED_AT, &now_ms().to_string())?;
         self.soon = false;
         self.running = Some(tokio::spawn(async move { command.output().await }));
-        Ok(Some(format!("Learning your voice for \"{NAME}\" and \"stop\" in the background, about a minute.")))
+        Ok(Some(format!("Learning your voice for \"{}\" and \"stop\" in the background, about a minute.", contract::CALL)))
     }
 
     /// The run of learning going on, once it's finished: what it came to, for the screen. Never, with none going on.
@@ -497,7 +505,10 @@ impl Learner {
                 Some(learned) => learned.note(),
                 None => {
                     let errors = String::from_utf8_lossy(&output.stderr);
-                    format!("Learning didn't finish: {}", errors.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no reason given"))
+                    format!(
+                        "Learning didn't finish: {}",
+                        errors.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no reason given")
+                    )
                 }
             },
             Ok(Err(e)) => format!("Learning didn't start: {e}"),
@@ -510,7 +521,7 @@ fn now_ms() -> u128 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_millis())
 }
 
-/// Whether there's room to learn without stacking a heavy job on Pebble: LEAST_FREE or more of memory free, by macOS's
+/// Whether there's room to learn without stacking a heavy job on Fren: LEAST_FREE or more of memory free, by macOS's
 /// own count; elsewhere, yes.
 pub fn room_to_learn() -> bool {
     match std::process::Command::new("memory_pressure").output() {
@@ -526,6 +537,7 @@ fn free_share(report: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::audio::ears::read_wav;
 
     fn checks(runs: &mut Runs, chances: &[[f32; 2]], stop_run: usize) -> Vec<Option<Event>> {
@@ -534,10 +546,10 @@ mod tests {
 
     #[test]
     fn a_word_counts_once_its_run_is_long_enough() {
-        let pebble = |chances: &[f32]| chances.iter().map(|&c| [c, 0.0]).collect::<Vec<_>>();
-        let heard = checks(&mut Runs::default(), &pebble(&[0.95, 0.97, 0.99, 0.98, 0.99, 0.93]), STOP_RUN);
-        assert_eq!(heard, [None, None, None, Some(Event::Heard(Keyword::Pebble)), None, None], "once, at the fourth");
-        let heard = checks(&mut Runs::default(), &pebble(&[0.95, 0.97, 0.6, 0.99, 0.99]), STOP_RUN);
+        let call = |chances: &[f32]| chances.iter().map(|&c| [c, 0.0]).collect::<Vec<_>>();
+        let heard = checks(&mut Runs::default(), &call(&[0.95, 0.97, 0.99, 0.98, 0.99, 0.93]), STOP_RUN);
+        assert_eq!(heard, [None, None, None, Some(Event::Heard(Keyword::Call)), None, None], "once, at the fourth");
+        let heard = checks(&mut Runs::default(), &call(&[0.95, 0.97, 0.6, 0.99, 0.99]), STOP_RUN);
         assert!(heard.iter().all(Option::is_none), "a dip starts the run again: {heard:?}");
         let mut runs = Runs::default();
         assert_eq!(runs.check([0.0, 0.95], STOP_RUN), None);
@@ -551,13 +563,13 @@ mod tests {
 
     #[test]
     fn a_spell_near_the_word_that_never_counts_is_a_near_miss() {
-        let pebble = |chances: &[f32]| chances.iter().map(|&c| [c, 0.0]).collect::<Vec<_>>();
-        let heard = checks(&mut Runs::default(), &pebble(&[0.3, 0.7, 0.95, 0.92, 0.6, 0.2, 0.1]), STOP_RUN);
-        assert_eq!(heard[5], Some(Event::Missed(Keyword::Pebble)), "missed once it falls under NEAR: {heard:?}");
+        let call = |chances: &[f32]| chances.iter().map(|&c| [c, 0.0]).collect::<Vec<_>>();
+        let heard = checks(&mut Runs::default(), &call(&[0.3, 0.7, 0.95, 0.92, 0.6, 0.2, 0.1]), STOP_RUN);
+        assert_eq!(heard[5], Some(Event::Missed(Keyword::Call)), "missed once it falls under NEAR: {heard:?}");
         assert_eq!(heard.iter().flatten().count(), 1);
-        let heard = checks(&mut Runs::default(), &pebble(&[0.95, 0.97, 0.99, 0.98, 0.7, 0.2]), STOP_RUN);
-        assert_eq!(heard.iter().flatten().collect::<Vec<_>>(), [&Event::Heard(Keyword::Pebble)], "heard is no miss");
-        let heard = checks(&mut Runs::default(), &pebble(&[0.3, 0.45, 0.2]), STOP_RUN);
+        let heard = checks(&mut Runs::default(), &call(&[0.95, 0.97, 0.99, 0.98, 0.7, 0.2]), STOP_RUN);
+        assert_eq!(heard.iter().flatten().collect::<Vec<_>>(), [&Event::Heard(Keyword::Call)], "heard is no miss");
+        let heard = checks(&mut Runs::default(), &call(&[0.3, 0.45, 0.2]), STOP_RUN);
         assert!(heard.iter().all(Option::is_none), "never near: {heard:?}");
         let mut runs = Runs::default();
         assert_eq!(checks(&mut runs, &[[0.0, 0.8], [0.0, 0.1]], STOP_RUN)[1], Some(Event::Missed(Keyword::Stop)));
@@ -570,25 +582,25 @@ mod tests {
         catcher.hear(&vec![0.5; RATE * 4]);
         assert_eq!(catcher.recent.len(), KEEP, "only the last few seconds");
 
-        let called = catcher.event(Event::Heard(Keyword::Pebble), true, false, start);
-        assert_eq!(called.iter().map(|e| (e.word, e.how, e.sound.len())).collect::<Vec<_>>(), [(Keyword::Pebble, How::Called, CALL)]);
-        assert!(catcher.event(Event::Heard(Keyword::Pebble), false, false, start).is_empty(), "awake, its name isn't a call");
+        let called = catcher.event(Event::Heard(Keyword::Call), true, false, start);
+        assert_eq!(called.iter().map(|e| (e.word, e.how, e.sound.len())).collect::<Vec<_>>(), [(Keyword::Call, How::Called, CALL)]);
+        assert!(catcher.event(Event::Heard(Keyword::Call), false, false, start).is_empty(), "awake, its name isn't a call");
         let stopped = catcher.event(Event::Heard(Keyword::Stop), false, true, start);
         assert_eq!(stopped.iter().map(|e| (e.word, e.how)).collect::<Vec<_>>(), [(Keyword::Stop, How::Stopped)]);
         assert!(catcher.event(Event::Heard(Keyword::Stop), false, false, start).is_empty(), "nothing to stop");
 
-        assert!(catcher.event(Event::Missed(Keyword::Pebble), true, false, start).is_empty(), "a near miss waits");
+        assert!(catcher.event(Event::Missed(Keyword::Call), true, false, start).is_empty(), "a near miss waits");
         let woken = catcher.woken(start + Duration::from_secs(3)).unwrap();
         assert_eq!((woken.how, woken.sound.len()), (How::Missed, MISS));
         assert!(catcher.woken(start + Duration::from_secs(4)).is_none(), "once");
 
-        catcher.event(Event::Missed(Keyword::Pebble), true, false, start);
-        let again = catcher.event(Event::Heard(Keyword::Pebble), true, false, start + Duration::from_secs(2));
+        catcher.event(Event::Missed(Keyword::Call), true, false, start);
+        let again = catcher.event(Event::Heard(Keyword::Call), true, false, start + Duration::from_secs(2));
         assert_eq!(again.iter().map(|e| e.how).collect::<Vec<_>>(), [How::Missed, How::Called], "said again");
 
-        catcher.event(Event::Missed(Keyword::Pebble), true, false, start);
+        catcher.event(Event::Missed(Keyword::Call), true, false, start);
         assert!(catcher.woken(start + CONFIRM + Duration::from_secs(1)).is_none(), "too long after");
-        catcher.event(Event::Missed(Keyword::Pebble), false, false, start);
+        catcher.event(Event::Missed(Keyword::Call), false, false, start);
         assert!(catcher.woken(start).is_none(), "awake, a near miss isn't a call");
     }
 
@@ -615,12 +627,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ukoo-examples-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         for at in 1..=3 {
-            keep_example(&dir, Some(Keyword::Pebble), "called", &[0.1; 160], at).unwrap();
+            keep_example(&dir, Some(Keyword::Call), "called", &[0.1; 160], at).unwrap();
         }
         keep_example(&dir, None, "called", &[0.1; 160], 4).unwrap();
         assert_eq!(new_examples(&dir, 1), [2, 0]);
-        keep_newest(&folder_of(&dir, Some(Keyword::Pebble)), 2).unwrap();
-        let mut left: Vec<u128> = examples_in(&folder_of(&dir, Some(Keyword::Pebble))).into_iter().map(|(at, _)| at).collect();
+        keep_newest(&folder_of(&dir, Some(Keyword::Call)), 2).unwrap();
+        let mut left: Vec<u128> = examples_in(&folder_of(&dir, Some(Keyword::Call))).into_iter().map(|(at, _)| at).collect();
         left.sort();
         assert_eq!(left, [2, 3], "the oldest went");
         assert!(folder_of(&dir, None).join("4-called.wav").exists(), "false wakes kept apart");
@@ -630,7 +642,7 @@ mod tests {
     #[test]
     fn a_call_was_its_name_only_when_a_line_follows() {
         let start = Instant::now();
-        let call = || Example { word: Keyword::Pebble, how: How::Called, sound: Vec::new() };
+        let call = || Example { word: Keyword::Call, how: How::Called, sound: Vec::new() };
         let mut awaiting = Awaiting::default();
         awaiting.add(call(), start);
         assert!(awaiting.expired(start + Duration::from_secs(3)).is_empty());
@@ -644,10 +656,13 @@ mod tests {
 
     #[test]
     fn reads_what_learning_came_to() {
-        let first = learned("pebble: 17 said\n{\"written\": true, \"caught\": 2, \"of\": 2, \"wrong\": 1, \"minutes\": 1.1, \"previous\": null}\n").unwrap();
+        let first =
+            learned("call: 17 said\n{\"written\": true, \"caught\": 2, \"of\": 2, \"wrong\": 1, \"minutes\": 1.1, \"previous\": null}\n")
+                .unwrap();
         assert!(first.written && first.previous.is_none());
         assert!(first.note().starts_with("Learned a first detector"), "{}", first.note());
-        let tie = learned(r#"{"written": false, "caught": 0, "of": 0, "wrong": 1, "minutes": 5.9, "previous": {"caught": 0, "wrong": 1}}"#).unwrap();
+        let tie = learned(r#"{"written": false, "caught": 0, "of": 0, "wrong": 1, "minutes": 5.9, "previous": {"caught": 0, "wrong": 1}}"#)
+            .unwrap();
         assert!(tie.note().starts_with("Learned again, and kept the detector in use"), "{}", tie.note());
         assert!(learned("Traceback (most recent call last):").is_none());
         assert_eq!(free_share("Pages free: 1\nSystem-wide memory free percentage: 26%\n"), Some(26));
@@ -655,23 +670,20 @@ mod tests {
     }
 
     /// UKOO_CLIPS=<16 kHz WAVs> cargo test --release -- --ignored hears_keywords --nocapture: what the owner's detector
-    /// (~/.ukoo/pebble/keywords/detector.onnx, or UKOO_DETECTOR) catches and nearly catches in each recording, fed 10 ms
+    /// (~/.ukoo/memory/keywords/detector.onnx, or UKOO_DETECTOR) catches and nearly catches in each recording, fed 10 ms
     /// at a time
     #[test]
     #[ignore]
     fn hears_keywords() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let detector = std::env::var("UKOO_DETECTOR").map_or_else(
-            |_| PathBuf::from(std::env::var("HOME").unwrap()).join(".ukoo/pebble/keywords/detector.onnx"),
-            PathBuf::from,
-        );
+        let detector = std::env::var("UKOO_DETECTOR").map_or_else(|_| crate::memory_folder().join("keywords/detector.onnx"), PathBuf::from);
         let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: recordings"))
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "wav"))
             .collect();
         files.sort();
-        // As in Pebble: the end-of-turn model shares the one ONNX Runtime.
+        // As in Fren: the end-of-turn model shares the one ONNX Runtime.
         let mut turn = crate::audio::turn::Turn::load(&models).unwrap();
         let mut took = Vec::new();
         for file in &files {
@@ -689,7 +701,11 @@ mod tests {
                 }
             }
             let done = turn.finished(&sound).unwrap();
-            println!("{}: {} (finished {done:.2})", file.file_stem().unwrap().to_string_lossy(), if heard.is_empty() { "-".to_string() } else { heard.join(", ") });
+            println!(
+                "{}: {} (finished {done:.2})",
+                file.file_stem().unwrap().to_string_lossy(),
+                if heard.is_empty() { "-".to_string() } else { heard.join(", ") }
+            );
         }
         took.sort_by(f64::total_cmp);
         println!("a check takes {:.1} ms (median)", took[took.len() / 2]);

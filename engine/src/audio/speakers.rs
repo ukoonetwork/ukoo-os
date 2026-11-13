@@ -1,4 +1,4 @@
-//! Whose voice it is. Pebble learns its owner's voice from the speech it keeps, and takes replies only from that voice
+//! Whose voice it is. Fren learns its owner's voice from the speech it keeps, and takes replies only from that voice
 //! or one that has talked to it, so a TV or a video can't hold a conversation with it. The README has the numbers.
 
 use std::collections::HashMap;
@@ -17,16 +17,18 @@ pub const MODEL: &str = "diarization/embedding/nemo_en_titanet_small.onnx";
 const SHORTEST: f32 = 2.0;
 // Seconds. A voice is clear well before this; the rest only costs time.
 const LONGEST: f32 = 8.0;
-// Under this, a voice isn't one Pebble knows.
+// Under this, a voice isn't one Fren knows.
 const LIKE: f32 = 0.2;
 // The owner's voice comes from this many pieces of kept speech, the newest.
 const LEARN_FROM: usize = 100;
 // The owner's is the voice heard across conversations: a talk on a TV, all in one, made up half the newest pieces.
 const FROM_EACH: usize = 10;
-// With fewer, Pebble doesn't claim to know its owner's voice.
+// With fewer, Fren doesn't claim to know its owner's voice.
 const FEWEST: usize = 20;
 // Some kept pieces are a guest's or a TV's, so the owner's voice is the mean of the pieces closest to the mean, twice.
 const CLOSEST: f32 = 0.6;
+// Seconds a voice it doesn't know stays near after it was last heard: longer than the gaps between a song's sung lines.
+const NEAR_FOR: i64 = 60;
 
 /// The voice model: how a voice sounds, as numbers.
 pub struct Speakers {
@@ -37,7 +39,8 @@ impl Speakers {
     pub fn load(models: &Path) -> Result<Speakers> {
         let path = models.join(MODEL);
         ensure!(path.exists(), "the voice model isn't in {}", path.display());
-        let config = SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().into_owned()), num_threads: 2, ..Default::default() };
+        let config =
+            SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().into_owned()), num_threads: 2, ..Default::default() };
         let extractor = SpeakerEmbeddingExtractor::create(&config).context("the voice model didn't load")?;
         Ok(Speakers { extractor })
     }
@@ -115,14 +118,14 @@ fn owners(voices: &[Vec<f32>]) -> Option<Vec<f32>> {
     Some(owner)
 }
 
-/// Whose a piece of speech is, as far as Pebble can tell.
+/// Whose a piece of speech is, as far as Fren can tell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Whose {
-    /// The owner's, or a guest's who has talked to Pebble lately.
+    /// The owner's, or a guest's who has talked to Fren lately.
     Known,
-    /// Someone else's: a TV, a video, or a guest who hasn't said "Pebble".
+    /// Someone else's: a TV, a video, or a guest who hasn't said "Fren".
     Stranger,
-    /// Too short to tell, or Pebble doesn't know its owner's voice yet.
+    /// Too short to tell, or Fren doesn't know its owner's voice yet.
     Unsure,
 }
 
@@ -132,23 +135,25 @@ struct Guest {
     last_heard: i64,
 }
 
-/// The voices Pebble takes replies from: its owner's, and those of guests who talked to it within a conversation gap.
+/// The voices Fren takes replies from: its owner's, and those of guests who talked to it within a conversation gap.
 #[derive(Default)]
 pub struct Voices {
     owner: Option<Vec<f32>>,
     guests: Vec<Guest>,
+    /// When a voice it doesn't know was last heard, in seconds.
+    stranger_heard: Option<i64>,
 }
 
 impl Voices {
     pub fn new(owner: Option<Vec<f32>>) -> Voices {
-        Voices { owner, guests: Vec::new() }
+        Voices { owner, ..Voices::default() }
     }
 
     pub fn knows_owner(&self) -> bool {
         self.owner.is_some()
     }
 
-    /// How like the closest voice Pebble knows `voice` is at `now`, in seconds; none before it knows its owner's.
+    /// How like the closest voice Fren knows `voice` is at `now`, in seconds; none before it knows its owner's.
     pub fn likeness(&self, voice: &[f32], now: i64) -> Option<f32> {
         let owner = likeness(voice, self.owner.as_ref()?);
         let guests = self.guests.iter().filter(|guest| now - guest.last_heard < CONVERSATION_GAP);
@@ -163,7 +168,22 @@ impl Voices {
         }
     }
 
-    /// Someone talked to Pebble at `now`: a voice that isn't the owner's counts as a guest's from then on.
+    /// Whose a piece heard at `now` is, remembering when a voice it doesn't know was heard. Fren's own voice heard back
+    /// isn't someone else's.
+    pub fn heard(&mut self, voice: Option<&[f32]>, own_voice: bool, now: i64) -> Whose {
+        let whose = self.whose(voice, now);
+        if whose == Whose::Stranger && !own_voice {
+            self.stranger_heard = Some(now);
+        }
+        whose
+    }
+
+    /// Whether a voice it doesn't know, a song's, a TV's or someone else's, was heard lately.
+    pub fn strangers_near(&self, now: i64) -> bool {
+        self.stranger_heard.is_some_and(|at| now - at < NEAR_FOR)
+    }
+
+    /// Someone talked to Fren at `now`: a voice that isn't the owner's counts as a guest's from then on.
     pub fn talked(&mut self, voice: &[f32], now: i64) {
         let Some(owner) = &self.owner else { return };
         if likeness(voice, owner) >= LIKE {
@@ -230,8 +250,25 @@ mod tests {
         assert_eq!(voices.guests.len(), 1, "the owner is never a guest");
     }
 
+    #[test]
+    fn knows_when_a_voice_it_doesnt_know_is_near() {
+        let (owner, singer) = (toward(1.0, 0.0, 0.0), toward(0.0, 1.0, 0.0));
+        let mut voices = Voices::new(Some(owner.clone()));
+        assert_eq!(voices.heard(Some(&owner), false, 0), Whose::Known);
+        assert_eq!(voices.heard(None, false, 5), Whose::Unsure);
+        assert!(!voices.strangers_near(5));
+        assert_eq!(voices.heard(Some(&singer), true, 10), Whose::Stranger);
+        assert!(!voices.strangers_near(10), "its own voice heard back");
+        voices.heard(Some(&singer), false, 20);
+        assert!(voices.strangers_near(20 + NEAR_FOR - 1));
+        assert!(!voices.strangers_near(20 + NEAR_FOR), "quiet for a minute");
+        let mut unsure = Voices::default();
+        assert_eq!(unsure.heard(Some(&singer), false, 30), Whose::Unsure);
+        assert!(!unsure.strangers_near(30), "before it knows its owner's voice, nobody is a stranger");
+    }
+
     /// UKOO_DB=<a copy of a memory, its speech folder beside it> cargo test --release -- --ignored tells_the_owner_from_the_room
-    /// --nocapture: every kept piece of speech, judged as Pebble would judge it now, with the owner's voice learned as at
+    /// --nocapture: every kept piece of speech, judged as Fren would judge it now, with the owner's voice learned as at
     /// start, from the newest pieces, and, fairer, learned without the piece's own conversation
     #[test]
     #[ignore]
@@ -270,7 +307,9 @@ mod tests {
                 known.push((as_now, *conversation, *turn, *seconds));
             }
             if as_now < LIKE || as_fair < LIKE {
-                println!("stranger: c{conversation} t{turn} {seconds:.1} s: {as_now:.2} as learned now, {as_fair:.2} without its conversation");
+                println!(
+                    "stranger: c{conversation} t{turn} {seconds:.1} s: {as_now:.2} as learned now, {as_fair:.2} without its conversation"
+                );
             }
         }
         known.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -278,7 +317,9 @@ mod tests {
             println!("closest call: c{conversation} t{turn} {seconds:.1} s known at {like:.2}");
         }
         for (conversation, (pieces, as_now, as_fair, lowest, highest)) in strangers {
-            println!("c{conversation}: {pieces} pieces, likeness {lowest:.2} to {highest:.2}; strangers {as_now} as learned now, {as_fair} without its conversation");
+            println!(
+                "c{conversation}: {pieces} pieces, likeness {lowest:.2} to {highest:.2}; strangers {as_now} as learned now, {as_fair} without its conversation"
+            );
         }
     }
 }

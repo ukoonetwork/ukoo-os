@@ -9,13 +9,17 @@ mod tests {
 
     use jiff::Zoned;
     use sherpa_onnx::GenerationConfig;
+    use ukoo_core::Message;
+    use ukoo_core::contract::{self, Abilities, Body};
 
+    use crate::audio::clauses::Clauses;
     use crate::audio::ears::{self, END_OF_SPEECH, read_wav};
-    use crate::memory::{recall, store::Store, upkeep};
+    use crate::audio::mouth;
     use crate::audio::parakeet::Parakeet;
-    use crate::mind::{self, Abilities, Body, Mind};
-    use crate::audio::mouth::{self, Clauses};
-    use crate::mind::ollama::{Client, Message};
+    use crate::audio::voices::Voice;
+    use crate::memory::{recall, store::Store, upkeep};
+    use crate::mind::Mind;
+    use crate::mind::ollama::Client;
 
     fn median(mut values: Vec<f64>) -> f64 {
         values.sort_by(f64::total_cmp);
@@ -29,28 +33,32 @@ mod tests {
     #[ignore]
     async fn reads_ahead_when_the_history_moves() {
         let ollama = Client::new("http://localhost:11434").unwrap();
-        let mind = Mind::new(&ollama, mind::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let line = |i: usize| {
-            format!("Turn {i}: the goats got into the garden again, ate half the beans, and the fence I fixed on Sunday is down by the gate.")
+            format!(
+                "Turn {i}: the goats got into the garden again, ate half the beans, and the fence I fixed on Sunday is down by the gate."
+            )
         };
         let talk: Vec<Message> = (0..26)
             .map(|i| match i % 2 {
-                0 => Message::user(mind::message(&line(i), &[], None)),
-                _ => Message::assistant(serde_json::json!({ "say": format!("Reply {i}: goats always win; put the wire lower."), "do": [] }).to_string()),
+                0 => Message::user(contract::message(&line(i), &[], None)),
+                _ => Message::assistant(
+                    serde_json::json!({ "say": format!("Reply {i}: goats always win; put the wire lower."), "do": [] }).to_string(),
+                ),
             })
             .collect();
         let asked = |before: &[Message], i: usize| {
             let mut messages = vec![Message::system(system.clone())];
-            messages.extend_from_slice(&before[mind::history_start(before)..]);
-            messages.push(Message::user(mind::message(&line(i), &[], None)));
+            messages.extend_from_slice(&before[contract::history_start(before)..]);
+            messages.push(Message::user(contract::message(&line(i), &[], None)));
             messages
         };
-        assert_ne!(mind::history_start(&talk[..24]), mind::history_start(&talk));
+        assert_ne!(contract::history_start(&talk[..24]), contract::history_start(&talk));
         for ahead in [false, true] {
             mind.reply(&ollama, &asked(&talk[..24], 24), Instant::now(), |_| {}).await.unwrap();
             if ahead {
-                let (model, messages, opts) = mind.read_ahead(system.clone(), &talk[mind::history_start(&talk)..]);
+                let (model, messages, opts) = mind.read_ahead(system.clone(), &talk[contract::history_start(&talk)..]);
                 ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
             }
             let reply = mind.reply(&ollama, &asked(&talk, 26), Instant::now(), |_| {}).await.unwrap();
@@ -65,16 +73,22 @@ mod tests {
 
     /// [UKOO_SPEECH=<a folder of kept speech>] cargo test --release -- --ignored pauses_mid_turn --nocapture: how a shorter
     /// silence would cut people off. Each kept turn is split at its first pause at least that long, and what came
-    /// before is heard and judged as Pebble judges the end of a turn.
+    /// before is heard and judged as Fren judges the end of a turn.
     #[test]
     #[ignore]
     fn pauses_mid_turn() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let kept = std::env::var("UKOO_SPEECH").map(PathBuf::from).unwrap_or_else(|_| Path::new(&std::env::var("HOME").unwrap()).join(".ukoo/pebble/speech"));
+        let kept = std::env::var("UKOO_SPEECH").map(PathBuf::from).unwrap_or_else(|_| crate::memory_folder().join("speech"));
         let parakeet = Parakeet::load(&models).unwrap();
         let mut files = Vec::new();
         for folder in std::fs::read_dir(&kept).unwrap().flatten() {
-            files.extend(std::fs::read_dir(folder.path()).unwrap().flatten().map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "wav")));
+            files.extend(
+                std::fs::read_dir(folder.path())
+                    .unwrap()
+                    .flatten()
+                    .map(|file| file.path())
+                    .filter(|path| path.extension().is_some_and(|e| e == "wav")),
+            );
         }
         files.sort();
         const SILENCES: [usize; 5] = [250, 300, 350, 400, 500];
@@ -86,8 +100,14 @@ mod tests {
             let samples = read_wav(file).unwrap();
             let speech = ears::speech_in(&models, &samples, Duration::from_millis(SILENCES[0] as u64));
             for (k, silence) in SILENCES.iter().enumerate() {
-                let Some(cut) = speech.windows(2).find(|pair| pair[1].0.saturating_sub(pair[0].1) >= silence * 16).map(|pair| pair[0].1) else { continue };
-                let before = heard.entry((n, cut)).or_insert_with(|| parakeet.hear(&samples[..cut]).map(|heard| heard.text).unwrap_or_default()).clone();
+                let Some(cut) = speech.windows(2).find(|pair| pair[1].0.saturating_sub(pair[0].1) >= silence * 16).map(|pair| pair[0].1)
+                else {
+                    continue;
+                };
+                let before = heard
+                    .entry((n, cut))
+                    .or_insert_with(|| parakeet.hear(&samples[..cut]).map(|heard| heard.text).unwrap_or_default())
+                    .clone();
                 let judged = ears::finished(&before);
                 cuts[k][0] += 1;
                 cuts[k][match judged {
@@ -105,12 +125,14 @@ mod tests {
         println!("{} kept turns", files.len());
         for (k, silence) in SILENCES.iter().enumerate() {
             let [cut, done, unfinished, unclear] = cuts[k];
-            println!("silence {silence} ms: {cut} turns cut; before the cut it looked finished in {done}, unfinished in {unfinished}, unclear in {unclear}");
+            println!(
+                "silence {silence} ms: {cut} turns cut; before the cut it looked finished in {done}, unfinished in {unfinished}, unclear in {unclear}"
+            );
         }
     }
 
     /// UKOO_CLIPS=<folder of 16 kHz WAVs> UKOO_DB=<a copy of a memory> [UKOO_MIND=<model>] \
-    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama): each stage as Pebble does it now,
+    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama): each stage as Fren does it now,
     /// Parakeet starting at the pause and openers made in advance, against Parakeet on all of it after the silence and
     /// the first clause made then.
     #[tokio::test]
@@ -121,14 +143,15 @@ mod tests {
         let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
         let ollama = Client::new("http://localhost:11434").unwrap();
         let parakeet = Parakeet::load(&root.join("models")).unwrap();
-        // UKOO_MIND tries another model; Pebble's is qwen3:14b.
-        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| mind::MODEL.to_string());
+        // UKOO_MIND tries another model; Fren's is qwen3:14b.
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| contract::MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
         let now = Zoned::now();
-        let system = mind.system_prompt(&now, &store.preferences(mind::MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
+        let system =
+            mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
         mind.warm_up(&ollama, &system, &[]).await.unwrap();
 
-        // Kokoro on a thread of its own, as in Pebble, so it makes the first clause while the Mind writes the rest.
+        // Kokoro on a thread of its own, as in Fren, so it makes the first clause while the Mind writes the rest.
         // UKOO_KOKORO_THREADS tries another number of threads.
         let threads = std::env::var("UKOO_KOKORO_THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(mouth::THREADS);
         let (to_voice, clauses) = std::sync::mpsc::channel::<String>();
@@ -137,7 +160,7 @@ mod tests {
         std::thread::spawn(move || {
             mouth::urgent();
             let kokoro = mouth::kokoro(&tts, "model.onnx", threads).unwrap();
-            let speak = GenerationConfig { sid: 3, speed: 0.9, ..Default::default() };
+            let speak = GenerationConfig { sid: Voice::default().speaker(), speed: mouth::SPEED, ..Default::default() };
             kokoro.generate_with_config("Hi.", &speak, None::<fn(&[f32], f32) -> bool>);
             for clause in clauses {
                 let started = Instant::now();
@@ -146,12 +169,13 @@ mod tests {
             }
         });
 
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+        let mut files: Vec<PathBuf> =
+            std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
         files.sort();
         // The first request after loading is slow while the model pages in.
         parakeet.hear(&read_wav(&files[0]).unwrap()).unwrap();
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-        // What Pebble has ready to say at once: the openers it makes while idle, and any short clause made before.
+        // What Fren has ready to say at once: the openers it makes while idle, and any short clause made before.
         let mut kept: HashSet<String> = mouth::OPENERS.iter().map(|opener| opener.to_string()).collect();
         let mut rows: Vec<[f64; 10]> = Vec::new();
         let mut dones = Vec::new();
@@ -162,9 +186,9 @@ mod tests {
         );
         for file in &files {
             let samples = read_wav(file).unwrap();
-            // As Pebble hears it now: Parakeet gets the guess at the pause, and only what it takes past the silence counts.
+            // As Fren hears it now: Parakeet gets the guess at the pause, and only what it takes past the silence counts.
             let mut pieces = ears::pieces_of(&root.join("models"), &samples);
-            // More than one piece: Pebble would have taken its turn before the recording ended, cutting the person off.
+            // More than one piece: Fren would have taken its turn before the recording ended, cutting the person off.
             cut_off += usize::from(pieces.len() > 1);
             let Some((whole, guessed)) = pieces.pop() else { continue };
             let heard_at = Instant::now();
@@ -187,8 +211,9 @@ mod tests {
             let recalled_at = Instant::now();
             let memories = recall::recall(&store, &ollama, "embeddinggemma", &recall::Request::new(&said), &now).await.unwrap();
             let recall = recalled_at.elapsed();
-            let messages = [Message::system(system.clone()), Message::user(mind::message(&said, &memories.lines, None))];
-            let (start, mut clauses, mut first): (Instant, Clauses, Option<(Duration, String)>) = (Instant::now(), Clauses::default(), None);
+            let messages = [Message::system(system.clone()), Message::user(contract::message(&said, &memories.lines, None))];
+            let (start, mut clauses, mut first): (Instant, Clauses, Option<(Duration, String)>) =
+                (Instant::now(), Clauses::default(), None);
             let reply = mind
                 .reply(&ollama, &messages, start, |piece| {
                     if first.is_none()
@@ -217,7 +242,18 @@ mod tests {
             let total = ms(END_OF_SPEECH) + ms(hear) + ms(recall) + ms(clause_at) + ms(voice);
             let then = ms(END_OF_SPEECH) + ms(hear_then) + ms(recall) + ms(clause_at) + ms(voice_then);
             let remembered = memories.lines.iter().map(|line| line.split_whitespace().count()).sum::<usize>() as f64;
-            let row = [ms(hear), ms(hear_then), ms(recall), reply.prefill.map_or(0.0, ms), reply.first_word.map_or(0.0, ms), ms(clause_at), ms(voice), total, then, remembered];
+            let row = [
+                ms(hear),
+                ms(hear_then),
+                ms(recall),
+                reply.prefill.map_or(0.0, ms),
+                reply.first_word.map_or(0.0, ms),
+                ms(clause_at),
+                ms(voice),
+                total,
+                then,
+                remembered,
+            ];
             let name = file.file_stem().unwrap().to_string_lossy();
             let guess = if guessed.is_some() { "" } else { " (no guess)" };
             println!(
@@ -234,7 +270,18 @@ mod tests {
         println!("Kokoro on {threads} threads; the whole reply written in {:.0} ms (median); {cut_off} recordings cut off", median(dones));
         println!(
             "median ms: end of speech {:.0}, hear {:.0} (whole recording {:.0}), recall {:.0}, prompt read {:.0}, first word {:.0}, first clause {:.0}, voice {:.0}; total {:.0} now, {:.0} without the guess or openers; {under} of {} under 1.5 s; words remembered {:.0}",
-            ms(END_OF_SPEECH), column(0), column(1), column(2), column(3), column(4), column(5), column(6), column(7), column(8), rows.len(), column(9)
+            ms(END_OF_SPEECH),
+            column(0),
+            column(1),
+            column(2),
+            column(3),
+            column(4),
+            column(5),
+            column(6),
+            column(7),
+            column(8),
+            rows.len(),
+            column(9)
         );
     }
 }

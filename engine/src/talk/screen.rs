@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use jiff::{Timestamp, Zoned};
+use ukoo_core::contract;
+use ukoo_core::face::Doing;
+use ukoo_protocol::{Card, Face, ToClient};
 
 use crate::audio::mouth::Mouth;
 use crate::body::page::Page;
 use crate::memory::store::{Speaker, Store};
 use crate::memory::upkeep::Summarized;
-use crate::mind;
-use crate::protocol::{Card, Face, ToClient};
-use crate::talk::face::Doing;
 
 /// What the page's status panel shows.
 pub(super) struct Status {
@@ -41,7 +41,14 @@ impl Status {
 
 /// With a voice, the face follows the sound: speaking while there's any, looking while the camera's photo is described,
 /// thinking while a reply is being written.
-pub(super) fn watch_face(page: Page, mouth: Arc<Mouth>, replying: Arc<AtomicBool>, looking: Arc<AtomicBool>, awake: Option<Arc<AtomicBool>>, calling: Arc<AtomicBool>) {
+pub(super) fn watch_face(
+    page: Page,
+    mouth: Arc<Mouth>,
+    replying: Arc<AtomicBool>,
+    looking: Arc<AtomicBool>,
+    awake: Option<Arc<AtomicBool>>,
+    calling: Arc<AtomicBool>,
+) {
     tokio::spawn(async move {
         let mut shown = None;
         loop {
@@ -215,7 +222,7 @@ impl Screen {
 
 /// "you" or the robot's name, padded to the same width so the lines line up.
 pub fn speaker_label(speaker: Speaker) -> String {
-    let name = mind::NAME.to_lowercase();
+    let name = contract::NAME.to_lowercase();
     let who = if speaker == Speaker::Ukoo { name.as_str() } else { "you" };
     format!("{who:<width$}", width = name.len().max(3))
 }

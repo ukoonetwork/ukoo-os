@@ -12,12 +12,12 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use rusqlite::{Connection, params};
+use ukoo_core::contract;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::talk::chat;
 use crate::memory::speech;
 use crate::memory::store::Store;
-use crate::mind;
+use crate::talk::chat;
 
 /// The setting that says every file beside the memory is sealed; a migration cut short leaves it unset.
 const SEALED: &str = "files_sealed";
@@ -96,7 +96,10 @@ impl Sealer {
         let mut nonce = [0; NONCE];
         random(&mut nonce);
         let aad = [&HEADER[..], name.as_bytes()].concat();
-        let sealed = self.0.encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &aad }).map_err(|_| anyhow!("{name} couldn't be sealed"))?;
+        let sealed = self
+            .0
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &aad })
+            .map_err(|_| anyhow!("{name} couldn't be sealed"))?;
         Ok([&HEADER[..], &nonce, &sealed].concat())
     }
 
@@ -179,7 +182,12 @@ impl Files {
 pub fn write_whole(path: &Path, bytes: &[u8], synced: bool) -> Result<()> {
     let temporary = beside(path, "tmp");
     remove_file(&temporary)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).with_context(|| format!("writing {}", temporary.display()))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .with_context(|| format!("writing {}", temporary.display()))?;
     file.write_all(bytes)?;
     if synced {
         file.sync_all()?;
@@ -201,7 +209,7 @@ const SECURITY: &str = "/usr/bin/security";
 // What `security` exits with when the keychain has no such entry.
 const NOT_FOUND: i32 = 44;
 
-/// The robot's key in the macOS keychain, read and written through Apple's `security` tool rather than by ukoo itself,
+/// The memory's key in the macOS keychain, read and written through Apple's `security` tool rather than by ukoo itself,
 /// so a rebuilt ukoo isn't a stranger to the keychain (MEMORY-PRIVACY.md, section 4). `UKOO_KEYCHAIN` names another
 /// keychain file, to try ukoo out without touching the real key.
 pub struct Keychain {
@@ -211,7 +219,7 @@ pub struct Keychain {
 
 impl Keychain {
     pub fn new() -> Keychain {
-        Keychain { account: robot(), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
+        Keychain { account: ACCOUNT.to_string(), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
     }
 
     fn security(&self, verb: &str) -> Command {
@@ -236,7 +244,7 @@ impl Keys for Keychain {
 
     fn put(&self, key: &MemoryKey) -> Result<()> {
         let file = self.file.as_ref().map(|file| file.to_string_lossy().into_owned());
-        let comment = format!("Encrypts the memory of {}. Without it, the memory cannot be read.", mind::NAME);
+        let comment = format!("Encrypts the memory of {}. Without it, the memory cannot be read.", contract::NAME);
         ensure!(
             [SERVICE, self.account.as_str(), comment.as_str()].into_iter().chain(file.as_deref()).all(|word| !word.contains('\'')),
             "a keychain name can't hold a quotation mark"
@@ -274,10 +282,8 @@ impl Keys for Keychain {
     }
 }
 
-/// The robot whose memory this is: its key and its folder are named after it.
-fn robot() -> String {
-    mind::NAME.to_lowercase()
-}
+// The key's keychain account, named after no one as the memory's folder is ("pebble" until 13 Nov).
+const ACCOUNT: &str = "memory";
 
 fn missing_key(db: &Path) -> anyhow::Error {
     anyhow!(
@@ -308,7 +314,7 @@ pub fn stored_key(db: &Path) -> Result<Option<MemoryKey>> {
 }
 
 /// Opens the robot's memory, encrypted: a new memory starts encrypted, and one written before encryption is encrypted
-/// first, unless Pebble is running, when it opens as it is until the next time.
+/// first, unless Fren is running, when it opens as it is until the next time.
 pub fn open(db: &Path) -> Result<Store> {
     open_with(db, &Keychain::new(), db == crate::default_db())
 }
@@ -322,12 +328,12 @@ pub fn open_with(db: &Path, keys: &dyn Keys, own: bool) -> Result<Store> {
         Some(false) => match chat::lock(db) {
             Ok(_held) => {
                 let key = kept_key(keys)?;
-                eprintln!("Encrypting {}'s memory (once)…", mind::NAME);
+                eprintln!("Encrypting {}'s memory (once)…", contract::NAME);
                 encrypt(db, &key)?;
                 Store::open_with(db, Some(&key))?
             }
             Err(_) => {
-                eprintln!("{0}'s memory isn't encrypted yet: it will be, the next time ukoo starts while {0} is stopped.", mind::NAME);
+                eprintln!("{0}'s memory isn't encrypted yet: it will be, the next time ukoo starts while {0} is stopped.", contract::NAME);
                 Store::open_with(db, None)?
             }
         },
@@ -420,7 +426,8 @@ fn make_private(db: &Path, own: bool) -> Result<()> {
     }
     // The keyword recordings are the owner's voice, and plain until they're sealed.
     for entry in fs::read_dir(folder.join("keywords")).into_iter().flatten().flatten() {
-        set_mode(&entry.path(), 0o600)?;
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        set_mode(&entry.path(), if is_folder { 0o700 } else { 0o600 })?;
     }
     Ok(())
 }
@@ -433,7 +440,7 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
 }
 
 /// Deletes the memory, everything kept beside it, and, given `keys`, its key, which leaves every encrypted copy
-/// unreadable. Pebble mustn't be running. Run again, it finishes one that was cut short.
+/// unreadable. Fren mustn't be running. Run again, it finishes one that was cut short.
 pub fn forget_everything(db: &Path, keys: Option<&dyn Keys>) -> Result<()> {
     let folder = db.parent().context("the memory file has no folder")?;
     // Plain until they're sealed, so they go before the key.
@@ -524,6 +531,7 @@ pub fn holds(path: &Path, words: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::memory::store::{MemoryId, Speaker};
 
     #[test]
@@ -538,7 +546,11 @@ mod tests {
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
         assert!(key.sealer().open("speech/c1/t2.wav", &changed).is_err(), "changed");
-        assert_ne!(key.sealer().seal("speech/c1/t2.wav", b"same").unwrap(), key.sealer().seal("speech/c1/t2.wav", b"same").unwrap(), "a new nonce each time");
+        assert_ne!(
+            key.sealer().seal("speech/c1/t2.wav", b"same").unwrap(),
+            key.sealer().seal("speech/c1/t2.wav", b"same").unwrap(),
+            "a new nonce each time"
+        );
     }
 
     #[test]
@@ -571,6 +583,18 @@ mod tests {
         let wrong = FakeKeys::default();
         wrong.put(&MemoryKey::new()).unwrap();
         assert!(open_with(&db, &wrong, true).is_err());
+        fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_private_memory_can_still_keep_keyword_examples() {
+        let folder = test_folder("heard");
+        fs::create_dir_all(folder.join("keywords/heard")).unwrap();
+        fs::write(folder.join("keywords/stop.wav"), b"").unwrap();
+        make_private(&folder.join("memory.sqlite"), true).unwrap();
+        let mode = |path: &str| fs::metadata(folder.join(path)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("keywords/heard"), mode("keywords/stop.wav")), (0o700, 0o600));
+        fs::create_dir_all(folder.join("keywords/heard/call")).expect("a folder for the call's examples");
         fs::remove_dir_all(folder).ok();
     }
 
@@ -614,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_pebble_keeps_its_memory_plain_until_next_time() {
+    fn a_running_ukoo_keeps_its_memory_plain_until_next_time() {
         let (db, sound, plain) = plain_memory("running");
         let keys = FakeKeys::default();
         let held = chat::lock(&db).unwrap();
@@ -655,7 +679,7 @@ mod tests {
         for name in ["keywords", "sessions", "evals"] {
             fs::create_dir_all(folder.join(name)).unwrap();
         }
-        fs::write(folder.join("keywords/pebble.wav"), b"RIFF").unwrap();
+        fs::write(folder.join("keywords/call.wav"), b"RIFF").unwrap();
         forget_everything(&db, Some(&keys)).unwrap();
         assert!(keys.get().unwrap().is_none(), "the key went");
         let left: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

@@ -1,4 +1,4 @@
-//! Pebble's voice: Kokoro through sherpa-onnx, spoken clause by clause while the Mind is still writing.
+//! Fren's voice: Kokoro through sherpa-onnx, spoken clause by clause while the Mind is still writing.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -8,28 +8,25 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use sherpa_onnx::{
-    GenerationConfig, LinearResampler, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig,
-};
+use sherpa_onnx::{GenerationConfig, LinearResampler, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig};
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
+use ukoo_core::flourish::Flourish;
+use ukoo_core::skills::Speed;
 
-use crate::talk::flourish::Flourish;
-use crate::audio::melody::{CALM, Ending};
-use crate::mind::skills::Speed;
+use crate::audio::clauses::{for_kokoro, speakable};
 use crate::audio::sounds;
+use crate::audio::voices::Voice;
 
-// af_heart, the voice the Day-0 tests used; `melody` sings it lower and calmer, so it's neither a man nor a woman.
-const VOICE: i32 = 3;
 // A little under Kokoro's normal pace, which people found fast; the pace skill moves it a step at a time.
-const SPEED: f32 = 0.9;
+pub(crate) const SPEED: f32 = 0.9;
 const STEP: f32 = 0.1;
 const SLOWEST: f32 = 0.6;
 const FASTEST: f32 = 1.2;
 // Four, though eight voiced the first clause in 0.31 s instead of 0.43 s in a test: on the first live run with eight
-// (5 Nov), started beside Docker, the Mac froze, and eight had slowed both voice and Mind while Pebble spoke before.
+// (5 Nov), started beside Docker, the Mac froze, and eight had slowed both voice and Mind while Fren spoke before.
 pub(crate) const THREADS: i32 = 4;
-// Talked over, Pebble first drops to this volume, the way a person hesitates.
+// Talked over, Fren first drops to this volume, the way a person hesitates.
 const DUCKED: f32 = 0.3;
 // How much louder a call is; the curve in `louder` keeps its peaks under full scale.
 const LOUD: f32 = 1.8;
@@ -37,14 +34,33 @@ const LOUD: f32 = 1.8;
 const RAMP: f32 = 0.05;
 // Samples queued under one hold of the sound's lock, so the speaker never finds it held for long.
 const PIECE: usize = 4096;
-// Kokoro takes about 0.3 s for a clause however short, the same sound each time, so the short ones Pebble says again
+// Kokoro takes about 0.3 s for a clause however short, the same sound each time, so the short ones Fren says again
 // and again ("Hi,", "Okay,") are kept: up to this many words, and this many clauses.
 pub(crate) const KEPT_WORDS: usize = 3;
 const KEPT_CLAUSES: usize = 100;
 // Made while nothing is waiting, so even the day's first "Hi," starts at once.
 pub(crate) const OPENERS: &[&str] = &[
-    "Hi,", "Hi!", "Hey,", "Okay,", "Okay.", "Sure,", "Sure.", "Whoa,", "Great,", "Alright,", "Yes,", "No,", "Well,", "Right,",
-    "Oh,", "Yeah,", "Nice,", "Wow,", "Got it.", "Fair enough.", "Sure thing.",
+    "Hi,",
+    "Hi!",
+    "Hey,",
+    "Okay,",
+    "Okay.",
+    "Sure,",
+    "Sure.",
+    "Whoa,",
+    "Great,",
+    "Alright,",
+    "Yes,",
+    "No,",
+    "Well,",
+    "Right,",
+    "Oh,",
+    "Yeah,",
+    "Nice,",
+    "Wow,",
+    "Got it.",
+    "Fair enough.",
+    "Sure thing.",
 ];
 
 /// What the voice thread turns into sound, in order: words for Kokoro, or a tone that's ready to play.
@@ -175,8 +191,8 @@ fn queue(shared: &Shared, marks: &mut Marks, samples: &[f32], clause: Option<Str
 }
 
 impl Mouth {
-    /// Opens the speakers and loads Kokoro from `models`.
-    pub fn new(models: &Path) -> Result<Mouth> {
+    /// Opens the speakers and loads Kokoro from `models`, to speak in `voice`.
+    pub fn new(models: &Path, voice: Voice) -> Result<Mouth> {
         let shared = Arc::new(Shared::new());
 
         // cpal's stream can't move between threads, so one thread opens it and keeps it alive.
@@ -209,10 +225,13 @@ impl Mouth {
                 return;
             };
             // The first sentence is slow while ONNX Runtime sets itself up, so it's spent on nobody.
-            kokoro.generate_with_config("Hi.", &GenerationConfig { sid: VOICE, ..Default::default() }, None::<fn(&[f32], f32) -> bool>);
-            let resampler = (kokoro.sample_rate() as u32 != rate)
-                .then(|| LinearResampler::create(kokoro.sample_rate(), rate as i32))
-                .flatten();
+            kokoro.generate_with_config(
+                "Hi.",
+                &GenerationConfig { sid: voice.speaker(), ..Default::default() },
+                None::<fn(&[f32], f32) -> bool>,
+            );
+            let resampler =
+                (kokoro.sample_rate() as u32 != rate).then(|| LinearResampler::create(kokoro.sample_rate(), rate as i32)).flatten();
             let to_speaker = |samples: &[f32]| match &resampler {
                 Some(resampler) => {
                     let samples = resampler.resample(samples, true);
@@ -227,10 +246,10 @@ impl Mouth {
                 if let Some(samples) = kept.get(&(clause.to_string(), speed)) {
                     return Some(samples.clone());
                 }
-                let settings = GenerationConfig { sid: VOICE, speed: f32::from_bits(speed), ..Default::default() };
+                let settings = GenerationConfig { sid: voice.speaker(), speed: f32::from_bits(speed), ..Default::default() };
                 let samples = kokoro
                     .generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>)
-                    .map(|audio| to_speaker(&CALM.apply(audio.samples(), kokoro.sample_rate() as u32, Ending::of(clause))))?;
+                    .map(|audio| to_speaker(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause)))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
                     kept.insert((clause.to_string(), speed), samples.clone());
                 }
@@ -397,7 +416,7 @@ impl Mouth {
         self.shared.hushed.notify_waiters();
     }
 
-    /// What Pebble had said of the reply the last stop cut short, once.
+    /// What Fren had said of the reply the last stop cut short, once.
     pub fn cut_off(&self) -> Option<String> {
         self.shared.cut_off.lock().unwrap().take()
     }
@@ -428,11 +447,10 @@ impl Mouth {
         (self.shared.ducked.load(Ordering::SeqCst), self.shared.paused.load(Ordering::SeqCst))
     }
 
-    /// What Pebble is saying now: the last two clauses that started playing.
+    /// What Fren is saying now: the last two clauses that started playing.
     pub fn saying(&self) -> String {
         self.shared.marks.lock().unwrap().started(2, self.shared.played.load(Ordering::SeqCst))
     }
-
 
     /// Starts a new reply: whatever is left of the last one is dropped, so replies never queue up behind each other.
     pub fn mark(&self) {
@@ -456,7 +474,7 @@ impl Mouth {
         said
     }
 
-    /// How long it has been quiet since Pebble last spoke; zero while it's speaking.
+    /// How long it has been quiet since Fren last spoke; zero while it's speaking.
     pub fn quiet_for(&self) -> Duration {
         if self.busy() {
             return Duration::ZERO;
@@ -604,90 +622,6 @@ pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts
     })
 }
 
-/// The words without the marks Markdown adds, which Kokoro would otherwise read out.
-fn speakable(clause: &str) -> String {
-    let words: String = clause
-        .chars()
-        .map(|c| if matches!(c, '*' | '#' | '`' | '_' | '|' | '>' | '[' | ']') { ' ' } else { c })
-        .collect();
-    let words = words.trim_start().trim_start_matches(['-', '•']).trim();
-    words.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Kokoro reads English through espeak-ng, which says "Ukoo" as YOO-koo; "Oo-koh" is the nearest it gets to oo-KOH.
-fn for_kokoro(clause: &str) -> String {
-    clause.replace("Ukoo", "Oo-koh")
-}
-
-/// Cuts a streamed reply into clauses for the voice, so speech starts before the whole reply is written.
-#[derive(Default)]
-pub struct Clauses {
-    text: String,
-    /// Whether the first clause has gone. Until it has, a clause can end sooner, so the first sound comes sooner.
-    started: bool,
-}
-
-impl Clauses {
-    /// Adds a piece of the reply and returns the clauses it finished.
-    pub fn push(&mut self, piece: &str) -> Vec<String> {
-        self.text.push_str(piece);
-        let mut done = Vec::new();
-        while let Some(end) = clause_end(&self.text, !self.started) {
-            let clause: String = self.text.drain(..end).collect();
-            if !clause.trim().is_empty() {
-                done.push(clause.trim().to_string());
-                self.started = true;
-            }
-        }
-        done
-    }
-
-    /// Whatever is left once the reply is complete.
-    pub fn finish(&mut self) -> Option<String> {
-        let rest = std::mem::take(&mut self.text);
-        let rest = rest.trim();
-        (!rest.is_empty()).then(|| rest.to_string())
-    }
-}
-
-/// Where the first finished clause ends: at the space after a sentence's end, a colon or a semicolon, at a line
-/// break, or after a comma once there are a few words to say. A lone "1." or "Dr." waits for more, but the first
-/// clause can be one word ("Whoa!", "Amara,"), so the first sound comes sooner.
-// Words the first clause can end before, the way a person pauses: "I can't see my surroundings | because…".
-const JOINS: &[&str] = &[
-    "and", "but", "because", "so", "which", "when", "while", "if", "since", "though", "although", "or", "who", "who's", "whose",
-    "with", "for", "about",
-];
-
-fn clause_end(text: &str, first: bool) -> Option<usize> {
-    let mut previous = None;
-    for (i, c) in text.char_indices() {
-        if c == '\n' && !text[..i].trim().is_empty() {
-            return Some(i + 1);
-        }
-        if c.is_whitespace() {
-            let words = text[..i].split_whitespace().count();
-            match previous {
-                Some('!' | '?') if words >= if first { 1 } else { 2 } => return Some(i),
-                Some('.' | ';' | ':') if words >= 2 => return Some(i),
-                Some(',') if words >= if first { 1 } else { 6 } => return Some(i),
-                _ => {}
-            }
-            let rest = text[i..].trim_start();
-            if first
-                && words >= 4
-                && let Some(next) = rest.split_whitespace().next()
-                && rest.len() > next.len()
-                && JOINS.contains(&next.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str())
-            {
-                return Some(i);
-            }
-        }
-        previous = Some(c);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,91 +650,136 @@ mod tests {
         assert_eq!(shared.unplayed.load(Ordering::SeqCst), PIECE * 2 + 5, "busy() sees it without the lock");
         assert_eq!((marks.queued, marks.clauses[0].0), ((PIECE * 2 + 5) as u64, 0));
     }
-
-    #[test]
-    fn speaks_each_clause_as_soon_as_it_ends() {
-        let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("Hi! I'm Peb"), ["Hi!"]);
-        assert_eq!(clauses.push("ble. First, boil the water"), ["I'm Pebble."]);
-        assert!(clauses.push(" for 3.5 minutes").is_empty());
-        assert_eq!(clauses.push(", then add the tea leaves and stir.\n1. Wash"), [
-            "First, boil the water for 3.5 minutes,",
-            "then add the tea leaves and stir.",
-        ]);
-        assert_eq!(clauses.push(" the egusi. "), ["1. Wash the egusi."]);
-        assert_eq!(clauses.finish(), None);
-    }
-
-    #[test]
-    fn starts_talking_before_a_long_sentence_is_done() {
-        let mut clauses = Clauses::default();
-        assert!(clauses.push("I can't see my surroundings bec").is_empty(), "\"bec\" might not be \"because\"");
-        assert_eq!(clauses.push("ause I don't have a camera. And so"), [
-            "I can't see my surroundings",
-            "because I don't have a camera.",
-        ]);
-        let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("I will go to the red tent and wait. "), ["I will go to the red tent", "and wait."]);
-        let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("Sure, I can do that. "), ["Sure,", "I can do that."]);
-        let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("1. Boil the water. "), ["1. Boil the water."], "a list's number isn't a sentence");
-        let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("That's the sign of someone who's doing something hard. "), [
-            "That's the sign of someone",
-            "who's doing something hard.",
-        ]);
-    }
-
-    #[test]
-    fn leaves_out_the_markdown() {
-        assert_eq!(speakable("**Ingredients:**"), "Ingredients:");
-        assert_eq!(speakable("- 1 cup of `egusi`"), "1 cup of egusi");
-    }
-
-    #[test]
-    fn says_ukoo_as_oo_koh() {
-        assert_eq!(for_kokoro("I run on Ukoo OS. Ukoo's robots."), "I run on Oo-koh OS. Oo-koh's robots.");
-    }
 }
 
 #[cfg(test)]
 mod speed {
-    use std::path::PathBuf;
-
     use super::*;
 
-    const PEBBLE: &[&str] = &["Pebble.", "Pebble?", "Pebble!", "Hey Pebble.", "Hi Pebble.", "Okay Pebble.", "Hello Pebble."];
+    use std::path::PathBuf;
+
+    const CALLS: &[&str] = &["Hey Fren.", "Hey Fren?", "Hey Fren!", "Hey, Fren.", "Oh, hey Fren.", "Hey Fren, listen.", "Okay, hey Fren."];
     const STOP: &[&str] = &["Stop.", "Stop!", "Stop?", "Please stop.", "Okay, stop.", "Stop, stop.", "No, stop."];
     // Words that sound close, so the detector learns where the line is.
     const NEAR: &[&str] = &[
-        "People.", "Table.", "Bubble.", "Pedal.", "Baby.", "Pepper.", "Purple.", "Pickle.", "Paddle.", "Possible.", "Top.",
-        "Shop.", "Step.", "Spot.", "Stuff.", "Stomp.", "Stock.", "Stoop.", "Hop.", "Sock.", "Drop.", "Store.",
+        "My friend.",
+        "A friend of mine.",
+        "Hey Fred.",
+        "Hey Fran.",
+        "Hey there.",
+        "Hey, Ben.",
+        "French.",
+        "Fresh.",
+        "Hey, then.",
+        "Hey Frank.",
+        "Top.",
+        "Shop.",
+        "Step.",
+        "Spot.",
+        "Stuff.",
+        "Stomp.",
+        "Stock.",
+        "Stoop.",
+        "Hop.",
+        "Sock.",
+        "Drop.",
+        "Store.",
     ];
     const OTHER: &[&str] = &[
-        "What's the weather like today?", "Can you tell me a joke?", "I'm going to make some tea.", "Turn the lights on, please.",
-        "How was your day?", "I need to call my mum later.", "What time is it?", "Let's go to the kitchen.", "That sounds great.",
-        "I don't think so.", "Remind me to buy milk tomorrow.", "Where did I leave my keys?", "Play some music for me.",
-        "The meeting starts at nine.", "I'm so tired today.", "What did we talk about yesterday?", "Read me the news.",
-        "Okay, sounds good.", "Yeah, I know.", "No, that's not right.", "Can you hear me?", "Wait a second.", "Hold on.",
-        "Go to the red tent.", "Turn left at the door.", "Drive to the charging dock.", "How far is the garden?", "Thank you.",
-        "Good morning.", "Good night.", "I'll be back in a minute.", "Let me think about it.", "What do you think?",
-        "That was a long day at work.", "My sister is coming over tonight.", "We should cook rice and beans.", "Is it going to rain?",
-        "I just got a message from the bank.", "Tell me something interesting.", "How do I fix this?", "Open the window.",
-        "I love this song.", "Where are we going?", "Let's talk about something else.", "Can you speak a bit slower?",
-        "That's a good idea.", "I'm not sure about that.", "Maybe later.", "What's the capital of Kenya?", "Who invented the radio?",
-        "The football match is on tonight.", "I have a lot of emails to answer.", "We're out of bread.", "Did you sleep well?",
-        "The children are playing outside.", "I'm learning to code.", "Show me the map.", "How much does it cost?",
-        "It's really hot in here.", "Let's watch a film.", "My phone battery is low.", "I'm hungry.", "Call me later.",
-        "Set a timer for ten minutes.", "What's on my calendar?", "I forgot my password.", "The coffee is ready.",
-        "Can you help me with my homework?", "That's funny.", "I can't find it anywhere.", "Let's go for a walk.",
-        "The train was late again.", "We need a new plan.", "Who's at the door?", "Put it on the table.", "I'll do it tomorrow.",
-        "This is a great project.", "Tell me more about it.", "How are you feeling?", "Everything is fine.", "Be quiet for a moment.",
-        "Lower the volume.", "What are you doing?", "Give me a second.", "That's enough for today.", "Let's start again.",
-        "Go back to the start.", "Move a little closer.", "Look over there.", "I said hello.", "Bring me the book.",
+        "What's the weather like today?",
+        "Can you tell me a joke?",
+        "I'm going to make some tea.",
+        "Turn the lights on, please.",
+        "How was your day?",
+        "I need to call my mum later.",
+        "What time is it?",
+        "Let's go to the kitchen.",
+        "That sounds great.",
+        "I don't think so.",
+        "Remind me to buy milk tomorrow.",
+        "Where did I leave my keys?",
+        "Play some music for me.",
+        "The meeting starts at nine.",
+        "I'm so tired today.",
+        "What did we talk about yesterday?",
+        "Read me the news.",
+        "Okay, sounds good.",
+        "Yeah, I know.",
+        "No, that's not right.",
+        "Can you hear me?",
+        "Wait a second.",
+        "Hold on.",
+        "Go to the red tent.",
+        "Turn left at the door.",
+        "Drive to the charging dock.",
+        "How far is the garden?",
+        "Thank you.",
+        "Good morning.",
+        "Good night.",
+        "I'll be back in a minute.",
+        "Let me think about it.",
+        "What do you think?",
+        "That was a long day at work.",
+        "My sister is coming over tonight.",
+        "We should cook rice and beans.",
+        "Is it going to rain?",
+        "I just got a message from the bank.",
+        "Tell me something interesting.",
+        "How do I fix this?",
+        "Open the window.",
+        "I love this song.",
+        "Where are we going?",
+        "Let's talk about something else.",
+        "Can you speak a bit slower?",
+        "That's a good idea.",
+        "I'm not sure about that.",
+        "Maybe later.",
+        "What's the capital of Kenya?",
+        "Who invented the radio?",
+        "The football match is on tonight.",
+        "I have a lot of emails to answer.",
+        "We're out of bread.",
+        "Did you sleep well?",
+        "The children are playing outside.",
+        "I'm learning to code.",
+        "Show me the map.",
+        "How much does it cost?",
+        "It's really hot in here.",
+        "Let's watch a film.",
+        "My phone battery is low.",
+        "I'm hungry.",
+        "Call me later.",
+        "Set a timer for ten minutes.",
+        "What's on my calendar?",
+        "I forgot my password.",
+        "The coffee is ready.",
+        "Can you help me with my homework?",
+        "That's funny.",
+        "I can't find it anywhere.",
+        "Let's go for a walk.",
+        "The train was late again.",
+        "We need a new plan.",
+        "Who's at the door?",
+        "Put it on the table.",
+        "I'll do it tomorrow.",
+        "This is a great project.",
+        "Tell me more about it.",
+        "How are you feeling?",
+        "Everything is fine.",
+        "Be quiet for a moment.",
+        "Lower the volume.",
+        "What are you doing?",
+        "Give me a second.",
+        "That's enough for today.",
+        "Let's start again.",
+        "Go back to the start.",
+        "Move a little closer.",
+        "Look over there.",
+        "I said hello.",
+        "Bring me the book.",
     ];
 
-    /// UKOO_MADE=<dir> cargo test --release -- --ignored makes_keyword_examples --nocapture: "Pebble", "stop", near
+    /// UKOO_MADE=<dir> cargo test --release -- --ignored makes_keyword_examples --nocapture: "Hey Fren", "stop", near
     /// misses and everyday sentences in each of Kokoro's voices, at varied pace, as 16 kHz WAVs for learn/keywords.py
     #[test]
     #[ignore]
@@ -817,7 +796,7 @@ mod speed {
             seed
         };
         let started = Instant::now();
-        for (folder, phrases, each) in [("pebble", PEBBLE, PEBBLE.len()), ("stop", STOP, STOP.len()), ("near", NEAR, 8), ("other", OTHER, 24)] {
+        for (folder, phrases, each) in [("call", CALLS, CALLS.len()), ("stop", STOP, STOP.len()), ("near", NEAR, 8), ("other", OTHER, 24)] {
             std::fs::create_dir_all(out.join(folder)).unwrap();
             let mut seconds = 0.0;
             for voice in 0..kokoro.num_speakers() {
@@ -833,60 +812,6 @@ mod speed {
                 }
             }
             println!("{folder}: {:.1} minutes of speech, {:.0} s in", seconds / 60.0, started.elapsed().as_secs_f64());
-        }
-    }
-
-    /// UKOO_MADE=<dir> cargo test --release -- --ignored says_a_sample --nocapture: a few lines in Pebble's voice, clause
-    /// by clause as it speaks them, as pebble.wav (16 kHz), to hear a change to the voice without starting Pebble
-    #[test]
-    #[ignore]
-    fn says_a_sample() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
-        let out = std::env::var("UKOO_MADE").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../learn/made"), PathBuf::from);
-        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
-        let settings = GenerationConfig { sid: VOICE, speed: SPEED, ..Default::default() };
-        let mut said = Vec::new();
-        for clause in ["Hi,", "I'm Pebble.", "I run on Ukoo OS.", "Skipping the gym is how it starts,", "so go for ten minutes, then decide.", "Did you sleep well?"] {
-            let audio = kokoro.generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-            said.extend(resampler.resample(&CALM.apply(audio.samples(), kokoro.sample_rate() as u32, Ending::of(clause)), true));
-            resampler.reset();
-        }
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("pebble.wav"), crate::audio::ears::wav(&said)).unwrap();
-        println!("{:.1} s of speech in {}", said.len() as f64 / 16_000.0, out.join("pebble.wav").display());
-    }
-
-    /// cargo test --release -- --ignored kokoro_speed --nocapture
-    #[test]
-    #[ignore]
-    fn kokoro_speed() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
-        // Core ML was tried on 28 Oct: 1.9 s for a 1.1 s clause, against 0.3 s on the CPU.
-        // The int8 model was tried on 3 Nov: about twice as slow on the CPU, 0.67 s against 0.31 s for a 1.1 s clause.
-        for (dir, model) in [("kokoro-multi-lang-v1_0", "model.onnx"), ("kokoro-int8-multi-lang-v1_0", "model.int8.onnx")] {
-            for threads in [4, 8] {
-                let Some(kokoro) = kokoro(&models.join(dir), model, threads) else {
-                    println!("{model}: didn't load");
-                    continue;
-                };
-                let settings = GenerationConfig { sid: VOICE, ..Default::default() };
-                let mut took = Vec::new();
-                for clause in ["Hi.", "Hi, I'm Pebble!", "I can drive to known places and turn on the spot.", "Hi, I'm Pebble!"] {
-                    let start = Instant::now();
-                    let audio = kokoro.generate_with_config(clause, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                    let made = start.elapsed();
-                    CALM.apply(audio.samples(), audio.sample_rate() as u32, Ending::of(clause));
-                    let sung = start.elapsed() - made;
-                    took.push(format!(
-                        "{:.2}s + {:.1} ms melody for {:.1}s",
-                        made.as_secs_f64(),
-                        sung.as_secs_f64() * 1000.0,
-                        audio.samples().len() as f64 / audio.sample_rate() as f64
-                    ));
-                }
-                println!("{model} {threads} threads: {}", took.join(" | "));
-            }
         }
     }
 }

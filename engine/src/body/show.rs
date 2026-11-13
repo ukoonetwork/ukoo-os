@@ -1,4 +1,4 @@
-//! What Pebble puts on the face page: a picture of something, from Wikipedia, or a map of a place, from OpenStreetMap.
+//! What Fren puts on the face page: a picture of something, from Wikipedia, or a map of a place, from OpenStreetMap.
 //! Looking one up sends what was asked for to Wikipedia or OpenStreetMap; nothing else of the conversation leaves the
 //! computer. The camp's map comes from the rover, and the camera's photo from the eyes.
 
@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-
-use crate::protocol::{Card, Shows};
+use ukoo_protocol::{Card, Shows};
 
 // Both services ask callers to say who they are.
-const USER_AGENT: &str = "Ukoo-OS/0.1 (Pebble, a robot; https://github.com/ukoonetwork/ukoo-os)";
+const USER_AGENT: &str = "Ukoo-OS/0.1 (Fren, a robot; https://github.com/ukoonetwork/ukoo-os)";
 const WIKIPEDIA: &str = "https://en.wikipedia.org";
 const NOMINATIM: &str = "https://nominatim.openstreetmap.org";
 // The page's map is 512 pixels across: two of OpenStreetMap's tiles.
@@ -28,6 +27,11 @@ impl Lookups {
         Ok(Self { http })
     }
 
+    /// The same client for research mode's reading, so both say who they are the same way.
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     async fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<Value> {
         Ok(self.http.get(url).query(query).send().await?.error_for_status()?.json().await?)
     }
@@ -40,7 +44,8 @@ impl Lookups {
         let page = self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/summary/{key}"), &[]).await?;
         let image = match lead_image(&page) {
             Some(image) => image,
-            None => first_photo(&self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/media-list/{key}"), &[]).await?).context("its page has no photo")?,
+            None => first_photo(&self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/media-list/{key}"), &[]).await?)
+                .context("its page has no photo")?,
         };
         Ok(picture_card(&page, &image))
     }
@@ -68,7 +73,9 @@ fn lead_image(page: &Value) -> Option<String> {
 /// The first photo among a page's pictures, at the largest size listed.
 fn first_photo(media: &Value) -> Option<String> {
     let photo = media["items"].as_array()?.iter().find(|item| {
-        item["type"] == "image" && item["showInGallery"] == true && !item["title"].as_str().unwrap_or(".svg").to_lowercase().ends_with(".svg")
+        item["type"] == "image"
+            && item["showInGallery"] == true
+            && !item["title"].as_str().unwrap_or(".svg").to_lowercase().ends_with(".svg")
     })?;
     let src = photo["srcset"].as_array()?.last()?["src"].as_str()?;
     Some(if src.starts_with("//") { format!("https:{src}") } else { src.to_string() })

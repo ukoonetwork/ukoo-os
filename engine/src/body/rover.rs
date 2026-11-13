@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as Frame;
+use ukoo_core::contract::Body;
+use ukoo_core::skills::{DriveDirection, Skill, TurnDirection};
+use ukoo_protocol::{Card, Shows};
 
 use crate::body::guardian::{Pose, Rules, SPEED, Zone};
-use crate::mind::skills::{DriveDirection, Skill, TurnDirection};
-use crate::protocol::{self, Card, Shows};
 
 pub const ROSBRIDGE: &str = "ws://localhost:9090";
 // action_msgs/GoalStatus.
@@ -49,12 +50,13 @@ impl Place {
 }
 
 impl Description {
-    pub fn skill_names(&self) -> Vec<&str> {
-        self.skills.iter().map(String::as_str).collect()
-    }
-
     pub fn place_names(&self) -> Vec<&str> {
         self.places.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    /// The body as the Mind is told about it: its skills and places by name.
+    pub fn as_body(&self) -> Body {
+        Body::Rover { skills: self.skills.clone(), places: self.place_names().into_iter().map(String::from).collect() }
     }
 }
 
@@ -204,7 +206,7 @@ impl Rover {
         *self.plan.lock().unwrap() = Some(plan);
     }
 
-    /// The Guardian's word on a reply's moves, from where the rover is now: what Pebble says if they're refused.
+    /// The Guardian's word on a reply's moves, from where the rover is now: what Fren says if they're refused.
     pub fn check(&self, moves: &[Skill]) -> Result<(), String> {
         let rules = self.link.rules.get().context("the body hasn't said what it is").map_err(|e| e.to_string())?;
         rules.check(moves, *self.link.pose.lock().unwrap())
@@ -220,12 +222,13 @@ impl Rover {
 
     /// The camp as the face page draws it: its places, its no-go zones, its size and the rover.
     pub fn camp(&self) -> Card {
-        let places = self.link.places.get().into_iter().flatten().map(|p| protocol::Place { name: p.name.clone(), x: p.x, y: p.y }).collect();
+        let places =
+            self.link.places.get().into_iter().flatten().map(|p| ukoo_protocol::Place { name: p.name.clone(), x: p.x, y: p.y }).collect();
         let rules = self.link.rules.get();
         let zones = rules
             .into_iter()
             .flat_map(|rules| &rules.zones)
-            .map(|zone| protocol::Zone { name: zone.name.clone(), x: zone.x, y: zone.y, radius: zone.radius })
+            .map(|zone| ukoo_protocol::Zone { name: zone.name.clone(), x: zone.x, y: zone.y, radius: zone.radius })
             .collect();
         let shows = Shows::Places { places, zones, arena: rules.and_then(|rules| rules.arena), pose: self.tracker().now() };
         Card { shows, title: "The camp".to_string(), caption: "Where I can drive, and where I am".to_string(), source: None, link: None }
@@ -234,8 +237,8 @@ impl Rover {
 
 impl Tracker {
     /// The rover's position, as the page's map of the camp moves it.
-    pub fn now(&self) -> Option<protocol::Pose> {
-        self.link.pose.lock().unwrap().as_ref().map(|pose| protocol::Pose { x: pose.x, y: pose.y, yaw: pose.yaw })
+    pub fn now(&self) -> Option<ukoo_protocol::Pose> {
+        self.link.pose.lock().unwrap().as_ref().map(|pose| ukoo_protocol::Pose { x: pose.x, y: pose.y, yaw: pose.yaw })
     }
 }
 
@@ -404,14 +407,16 @@ pub(crate) fn sim_body() -> Description {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim/places.json");
     let world: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let places = world["places"].as_array().unwrap();
-    let goals: serde_json::Map<String, Value> = places.iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["goal"].clone())).collect();
+    let goals: serde_json::Map<String, Value> =
+        places.iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["goal"].clone())).collect();
     let zones: Vec<Value> = places
         .iter()
         .filter(|p| p.get("no_go_radius").is_some())
         .map(|p| json!({ "name": p["name"], "x": p["x"], "y": p["y"], "radius": p["no_go_radius"] }))
         .collect();
     let skills = ["drive_to", "drive", "turn", "stop"];
-    describe(&json!({ "kind": "rover", "skills": skills, "places": goals, "zones": zones, "arena_m": world["arena_m"] }).to_string()).unwrap()
+    describe(&json!({ "kind": "rover", "skills": skills, "places": goals, "zones": zones, "arena_m": world["arena_m"] }).to_string())
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -423,7 +428,7 @@ mod tests {
         let text = r#"{"kind": "rover", "skills": ["drive_to", "stop"], "places": {"red_tent": {"x": 4.3, "y": 3.0, "yaw": 0.0}, "blue_tent": {"x": -4.0, "y": 3.3, "yaw": 1.57}},
                       "zones": [{"name": "fire_pit", "x": 4.0, "y": -3.0, "radius": 1.5}], "arena_m": 20}"#;
         let body = describe(text).unwrap();
-        assert_eq!(body.skill_names(), ["drive_to", "stop"]);
+        assert_eq!(body.skills, ["drive_to", "stop"]);
         assert_eq!(body.place_names(), ["red_tent", "blue_tent"]);
         assert_eq!((body.zones.len(), body.zones[0].radius, body.arena), (1, 1.5, Some(20.0)));
         let older = describe(r#"{"kind": "rover", "skills": [], "places": {}}"#).unwrap();

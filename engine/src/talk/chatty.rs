@@ -1,4 +1,4 @@
-//! Chatty mode: when Pebble keeps a conversation going, what it brings up when the Mind has nothing more, and when the
+//! Chatty mode: when Fren keeps a conversation going, what it brings up when the Mind has nothing more, and when the
 //! mode ends. The when is plain code, because the Mind can't be left to choose: asked on its own, it said the same line
 //! five times running and never once stayed quiet.
 
@@ -7,25 +7,31 @@ use std::time::Duration;
 
 use jiff::Zoned;
 use jiff::civil::Date;
+use ukoo_core::Message;
+use ukoo_core::contract;
+use ukoo_core::manners::{asked_in_a_row, minimal, short_in_a_row};
+use ukoo_core::research::Reading;
+use ukoo_core::skills::Switch;
 
-use crate::memory::when;
-use crate::mind;
-use crate::mind::skills::Switch;
 use crate::audio::speakers::Whose;
+use crate::memory::when;
 
-/// The setting that holds the name Pebble calls its owner by.
+/// The setting that holds the name Fren calls its owner by.
 pub const OWNER_NAME: &str = "owner_name";
-/// After a normal reply, speech that starts this soon is taken as meant for Pebble: as long as it listens when it
+/// After a normal reply, speech that starts this soon is taken as meant for Fren: as long as it listens when it
 /// isn't chatty. At 15 s, someone stopping to think lost the conversation.
 const REPLY_WINDOW: Duration = Duration::from_secs(30);
-// People start answering a moment before Pebble finishes. Before that, they weren't answering it. The clip Whisper gets
+// People start answering a moment before Fren finishes. Before that, they weren't answering it. The clip Whisper gets
 // starts 0.8 s ahead of the words, so 1.5 s here left only 0.7 s.
 const EARLY_ANSWER: Duration = Duration::from_secs(3);
+/// With a voice it doesn't know near, a piece too short to tell whose it is counts as a reply only if it starts this soon
+/// after Fren's line. The README has why 8 s.
+const QUICK_REPLY: Duration = Duration::from_secs(8);
 // Past this, "312 s after" says no more than "long after".
 const WORTH_COUNTING: Duration = Duration::from_secs(120);
-/// How long a line waits for an answer before Pebble calls.
+/// How long a line waits for an answer before Fren calls.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// How long a call waits before Pebble lets it go.
+/// How long a call waits before Fren lets it go.
 pub const CALL_WAIT: Duration = Duration::from_secs(20);
 /// Nothing is brought up twice in this many seconds.
 pub const NOT_AGAIN: i64 = 30 * DAY;
@@ -41,7 +47,7 @@ pub const QUESTIONS: [&str; 6] = [
 
 const HOUR: i64 = 60 * 60;
 const DAY: i64 = 24 * HOUR;
-// The quiet after its line before Pebble keeps the conversation going, at random so it doesn't feel like a clock.
+// The quiet after its line before Fren keeps the conversation going, at random so it doesn't feel like a clock.
 // After a question it leaves the room to answer that a beat does.
 const SOONEST: Duration = Duration::from_secs(3);
 const SOONEST_AFTER_ASKING: Duration = Duration::from_secs(8);
@@ -53,36 +59,120 @@ const DUE_WITHIN_DAYS: i64 = 3;
 const FRESH_FOR: Range<i64> = 6 * HOUR..14 * DAY;
 // It can't tell who's in the room, so these stay out of anything it says unprompted. A crude list: it will miss things.
 const PRIVATE: &[&str] = &[
-    "password", "passwords", "passcode", "pin", "secret", "secrets", "bank", "salary", "money", "debt", "debts", "loan",
-    "loans", "rent", "doctor", "hospital", "clinic", "sick", "ill", "illness", "allergic", "allergy", "pregnant",
-    "medicine", "medication", "surgery", "cancer", "diabetes", "therapy", "therapist", "divorce", "heartbreak", "breakup",
+    "password",
+    "passwords",
+    "passcode",
+    "pin",
+    "secret",
+    "secrets",
+    "bank",
+    "salary",
+    "money",
+    "debt",
+    "debts",
+    "loan",
+    "loans",
+    "rent",
+    "doctor",
+    "hospital",
+    "clinic",
+    "sick",
+    "ill",
+    "illness",
+    "allergic",
+    "allergy",
+    "pregnant",
+    "medicine",
+    "medication",
+    "surgery",
+    "cancer",
+    "diabetes",
+    "therapy",
+    "therapist",
+    "divorce",
+    "heartbreak",
+    "breakup",
 ];
+// A line of theirs of this many words or more that isn't a question is them telling something: in the Santa Barbara
+// corpus, friends only kept the other going after 55% of those, against 27% after three words or fewer.
+const TELLING: usize = 11;
 const GOODBYES: &[&str] = &[
-    "bye", "goodbye", "good bye", "see you", "see ya", "good night", "goodnight", "that's all", "thats all", "that's it",
-    "talk later", "talk to you later", "i'm done", "we're done",
+    "bye",
+    "goodbye",
+    "good bye",
+    "see you",
+    "see ya",
+    "good night",
+    "goodnight",
+    "that's all",
+    "thats all",
+    "that's it",
+    "talk later",
+    "talk to you later",
+    "i'm done",
+    "we're done",
 ];
 // A hello and nothing else: anything more is something of their own to follow.
 const HELLO: &[&str] = &[
-    "hi", "hey", "hello", "hiya", "yo", "sup", "howdy", "good", "morning", "afternoon", "evening", "night", "day", "today",
-    "weekend", "pebble", "you", "your", "there", "are", "was", "awake", "how", "how's", "hows", "it", "going", "doing",
-    "what's", "whats", "up", "i'm", "im", "back", "again", "bro",
+    "hi",
+    "hey",
+    "hello",
+    "hiya",
+    "yo",
+    "sup",
+    "howdy",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "night",
+    "day",
+    "today",
+    "weekend",
+    "fren",
+    "you",
+    "your",
+    "there",
+    "are",
+    "was",
+    "awake",
+    "how",
+    "how's",
+    "hows",
+    "it",
+    "going",
+    "doing",
+    "what's",
+    "whats",
+    "up",
+    "i'm",
+    "im",
+    "back",
+    "again",
+    "bro",
 ];
 // The Mind missed "You talk too much, stop bringing things up" in every skill test, and in chatty mode it has to work.
 const TURN_OFF: &[&str] = &[
-    "chatty mode off", "turn off chatty", "turn chatty off", "turn chatty mode off", "stop being chatty", "don't be chatty",
-    "stop starting conversations", "stop bringing things up", "you talk too much",
+    "chatty mode off",
+    "turn off chatty",
+    "turn chatty off",
+    "turn chatty mode off",
+    "stop being chatty",
+    "don't be chatty",
+    "stop starting conversations",
+    "stop bringing things up",
+    "you talk too much",
 ];
 // "Keep me company" is for the friend prompt, which answers it warmly and forgets the skill.
-const TURN_ON: &[&str] = &[
-    "be chatty", "chatty mode on", "turn on chatty", "turn chatty on", "turn chatty mode on", "do some chatty mode", "keep me company",
-];
+const TURN_ON: &[&str] =
+    &["be chatty", "chatty mode on", "turn on chatty", "turn chatty on", "turn chatty mode on", "do some chatty mode", "keep me company"];
 // Words that lose their capital once a name goes in front of them.
 const OPENERS: &[&str] = &[
-    "Did", "Do", "Does", "Have", "Has", "Hey", "How", "Is", "Are", "Was", "Were", "What", "What's", "When", "Where",
-    "Who", "Why", "Any", "Anything", "Can", "Could", "Will", "Would",
+    "Did", "Do", "Does", "Have", "Has", "Hey", "How", "Is", "Are", "Was", "Were", "What", "What's", "When", "Where", "Who", "Why", "Any",
+    "Anything", "Can", "Could", "Will", "Would",
 ];
 
-/// Chatty mode, while it's on: after each quiet spell Pebble keeps the conversation going, and when nobody answers, the
+/// Chatty mode, while it's on: after each quiet spell Fren keeps the conversation going, and when nobody answers, the
 /// mode ends.
 pub struct Chatty {
     /// Replaces the random wait and the night, for trying it out.
@@ -94,7 +184,7 @@ impl Chatty {
         Self { every }
     }
 
-    /// How long the quiet after Pebble's line lasts before it keeps the conversation going; `asked` if it was a question.
+    /// How long the quiet after Fren's line lasts before it keeps the conversation going; `asked` if it was a question.
     pub fn wait(&self, asked: bool, roll: u32) -> Duration {
         if let Some(every) = self.every {
             return every;
@@ -116,6 +206,10 @@ pub enum Topic {
     Fact { id: i64, text: String },
     /// An index into QUESTIONS.
     Question(usize),
+    /// A plan whose time went by without Fren hearing whether it happened, with its time as said: "did you?".
+    Plan { said: String, due: String },
+    /// A story research mode read and hasn't told yet.
+    Reading(Reading),
 }
 
 impl Topic {
@@ -124,6 +218,8 @@ impl Topic {
         match self {
             Topic::Fact { text, .. } => text,
             Topic::Question(i) => QUESTIONS[*i],
+            Topic::Plan { said, .. } => said,
+            Topic::Reading(reading) => &reading.title,
         }
     }
 }
@@ -133,9 +229,16 @@ pub fn asked_setting(question: usize) -> String {
     format!("question_{question}_asked")
 }
 
-/// What to bring up, if anything: a fact due soon, then one learned lately, then a question. `facts` are (id, text,
-/// when learned), newest first, without the ones raised lately; `asked` is when each question last went out.
+/// What to bring up with no news waiting, as the tests and evals ask.
+#[cfg(test)]
 pub fn pick(facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
+    pick_with(None, facts, asked, now, roll)
+}
+
+/// What to bring up, if anything: a fact due soon, then a story read lately and not told yet, then a fact learned lately,
+/// then a question. `facts` are (id, text, when learned), newest first, without the ones raised lately; `asked` is when
+/// each question last went out.
+pub fn pick_with(reading: Option<Reading>, facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
     let (at, today) = (now.timestamp().as_second(), now.date());
     let safe: Vec<&(i64, String, i64)> = facts.iter().filter(|(_, text, _)| !private(text)).collect();
     let topic = |fact: &(i64, String, i64)| Topic::Fact { id: fact.0, text: fact.1.clone() };
@@ -147,6 +250,9 @@ pub fn pick(facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, ro
     if let Some((_, fact)) = due {
         return Some(topic(fact));
     }
+    if let Some(reading) = reading {
+        return Some(Topic::Reading(reading));
+    }
     // A date still to come waits for its day: raised early, the Mind asks as if it had passed.
     let waits = |fact: &(i64, String, i64)| days_off(&fact.1, today).is_some_and(|days| days >= 0);
     let fresh = safe.iter().find(|fact| FRESH_FOR.contains(&(at - fact.2)) && !waits(fact));
@@ -155,9 +261,8 @@ pub fn pick(facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, ro
     if let Some(fact) = fresh.or_else(older) {
         return Some(topic(fact));
     }
-    let free: Vec<usize> = (0..QUESTIONS.len())
-        .filter(|&i| asked.get(i).copied().flatten().is_none_or(|last| at - last >= NOT_AGAIN))
-        .collect();
+    let free: Vec<usize> =
+        (0..QUESTIONS.len()).filter(|&i| asked.get(i).copied().flatten().is_none_or(|last| at - last >= NOT_AGAIN)).collect();
     (!free.is_empty()).then(|| Topic::Question(free[roll as usize % free.len()]))
 }
 
@@ -186,46 +291,68 @@ pub(crate) fn private(text: &str) -> bool {
 
 // Whole requests to say it again, as words. A question about what it meant ("What do you mean?") goes to the Mind.
 const REPEATS: &[&str] = &[
-    "what", "huh", "sorry", "pardon", "pardon me", "come again", "what was that", "what did you say", "what did you just say",
-    "what'd you say", "say that again", "say it again", "repeat", "repeat that", "repeat yourself", "can you repeat that",
-    "could you repeat that", "can you say that again", "could you say that again", "i didn't hear you", "i didn't hear that",
-    "i didn't catch that", "i didn't get that", "one more time",
+    "what",
+    "huh",
+    "sorry",
+    "pardon",
+    "pardon me",
+    "come again",
+    "what was that",
+    "what did you say",
+    "what did you just say",
+    "what'd you say",
+    "say that again",
+    "say it again",
+    "repeat",
+    "repeat that",
+    "repeat yourself",
+    "can you repeat that",
+    "could you repeat that",
+    "can you say that again",
+    "could you say that again",
+    "i didn't hear you",
+    "i didn't hear that",
+    "i didn't catch that",
+    "i didn't get that",
+    "one more time",
 ];
-// Words around such a request that don't change it: "Sorry, Pebble, what?"
-const BESIDE_A_REPEAT: &[&str] = &["pebble", "sorry", "please", "um", "uh", "hey", "oh", "ok", "okay", "wait"];
+// Words around such a request that don't change it: "Sorry, Fren, what?"
+const BESIDE_A_REPEAT: &[&str] = &["fren", "sorry", "please", "um", "uh", "hey", "oh", "ok", "okay", "wait"];
 
-/// Whether the words, all of them, ask Pebble to say again what it just said.
+/// Whether the words, all of them, ask Fren to say again what it just said.
 pub fn asks_to_repeat(text: &str) -> bool {
     let all = words(text);
     let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !BESIDE_A_REPEAT.contains(word)).collect();
     REPEATS.contains(&all.join(" ").as_str()) || (!core.is_empty() && REPEATS.contains(&core.join(" ").as_str()))
 }
 
-/// Whether the words call Pebble by name. "A pebble hit the windscreen" doesn't.
-pub fn names_pebble(text: &str) -> bool {
-    let (words, name) = (words(text), mind::NAME.to_lowercase());
-    words.iter().enumerate().any(|(i, word)| {
-        *word == name && !(i > 0 && matches!(words[i - 1].as_str(), "a" | "the" | "this" | "that" | "one" | "some"))
-    })
+// How Parakeet writes its name: "Fren" came back "friend" in 45 of 48 lines from 12 voices, and "Hey Fren" as "Hey
+// friend" in 24 of 24 (13 Nov). A bare "friend" is everyday talk, so it calls only after "hey".
+const HEARD_AS: &str = "friend";
+
+/// Whether the words call it: "Hey Fren" as Parakeet writes it, or its name spelled out.
+pub fn calls_it(text: &str) -> bool {
+    let (words, name) = (words(text), contract::NAME.to_lowercase());
+    words.contains(&name) || words.windows(2).any(|pair| pair[0] == "hey" && pair[1] == HEARD_AS)
 }
 
-/// Whether speech that began `began` ago and ended `ended` ago can be a reply to what Pebble finished saying `quiet` ago:
-/// it was still going when Pebble finished, it started not long before that, and it started soon enough after. Words
+/// Whether speech that began `began` ago and ended `ended` ago can be a reply to what Fren finished saying `quiet` ago:
+/// it was still going when Fren finished, it started not long before that, and it started soon enough after. Words
 /// said while the Mind was still writing are still waiting here when it's done.
 pub fn is_a_reply(began: Duration, ended: Duration, quiet: Duration) -> bool {
     ended <= quiet && began <= quiet + EARLY_ANSWER && quiet.saturating_sub(began) <= REPLY_WINDOW
 }
 
-/// A piece of speech heard while Pebble is awake, as the rules for what it answers see it.
+/// A piece of speech heard while Fren is awake, as the rules for what it answers see it.
 pub struct Piece {
     /// How long ago it began and ended.
     pub began: Duration,
     pub ended: Duration,
-    /// Said over Pebble, and it gave way.
+    /// Said over Fren, and it gave way.
     pub over: bool,
-    /// It names Pebble, or it's the first voice heard after someone called it.
+    /// It names Fren, or it's the first voice heard after someone called it.
     pub calls_it: bool,
-    /// Pebble's own voice, heard back.
+    /// Fren's own voice, heard back.
     pub own_voice: bool,
     pub whose: Whose,
 }
@@ -235,35 +362,49 @@ pub struct Piece {
 pub struct Floor {
     /// Everything said counts: awake, not chatty, and not quiet for long.
     pub open: bool,
-    /// A line of Pebble's is waiting for an answer.
+    /// A line of Fren's is waiting for an answer.
     pub awaited: bool,
-    /// Someone talked over Pebble's last line, and not to it.
+    /// Someone talked over Fren's last line, and not to it.
     pub talked_over: bool,
-    /// How long Pebble has been quiet.
+    /// How long Fren has been quiet.
     pub quiet: Duration,
+    /// A voice it doesn't know was heard lately: a song's, a TV's or someone else's.
+    pub strangers: bool,
 }
 
-/// Whether Pebble takes `piece` as a turn. Its name always counts; a voice it doesn't know never counts otherwise.
-pub fn for_pebble(piece: &Piece, floor: &Floor) -> bool {
-    let reply = || floor.awaited || piece.over || (!floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet));
-    (!piece.own_voice && piece.calls_it) || (piece.whose != Whose::Stranger && (floor.open || (!piece.own_voice && reply())))
-}
-
-/// What the screen says about speech that wasn't for Pebble, heard `quiet` after it last spoke.
-pub fn dropped(quiet: Duration, talked_over: bool, stranger: bool) -> String {
-    if stranger {
-        return "Heard a voice it doesn't know: dropped. Say \"Pebble\" to talk to it.".to_string();
+/// Whether Fren takes `piece` as a turn. Its name always counts; a voice it doesn't know never counts otherwise. While
+/// one is near, a piece too short to tell whose it is counts only if it was said over Fren or answers it quickly.
+pub fn is_for_it(piece: &Piece, floor: &Floor) -> bool {
+    if !piece.own_voice && piece.calls_it {
+        return true;
     }
-    let when = if talked_over {
-        "after someone talked over Pebble".to_string()
-    } else if quiet.is_zero() {
-        "while Pebble was talking".to_string()
-    } else if quiet > WORTH_COUNTING {
-        "long after Pebble last spoke".to_string()
+    if piece.whose == Whose::Stranger {
+        return false;
+    }
+    let reply = !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet);
+    if floor.strangers && piece.whose == Whose::Unsure {
+        let quick = reply && floor.quiet.saturating_sub(piece.began) <= QUICK_REPLY;
+        return !piece.own_voice && (piece.over || quick);
+    }
+    floor.open || (!piece.own_voice && (floor.awaited || piece.over || reply))
+}
+
+/// What the screen says about a piece of `whose` voice that wasn't for Fren, heard where `floor` says.
+pub fn dropped(floor: &Floor, whose: Whose) -> String {
+    if whose == Whose::Stranger {
+        return format!("Heard a voice it doesn't know: dropped. Say \"{}\" to talk to it.", contract::CALL);
+    }
+    let when = if floor.talked_over {
+        "after someone talked over Fren".to_string()
+    } else if floor.quiet.is_zero() {
+        "while Fren was talking".to_string()
+    } else if floor.quiet > WORTH_COUNTING {
+        "long after Fren last spoke".to_string()
     } else {
-        format!("{} s after Pebble last spoke", quiet.as_secs())
+        format!("{} s after Fren last spoke", floor.quiet.as_secs())
     };
-    format!("Heard someone {when}: dropped. Say \"Pebble\" to talk to it.")
+    let near = if floor.strangers { ", with other voices near" } else { "" };
+    format!("Heard someone {when}{near}: dropped. Say \"{}\" to talk to it.", contract::CALL)
 }
 
 /// What the words ask of chatty mode, if anything. The Mind has the skill for all the other ways of saying it, but with
@@ -287,7 +428,7 @@ pub fn about_chatting(text: &str) -> bool {
     })
 }
 
-/// Whether the words try to stop Pebble talking. These count from anyone, name or no name.
+/// Whether the words try to stop Fren talking. These count from anyone, name or no name.
 pub fn says_stop(text: &str) -> bool {
     let words = words(text);
     words.len() <= 4 && words.iter().any(|word| matches!(word.as_str(), "stop" | "wait" | "quiet" | "enough" | "hush" | "shut"))
@@ -299,20 +440,35 @@ pub fn is_goodbye(text: &str) -> bool {
     GOODBYES.iter().any(|goodbye| plain.contains(&format!(" {goodbye} ")))
 }
 
-/// Whether a reply is asked to end on one specific question, the way the reference speaker keeps a call going: in chatty mode unless
-/// Pebble's last two lines both did, since a question every time is an interview; outside it, only after a line of
-/// theirs that isn't a question, when Pebble's last one wasn't either.
-pub fn asks_back(chatty: bool, asked_in_a_row: usize, said: &str) -> bool {
-    !is_goodbye(said) && if chatty { asked_in_a_row < 2 } else { asked_in_a_row == 0 && !said.trim_end().ends_with('?') }
+/// The note that goes under their words, if any. Someone telling something at length is kept going, unless they asked
+/// anything in it or Fren's last two lines did only that: "Did you send it? Or you can…" got "Right.". Since v2.19,
+/// a few words right after a line of Fren's that asked nothing only kept it going, and get no note: friends asked back
+/// after 4 of 13 such lines in the Santa Barbara corpus, and Fren, told to, answered "Nice." with "Nice is a good
+/// start." and a question. Otherwise a reply ends on one specific question, the way the reference speaker keeps a call going: in
+/// chatty mode unless Fren's last two lines both did, since a question every time is an interview; outside it, only
+/// after a line of theirs that isn't a question, when Fren's last one wasn't either. A goodbye gets neither.
+pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static str> {
+    let question = said.trim_end().ends_with('?');
+    let telling = !said.contains('?') && said.split_whitespace().count() >= TELLING;
+    let asked = asked_in_a_row(history);
+    let kept_it_going = minimal(said) && asked == 0 && history.last().is_some_and(|m| m.role == "assistant");
+    let asks_back = if chatty { asked < 2 } else { asked == 0 && !question };
+    if is_goodbye(said) || kept_it_going {
+        None
+    } else if telling && short_in_a_row(history) < 2 {
+        Some(contract::KEEP_GOING)
+    } else {
+        asks_back.then_some(contract::ASK_BACK)
+    }
 }
 
-/// Whether the words are only a hello, leaving the start of the conversation to Pebble.
+/// Whether the words are only a hello, leaving the start of the conversation to Fren.
 pub fn is_hello(text: &str) -> bool {
     let words = words(text);
-    words.iter().all(|word| HELLO.contains(&word.as_str())) && words.iter().any(|word| word != "pebble")
+    words.iter().all(|word| HELLO.contains(&word.as_str())) && words.iter().any(|word| word != "fren")
 }
 
-/// The line again, called out to its owner by name when Pebble knows it.
+/// The line again, called out to its owner by name when Fren knows it.
 pub fn call_out(name: Option<&str>, line: &str) -> String {
     let Some(name) = name.filter(|name| !name.trim().is_empty()) else {
         return line.to_string();
@@ -329,6 +485,7 @@ pub fn call_out(name: Option<&str>, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use jiff::civil::date;
     use jiff::tz::TimeZone;
 
@@ -368,13 +525,45 @@ mod tests {
 
     #[test]
     fn asks_back_in_chatty_mode_and_now_and_then_outside_it() {
-        assert!(asks_back(true, 0, "I'm building a drone."));
-        assert!(asks_back(true, 1, "What do you think of drones?"));
-        assert!(!asks_back(true, 2, "I'm building a drone."));
-        assert!(!asks_back(true, 0, "Okay, bye!"));
-        assert!(asks_back(false, 0, "I'm building a drone."));
-        assert!(!asks_back(false, 1, "I'm building a drone."));
-        assert!(!asks_back(false, 0, "What do you think of drones?"));
+        let (ask, said) = (Some(contract::ASK_BACK), "I'm building a drone.");
+        assert_eq!(note(true, &[], said), ask);
+        assert_eq!(note(true, &replied(&["Why?"]), "What do you think of drones?"), ask);
+        assert_eq!(note(true, &replied(&["Why?", "How?"]), said), None);
+        assert_eq!(note(true, &[], "Okay, bye!"), None);
+        assert_eq!(note(false, &[], said), ask);
+        assert_eq!(note(false, &replied(&["Why?"]), said), None);
+        assert_eq!(note(false, &[], "What do you think of drones?"), None);
+    }
+
+    #[test]
+    fn keeps_them_going_while_they_tell_something() {
+        let telling = "So we got to the market and the whole place was flooded, stalls floating down the road.";
+        assert_eq!(note(false, &[], telling), Some(contract::KEEP_GOING));
+        let asked_twice = replied(&["What made you pick that one over the others?", "And how did your sister take it?"]);
+        assert_eq!(note(true, &asked_twice, telling), Some(contract::KEEP_GOING));
+        assert_eq!(note(false, &replied(&["Oh no.", "No way."]), telling), Some(contract::ASK_BACK), "its own turn after two");
+        assert_eq!(note(false, &replied(&["No way.", "Seriously?"]), telling), None);
+        assert_eq!(note(false, &[], "I was thinking we could go to the market tomorrow if it stops raining, what do you think?"), None);
+        let asked_first = "Did you send the text to my phone? Or you could put it in the chat like the first one.";
+        assert_eq!(note(false, &[], asked_first), Some(contract::ASK_BACK));
+        assert_eq!(note(false, &[], "Okay, I have to go now, my mum is calling me, talk to you later."), None);
+    }
+
+    #[test]
+    fn goes_on_after_a_few_words_of_theirs() {
+        let told = replied(&["Quantum computers could crack a lot of today's encryption."]);
+        assert_eq!(note(false, &told, "Nice."), None);
+        assert_eq!(note(true, &told, "Oh wow, cool."), None);
+        assert_eq!(note(true, &replied(&["Want to hear how?"]), "Yeah."), Some(contract::ASK_BACK), "an answer to its question");
+        assert_eq!(note(false, &told, "I'm building a drone."), Some(contract::ASK_BACK), "news of their own");
+        assert_eq!(note(false, &[], "Nice."), Some(contract::ASK_BACK), "nothing of Fren's before it");
+    }
+
+    /// A conversation in which Fren replied each of `says` in turn.
+    fn replied(says: &[&str]) -> Vec<Message> {
+        says.iter()
+            .flat_map(|say| [Message::user("Okay.".into()), Message::assistant(serde_json::json!({ "say": say, "do": [] }).to_string())])
+            .collect()
     }
 
     #[test]
@@ -387,6 +576,25 @@ mod tests {
             fact(3, "The demo is on 3 November.", long_ago),
         ];
         assert_eq!(pick(&facts, &[], &now, 0), Some(Topic::Fact { id: 3, text: facts[2].1.clone() }));
+    }
+
+    #[test]
+    fn news_comes_after_a_date_coming_up() {
+        let now = at(2, 10, 0);
+        let reading = Reading {
+            id: 4,
+            topic: "cricket".into(),
+            why: String::new(),
+            title: "A record chase".into(),
+            source: "Example".into(),
+            link: "https://example.com".into(),
+            note: "A side chased 400.".into(),
+            read_at: secs(&now) - HOUR,
+        };
+        let lately = [fact(1, "Grace is learning Python.", secs(&now) - DAY)];
+        assert_eq!(pick_with(Some(reading.clone()), &lately, &[], &now, 0), Some(Topic::Reading(reading.clone())));
+        let due = [fact(3, "The demo is on 3 November.", secs(&now) - 20 * DAY)];
+        assert!(matches!(pick_with(Some(reading), &due, &[], &now, 0), Some(Topic::Fact { id: 3, .. })));
     }
 
     #[test]
@@ -407,7 +615,7 @@ mod tests {
         assert!(matches!(pick(&just_said, &[], &now, 0), Some(Topic::Question(_))));
         let lately = fact(2, "Baraka is back from Mombasa.", secs(&now) - 2 * DAY);
         let stale = fact(1, "Grace is learning Python.", secs(&now) - 15 * DAY);
-        assert_eq!(pick(&[stale.clone()], &[], &now, 0), Some(Topic::Fact { id: 1, text: stale.1.clone() }));
+        assert_eq!(pick(std::slice::from_ref(&stale), &[], &now, 0), Some(Topic::Fact { id: 1, text: stale.1.clone() }));
         assert_eq!(pick(&[stale, lately.clone()], &[], &now, 0), Some(Topic::Fact { id: 2, text: lately.1 }));
     }
 
@@ -441,17 +649,18 @@ mod tests {
 
     #[test]
     fn hears_its_name_and_goodbyes() {
-        assert!(names_pebble("Pebble, what time is it?"));
-        assert!(names_pebble("What's the weather like, pebble?"));
-        assert!(!names_pebble("A pebble hit the windscreen on the highway."));
-        assert!(!names_pebble("We need more pebbles for the garden."));
-        assert!(!names_pebble("The people next door are loud tonight."));
+        assert!(calls_it("Hey friend, what time is it?"), "\"Hey Fren\" as Parakeet writes it");
+        assert!(calls_it("Hey, friend."));
+        assert!(calls_it("Fren, what time is it?"), "typed");
+        assert!(!calls_it("My friend is coming over later."));
+        assert!(!calls_it("What's the weather like, friend?"), "a bare friend is everyday talk");
+        assert!(!calls_it("The people next door are loud tonight."));
 
         assert!(says_stop("Stop!"));
         assert!(says_stop("Hold on, wait."));
         assert!(!says_stop("Wait until you see what the stop signs on the highway say."));
 
-        assert!(is_goodbye("Okay, bye Pebble."));
+        assert!(is_goodbye("Okay, bye Fren."));
         assert!(is_goodbye("Thanks, that's all for now."));
         assert!(is_goodbye("Talk to you later."));
         assert!(!is_goodbye("Be quiet, I'm on a call."));
@@ -460,10 +669,25 @@ mod tests {
 
     #[test]
     fn a_hello_is_nothing_of_their_own() {
-        for hello in ["Hi Pebble.", "Hey, good morning!", "Pebble, you there?", "How are you?", "What's up, bro?", "I'm back.", "Good evening Pebble, how's it going?"] {
+        for hello in [
+            "Hi Fren.",
+            "Hey, good morning!",
+            "Fren, you there?",
+            "How are you?",
+            "What's up, bro?",
+            "I'm back.",
+            "Good evening Fren, how's it going?",
+        ] {
             assert!(is_hello(hello), "{hello}");
         }
-        for theirs in ["What's the capital of Ethiopia?", "Hi Pebble, what did we talk about yesterday?", "I just got back from the gym.", "Pebble.", "Hey, show me a map of Nairobi.", ""] {
+        for theirs in [
+            "What's the capital of Ethiopia?",
+            "Hi Fren, what did we talk about yesterday?",
+            "I just got back from the gym.",
+            "Fren.",
+            "Hey, show me a map of Nairobi.",
+            "",
+        ] {
             assert!(!is_hello(theirs), "{theirs}");
         }
     }
@@ -471,7 +695,7 @@ mod tests {
     #[test]
     fn a_reply_comes_after_what_it_answers() {
         let secs = Duration::from_secs_f32;
-        assert!(is_a_reply(secs(2.0), secs(0.4), secs(5.0)), "3 s after Pebble finished");
+        assert!(is_a_reply(secs(2.0), secs(0.4), secs(5.0)), "3 s after Fren finished");
         assert!(is_a_reply(secs(3.0), secs(0.4), secs(2.0)), "starting just before it finished");
         assert!(is_a_reply(secs(4.5), secs(0.4), secs(2.0)), "a quick answer: the clip starts 0.8 s early");
         assert!(!is_a_reply(secs(6.0), secs(0.4), secs(2.0)), "well before it finished: the room, not an answer");
@@ -483,21 +707,43 @@ mod tests {
 
     #[test]
     fn says_why_it_dropped_something() {
-        let secs = Duration::from_secs;
-        assert!(dropped(secs(33), false, false).contains("33 s after Pebble last spoke"));
-        assert!(dropped(secs(0), false, false).contains("while Pebble was talking"));
-        assert!(dropped(secs(900), false, false).contains("long after"));
-        assert!(dropped(secs(5), true, false).contains("talked over"));
-        assert!(dropped(secs(5), false, true).contains("a voice it doesn't know"));
-        assert!(dropped(secs(33), false, false).ends_with("Say \"Pebble\" to talk to it."));
+        let quiet = |secs| Floor { open: false, awaited: false, talked_over: false, quiet: Duration::from_secs(secs), strangers: false };
+        assert!(dropped(&quiet(33), Whose::Unsure).contains("33 s after Fren last spoke"));
+        assert!(dropped(&quiet(0), Whose::Known).contains("while Fren was talking"));
+        assert!(dropped(&quiet(900), Whose::Known).contains("long after"));
+        assert!(dropped(&Floor { talked_over: true, ..quiet(5) }, Whose::Unsure).contains("talked over"));
+        assert!(dropped(&quiet(5), Whose::Stranger).contains("a voice it doesn't know"));
+        assert!(
+            dropped(&Floor { strangers: true, ..quiet(12) }, Whose::Unsure).contains("12 s after Fren last spoke, with other voices near")
+        );
+        assert!(dropped(&quiet(33), Whose::Unsure).ends_with("Say \"Hey Fren\" to talk to it."));
     }
 
     #[test]
     fn knows_when_it_is_asked_to_say_it_again() {
-        for asked in ["What?", "What did you say?", "Sorry, what?", "Sorry?", "Pebble, can you repeat that please?", "Come again?", "Say that again.", "I didn't catch that.", "Huh?", "What was that, Pebble?"] {
+        for asked in [
+            "What?",
+            "What did you say?",
+            "Sorry, what?",
+            "Sorry?",
+            "Fren, can you repeat that please?",
+            "Come again?",
+            "Say that again.",
+            "I didn't catch that.",
+            "Huh?",
+            "What was that, Fren?",
+        ] {
             assert!(asks_to_repeat(asked), "{asked}");
         }
-        for not in ["What do you mean?", "What? No way.", "What should I eat?", "Pebble.", "Sorry I'm late.", "Say something.", "Repeat after me: I am a robot."] {
+        for not in [
+            "What do you mean?",
+            "What? No way.",
+            "What should I eat?",
+            "Fren.",
+            "Sorry I'm late.",
+            "Say something.",
+            "Repeat after me: I am a robot.",
+        ] {
             assert!(!asks_to_repeat(not), "{not}");
         }
     }
@@ -506,27 +752,46 @@ mod tests {
     fn takes_turns_from_voices_it_knows() {
         let secs = Duration::from_secs_f32;
         let piece = |whose| Piece { began: secs(3.0), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose };
-        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0) };
-        assert!(for_pebble(&piece(Whose::Known), &open));
-        assert!(for_pebble(&piece(Whose::Unsure), &open), "too short to tell: as before the voice check");
-        assert!(!for_pebble(&piece(Whose::Stranger), &open), "a voice it doesn't know, mid-conversation");
-        // 9 Nov: a YouTube video began 17 s after Pebble's line and went on for 22 s.
+        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: false };
+        assert!(is_for_it(&piece(Whose::Known), &open));
+        assert!(is_for_it(&piece(Whose::Unsure), &open), "too short to tell: as before the voice check");
+        assert!(!is_for_it(&piece(Whose::Stranger), &open), "a voice it doesn't know, mid-conversation");
+        // 9 Nov: a YouTube video began 17 s after Fren's line and went on for 22 s.
         let video = Piece { began: secs(22.0), ..piece(Whose::Stranger) };
-        assert!(!for_pebble(&video, &Floor { quiet: secs(39.0), ..open }));
-        assert!(for_pebble(&Piece { calls_it: true, ..piece(Whose::Stranger) }, &open), "its name always counts");
+        assert!(!is_for_it(&video, &Floor { quiet: secs(39.0), ..open }));
+        assert!(is_for_it(&Piece { calls_it: true, ..piece(Whose::Stranger) }, &open), "its name always counts");
         let room = Floor { open: false, ..open };
-        assert!(!for_pebble(&Piece { calls_it: true, own_voice: true, ..piece(Whose::Unsure) }, &room), "its own voice saying its name");
-        assert!(for_pebble(&piece(Whose::Known), &room), "a reply 2 s after its line");
-        assert!(!for_pebble(&piece(Whose::Stranger), &room));
-        assert!(!for_pebble(&piece(Whose::Known), &Floor { quiet: secs(40.0), ..room }), "long after its line it needs its name");
-        assert!(for_pebble(&piece(Whose::Known), &Floor { awaited: true, ..room }));
-        assert!(!for_pebble(&piece(Whose::Stranger), &Floor { awaited: true, ..room }), "a TV can't answer a line of Pebble's");
+        assert!(!is_for_it(&Piece { calls_it: true, own_voice: true, ..piece(Whose::Unsure) }, &room), "its own voice saying its name");
+        assert!(is_for_it(&piece(Whose::Known), &room), "a reply 2 s after its line");
+        assert!(!is_for_it(&piece(Whose::Stranger), &room));
+        assert!(!is_for_it(&piece(Whose::Known), &Floor { quiet: secs(40.0), ..room }), "long after its line it needs its name");
+        assert!(is_for_it(&piece(Whose::Known), &Floor { awaited: true, ..room }));
+        assert!(!is_for_it(&piece(Whose::Stranger), &Floor { awaited: true, ..room }), "a TV can't answer a line of Fren's");
+    }
+
+    #[test]
+    fn with_other_voices_near_a_short_piece_needs_its_name_or_a_quick_answer() {
+        let secs = Duration::from_secs_f32;
+        // 1 s long, too short to tell whose: a sung line, a TV's scrap, or the owner's "Okay."
+        let short = Piece { began: secs(1.5), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose: Whose::Unsure };
+        let near = Floor { open: true, awaited: false, talked_over: false, quiet: secs(7.5), strangers: true };
+        let later = Floor { quiet: secs(21.5), ..near };
+        assert!(is_for_it(&short, &near), "begun 6 s after its line");
+        assert!(!is_for_it(&short, &later), "begun 20 s after: likelier the song than an answer");
+        assert!(is_for_it(&short, &Floor { strangers: false, ..later }), "with no other voice near, as before");
+        assert!(!is_for_it(&short, &Floor { awaited: true, ..later }), "not even while a line of Fren's waits");
+        assert!(is_for_it(&Piece { calls_it: true, ..short }, &later), "its name always counts");
+        assert!(is_for_it(&Piece { over: true, ..short }, &Floor { quiet: secs(0.0), ..near }), "said over it, and it gave way");
+        assert!(!is_for_it(&short, &Floor { talked_over: true, ..near }), "after someone talked over its line");
+        assert!(!is_for_it(&Piece { own_voice: true, ..short }, &near), "its own voice heard back");
+        let known = Piece { began: secs(3.5), whose: Whose::Known, ..short };
+        assert!(is_for_it(&known, &later), "a voice it knows, long enough to tell, as before");
     }
 
     #[test]
     fn hears_being_asked_to_be_chatty() {
         assert_eq!(asked_for("Be chatty today."), Some(Switch::On));
-        assert_eq!(asked_for("Pebble, turn on chatty mode."), Some(Switch::On));
+        assert_eq!(asked_for("Fren, turn on chatty mode."), Some(Switch::On));
         assert_eq!(asked_for("Don't be chatty."), Some(Switch::Off));
         assert_eq!(asked_for("Turn chatty mode off."), Some(Switch::Off));
         assert_eq!(asked_for("What's chatty mode?"), None);

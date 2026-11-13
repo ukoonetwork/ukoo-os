@@ -16,10 +16,30 @@ const LAST_TIME: &[&str] =
     &["last time", "last conversation", "last chat", "we last talked", "we last spoke", "last we talked", "last we spoke"];
 const TODAY: &[&str] = &["today", "this morning", "this afternoon", "this evening", "tonight"];
 const LOOKING_BACK: &[&str] = &[
-    "did", "was", "were", "had", "said", "told", "talked", "spoke", "asked", "mentioned", "discussed", "decided",
-    "agreed", "promised", "planned", "happened", "went", "earlier", "remember", "remind", "recall", "forgot",
+    "did",
+    "was",
+    "were",
+    "had",
+    "said",
+    "told",
+    "talked",
+    "spoke",
+    "asked",
+    "mentioned",
+    "discussed",
+    "decided",
+    "agreed",
+    "promised",
+    "planned",
+    "happened",
+    "went",
+    "earlier",
+    "remember",
+    "remind",
+    "recall",
+    "forgot",
 ];
-const WEEKDAYS: [(&str, Weekday); 7] = [
+pub(crate) const WEEKDAYS: [(&str, Weekday); 7] = [
     ("monday", Weekday::Monday),
     ("tuesday", Weekday::Tuesday),
     ("wednesday", Weekday::Wednesday),
@@ -28,10 +48,8 @@ const WEEKDAYS: [(&str, Weekday); 7] = [
     ("saturday", Weekday::Saturday),
     ("sunday", Weekday::Sunday),
 ];
-const MONTHS: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
-    "december",
-];
+const MONTHS: [&str; 12] =
+    ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /// Finds time words such as "yesterday", "on Monday", "last week" or "on 12 October" and the days they mean.
 /// Words that point ahead ("next Monday", a date still to come) are not memories, so they give nothing.
@@ -39,8 +57,7 @@ const MONTHS: [&str; 12] = [
 /// sentence looks back, so "How are you today?" and "Is she coming on Friday?" give nothing.
 pub fn asked(text: &str, today: Date) -> Option<Asked> {
     let text = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> =
-        text.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect();
     let has = |phrase: &str| {
         let phrase: Vec<&str> = phrase.split(' ').collect();
         words.windows(phrase.len()).any(|w| w == phrase.as_slice())
@@ -69,10 +86,7 @@ pub fn asked(text: &str, today: Date) -> Option<Asked> {
 
     let monday = today.checked_sub(i64::from(today.weekday().to_monday_zero_offset()).days()).ok()?;
     if has("last week") {
-        return Some(Asked::Days {
-            first: monday.checked_sub(7.days()).ok()?,
-            last: monday.checked_sub(1.days()).ok()?,
-        });
+        return Some(Asked::Days { first: monday.checked_sub(7.days()).ok()?, last: monday.checked_sub(1.days()).ok()? });
     }
     if looks_back && has("this week") {
         return Some(Asked::Days { first: monday, last: today });
@@ -376,10 +390,7 @@ mod tests {
         assert_eq!(dated("Last Wednesday, then."), "Last Wednesday (Wednesday 21 October), then.");
         assert_eq!(dated("See you this coming Friday!"), "See you this coming Friday (Friday 30 October)!");
         assert_eq!(dated("the day after tomorrow"), "the day after tomorrow (Friday 30 October)");
-        assert_eq!(
-            dated("Yesterday and last night"),
-            "Yesterday (Tuesday 27 October) and last night (Tuesday 27 October)"
-        );
+        assert_eq!(dated("Yesterday and last night"), "Yesterday (Tuesday 27 October) and last night (Tuesday 27 October)");
         assert_eq!(dated("Wanjiru is coming on Friday."), "Wanjiru is coming on Friday.");
     }
 

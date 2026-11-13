@@ -1,4 +1,4 @@
-//! The line after Pebble's once a quiet spell follows: one more beat outside chatty mode, and in it the line that keeps
+//! The line after Fren's once a quiet spell follows: one more beat outside chatty mode, and in it the line that keeps
 //! the conversation going. Only the timing lives here; the chat loop asks it what to do.
 
 use std::time::{Duration, Instant};
@@ -13,14 +13,14 @@ const TOO_LATE: Duration = Duration::from_secs(3);
 const RECHECK: Duration = Duration::from_millis(250);
 
 pub struct Beat {
-    /// Pebble's line was a question.
+    /// Fren's line was a question.
     pub asked: bool,
     /// Chatty mode's line, which keeps the conversation going and is never too late.
     pub keeps_going: bool,
     wait: Duration,
     /// When it next looks.
     pub at: Instant,
-    /// When speech that wasn't for Pebble last ended: the quiet counts from there.
+    /// When speech that wasn't for Fren last ended: the quiet counts from there.
     others_ended: Option<Instant>,
 }
 
@@ -33,7 +33,7 @@ pub enum Step {
 }
 
 impl Beat {
-    /// The beat after a line of Pebble's that finished being written at `now`.
+    /// The beat after a line of Fren's that finished being written at `now`.
     pub fn after(now: Instant, asked: bool, chatty: Option<&Chatty>, roll: u32) -> Self {
         let wait = match chatty {
             Some(chatty) => chatty.wait(asked, roll),
@@ -43,7 +43,7 @@ impl Beat {
         Self { asked, keeps_going: chatty.is_some(), wait, at: now + wait, others_ended: None }
     }
 
-    /// What to do at `now`, with Pebble quiet for `quiet` and someone talking or not. Waiting moves `at`.
+    /// What to do at `now`, with Fren quiet for `quiet` and someone talking or not. Waiting moves `at`.
     pub fn step(&mut self, now: Instant, quiet: Duration, talking: bool) -> Step {
         let quiet = self.others_ended.map_or(quiet, |ended| quiet.min(now.saturating_duration_since(ended)));
         if !self.keeps_going && quiet > self.wait + TOO_LATE {
@@ -56,7 +56,7 @@ impl Beat {
         }
     }
 
-    /// Something that wasn't a turn for Pebble ended at `now`: talk in the room, or typing on the page. That isn't a quiet
+    /// Something that wasn't a turn for Fren ended at `now`: talk in the room, or typing on the page. That isn't a quiet
     /// spell to fill, so a beat lets it go; chatty mode waits for a new quiet spell after it, of a new length.
     pub fn held_up(self, now: Instant, chatty: Option<&Chatty>, roll: u32) -> Option<Self> {
         let chatty = chatty.filter(|_| self.keeps_going)?;
@@ -76,7 +76,7 @@ mod tests {
         let now = Instant::now();
         let mut beat = Beat::after(now, false, None, 0);
         assert_eq!(beat.at, now + 5 * S);
-        // Pebble was still talking for 2 of those seconds, so the quiet has 2 to go.
+        // Fren was still talking for 2 of those seconds, so the quiet has 2 to go.
         assert_eq!(beat.step(now + 5 * S, 3 * S, false), Step::Wait);
         assert_eq!(beat.at, now + 7 * S);
         assert_eq!(beat.step(now + 7 * S, 5 * S, false), Step::Go);
@@ -110,7 +110,7 @@ mod tests {
         let now = Instant::now();
         let chatty = Chatty::new(Some(4 * S));
         let line = Beat::after(now, false, Some(&chatty), 0);
-        // Someone else talked until 10 s after Pebble's line: the quiet starts again from there.
+        // Someone else talked until 10 s after Fren's line: the quiet starts again from there.
         let mut line = line.held_up(now + 10 * S, Some(&chatty), 0).unwrap();
         assert_eq!(line.at, now + 14 * S);
         assert_eq!(line.step(now + 12 * S, 12 * S, false), Step::Wait);

@@ -1,10 +1,10 @@
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
+use ukoo_core::text::{adds_nothing, same};
 
 use crate::memory::store::{EMBEDDER, Memory, MemoryId, Store};
 use crate::memory::when::{self, Asked};
@@ -15,16 +15,6 @@ pub const MOST: usize = 2;
 // Two pieces of one conversation can answer one question: Baraka's return and the pilau for him.
 const MOST_FROM_ONE: usize = 2;
 const MOST_WORDS: usize = 20;
-// Words that say nothing about what a memory is about, left out when two are compared.
-const FILLER: &[&str] = &[
-    "person", "pebble", "they", "their", "them", "this", "that", "with", "from", "about", "also", "have", "been", "were",
-    "what", "when", "which", "said", "talked", "mentioned", "discussed",
-];
-// Short words that say nothing about what a memory is about, beside FILLER, for pieces too short for `same`.
-const SMALL: &[&str] = &[
-    "the", "and", "for", "are", "was", "has", "had", "not", "but", "you", "she", "him", "her", "his", "its", "our", "who",
-    "how", "why", "did", "got", "too", "can", "all", "any", "now", "told", "noted", "asked",
-];
 // Right answers scored 0.38 to 0.75 in tests; small talk scored 0.02 to 0.17 against summary sentences
 // and up to 0.33 against short facts.
 const MIN_SCORE: f32 = 0.30;
@@ -138,9 +128,7 @@ pub async fn recall(store: &Store, ollama: &Client, embedder: &str, request: &Re
     check_embedder(store, embedder)?;
     let asked = when::asked(request.question, now.date());
     let window = match asked {
-        Some(Asked::Days { first, last }) => {
-            Some((day_start(first, now.time_zone())?, day_start(last.tomorrow()?, now.time_zone())?))
-        }
+        Some(Asked::Days { first, last }) => Some((day_start(first, now.time_zone())?, day_start(last.tomorrow()?, now.time_zone())?)),
         Some(Asked::LastTime) => store.last_conversation(request.current)?.map(|(from, to)| (from, to + 1)),
         None => None,
     };
@@ -245,39 +233,10 @@ fn line(scored: &Scored, now: &Zoned) -> String {
     match scored.id {
         MemoryId::Fact(_) => text,
         MemoryId::Conversation(_) => {
-            let day = Timestamp::from_second(scored.from)
-                .map_or(now.date(), |t| t.to_zoned(now.time_zone().clone()).date());
+            let day = Timestamp::from_second(scored.from).map_or(now.date(), |t| t.to_zoned(now.time_zone().clone()).date());
             format!("{}: {text}", label(day, now.date()))
         }
     }
-}
-
-/// Whether two pieces say the same: at least three words in common, most of the shorter one's. A fact and the summary
-/// sentence it came from are seldom word for word ("likes beans, chapati…", "listed … beans, chapati…").
-pub(crate) fn same(a: &str, b: &str) -> bool {
-    let words = |text: &str| -> HashSet<String> {
-        text.split(|c: char| !c.is_alphanumeric() && c != '\'')
-            .map(str::to_lowercase)
-            .filter(|word| word.len() >= 4 && !FILLER.contains(&word.as_str()))
-            .collect()
-    };
-    let (a, b) = (words(a), words(b));
-    let shared = a.intersection(&b).count();
-    shared >= 3 && shared * 2 >= a.len().min(b.len())
-}
-
-/// Whether every word that says what `piece` is about is already in `given`. A short fact and the summary sentence it
-/// came from ("The zip on the red tent is broken") share too few long words for `same`, and filled both of a message's
-/// places on 10 Nov.
-fn adds_nothing(piece: &str, given: &str) -> bool {
-    let words = |text: &str| -> HashSet<String> {
-        text.split(|c: char| !c.is_alphanumeric() && c != '\'')
-            .map(str::to_lowercase)
-            .filter(|word| (word.len() >= 3 || word.chars().any(|c| c.is_ascii_digit())) && !FILLER.contains(&word.as_str()) && !SMALL.contains(&word.as_str()))
-            .collect()
-    };
-    let piece = words(piece);
-    !piece.is_empty() && piece.is_subset(&words(given))
 }
 
 /// "Yesterday (27 Oct)", the way a person says when something was.
@@ -330,6 +289,7 @@ pub fn unit(mut v: Vec<f32>) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use jiff::civil::date;
 
     fn memory(id: MemoryId, from: i64, vector: [f32; 2]) -> Memory {
@@ -377,10 +337,6 @@ mod tests {
             fact(3, "The generator needs oil every fifty hours", [0.8, 0.6]),
         ];
         assert_eq!(picked(memories, &[1.0, 0.0], None), ["f1", "f3"]);
-        assert!(adds_nothing("They told Pebble the zip on the red tent is broken.", "The zip on the red tent is broken"));
-        assert!(!adds_nothing("The blue tent is broken", "The red tent is broken"));
-        assert!(!adds_nothing("The demo moved to 13 November", "The demo moved to 12 November"));
-        assert!(!adds_nothing("Baraka loves pilau but hates rice", "Baraka loves pilau"));
     }
 
     #[test]
@@ -401,22 +357,10 @@ mod tests {
         let reworded = ["Yesterday (9 Nov): Baraka is getting back from Mombasa on Saturday.".to_string()];
         assert_eq!(picked_of(memories(), &query, None, MOST, &reworded), ["f2", "f3"]);
         // f4 is too far behind the best, even with the best already read.
-        let all_but_f4 = ["Baraka gets back from Mombasa on Saturday.", "Baraka loves pilau.", "The generator needs oil every fifty hours."].map(String::from);
+        let all_but_f4 =
+            ["Baraka gets back from Mombasa on Saturday.", "Baraka loves pilau.", "The generator needs oil every fifty hours."]
+                .map(String::from);
         assert!(picked_of(memories(), &query, None, MOST, &all_but_f4).is_empty());
-    }
-
-    #[test]
-    fn a_fact_and_its_summary_sentence_are_the_same() {
-        assert!(same("The person likes beans, chapati, rice, and beef", "The person listed their preferences as beans, chapati, rice, and beef"));
-        assert!(same(
-            "The person works at Surrey and is dealing with a client's inquiries about APIs",
-            "The person talked about feeling overwhelmed with work at Surrey and a client's inquiries about APIs"
-        ));
-        assert!(!same(
-            "The person also mentioned receiving a visa response and considering attending DevCon in India",
-            "Told jokes, explained a Sherlock Holmes story, and discussed visa and DevCon plans"
-        ));
-        assert!(!same("Amara is working on the mind and brain for the drones", "Amara has been building a solar water pump since February"));
     }
 
     #[test]
@@ -579,6 +523,12 @@ mod tests {
             }
         }
         let per = |n: usize| n as f64 / lines.len().max(1) as f64;
-        println!("{} lines: memories a message {:.2} at 2, {:.2} at 3, {:.2} at 5", lines.len(), per(carried[0]), per(carried[1]), per(carried[2]));
+        println!(
+            "{} lines: memories a message {:.2} at 2, {:.2} at 3, {:.2} at 5",
+            lines.len(),
+            per(carried[0]),
+            per(carried[1]),
+            per(carried[2])
+        );
     }
 }

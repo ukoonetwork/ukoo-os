@@ -1,4 +1,4 @@
-//! How Pebble's voice rises and falls. Kokoro's voice is sung again one vibration at a time (TD-PSOLA): lower, with
+//! How Fren's voice rises and falls. Kokoro's voice is sung again one vibration at a time (TD-PSOLA): lower, with
 //! part of its rise and fall, held steady. Only the melody changes and nothing is added, so it sounds calm and like
 //! neither a man nor a woman without grating: ring modulation, a vocoder's buzz and metal echoes all hurt the ear.
 //! Each clause ends the way its punctuation says, since flattening Kokoro's melody flattened that too, and Kokoro
@@ -18,7 +18,7 @@ pub(crate) struct Melody {
     ramp: f32,
 }
 
-/// Pebble's voice, picked by ear: four rounds of samples for the voice, one for its endings.
+/// Fren's voice, picked by ear: four rounds of samples for the voice, one for its endings.
 pub(crate) const CALM: Melody = Melody { keep: 0.35, shift: -4.0, smooth: 60.0, ramp: 550.0 };
 
 // The autocorrelation peaks at least this high in voiced speech.
@@ -258,7 +258,8 @@ impl Biquad {
         let w = TAU * hz / rate;
         let (cos, alpha) = (w.cos(), w.sin() / (2.0 * FRAC_1_SQRT_2));
         let a0 = 1.0 + alpha;
-        let b = if low_pass { [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0] } else { [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0] };
+        let b =
+            if low_pass { [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0] } else { [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0] };
         Biquad { b: b.map(|v| v / a0), a: [-2.0 * cos / a0, (1.0 - alpha) / a0], x: [0.0; 2], y: [0.0; 2] }
     }
 
@@ -368,7 +369,9 @@ mod tests {
         let mut voice = vowel(1.2, |_| 200.0);
         voice.extend(vec![0.0; (0.15 * rate) as usize]);
         let at = |x: &[f32], from: f32, to: f32| pitch(&x[(from * rate) as usize..(to * rate) as usize]);
-        for (ending, low, high) in [(Ending::Question, 4.0, 7.0), (Ending::Statement, -6.0, -3.0), (Ending::Pause, 1.0, 3.0), (Ending::Open, -1.0, 1.0)] {
+        for (ending, low, high) in
+            [(Ending::Question, 4.0, 7.0), (Ending::Statement, -6.0, -3.0), (Ending::Pause, 1.0, 3.0), (Ending::Open, -1.0, 1.0)]
+        {
             let sung = CALM.apply(&voice, RATE, ending);
             let moved = 12.0 * (at(&sung, 1.04, 1.16) / at(&sung, 0.2, 0.5)).log2();
             assert!((low..=high).contains(&moved), "{ending:?} ended {moved:+.1} semitones from the middle");

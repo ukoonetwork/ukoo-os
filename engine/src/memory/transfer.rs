@@ -1,5 +1,5 @@
 //! Moving a mind between Macs (MEMORY-PRIVACY.md, section 6): `export` writes the whole memory to one file, and `import`
-//! fills an empty memory from one. Both run only while Pebble is stopped.
+//! fills an empty memory from one. Both run only while Fren is stopped.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
+use ukoo_core::contract;
 
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::vault::{self, Files, MemoryKey, STAGING};
-use crate::mind;
 
 /// An export's layout. A newer one is refused rather than guessed at.
 const FORMAT: &str = "1";
@@ -70,7 +70,7 @@ fn write_export(store: &Store, files: &Files) -> Result<Summary> {
         }
         let about = [
             ("format", FORMAT.to_string()),
-            ("robot", mind::NAME.to_lowercase()),
+            ("robot", contract::NAME.to_lowercase()),
             ("exported_at", Timestamp::now().as_second().to_string()),
             ("ukoo", env!("CARGO_PKG_VERSION").to_string()),
             ("conversations", conversations.to_string()),
@@ -85,7 +85,7 @@ fn write_export(store: &Store, files: &Files) -> Result<Summary> {
     Ok(Summary { conversations, facts, speech, keyword_files: keywords.len() })
 }
 
-/// The keyword recordings, the detectors and the examples heard since (keywords/heard/pebble/…), by the names an import
+/// The keyword recordings, the detectors and the examples heard since (keywords/heard/call/…), by the names an import
 /// accepts.
 pub fn keyword_files(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
@@ -107,16 +107,21 @@ pub fn keyword_files(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Whether a name is one Pebble gives the files beside its memory: speech/c12/t34.wav or .json, and keyword recordings,
+/// Whether a name is one Fren gives the files beside its memory: speech/c12/t34.wav or .json, and keyword recordings,
 /// detectors with the weights a retrain starts from, and examples, such as keywords/stop.wav, keywords/detector.pt or
-/// keywords/heard/pebble/1.wav. An import writes nothing else, so a crafted export can't write elsewhere.
+/// keywords/heard/call/1.wav. An import writes nothing else, so a crafted export can't write elsewhere.
 fn allowed(name: &str) -> bool {
-    let numbered = |part: &str, prefix: char| part.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let numbered =
+        |part: &str, prefix: char| part.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     // Never "..", nor hidden.
-    let plain = |part: &str| part.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b));
+    let plain = |part: &str| {
+        part.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+    };
     match name.split('/').collect::<Vec<_>>().as_slice() {
         [SPEECH, conversation, file] => {
-            numbered(conversation, 'c') && file.rsplit_once('.').is_some_and(|(stem, kind)| numbered(stem, 't') && (kind == "wav" || kind == "json"))
+            numbered(conversation, 'c')
+                && file.rsplit_once('.').is_some_and(|(stem, kind)| numbered(stem, 't') && (kind == "wav" || kind == "json"))
         }
         [KEYWORDS, folders @ .., file] if folders.len() <= 2 => {
             folders.iter().all(|folder| plain(folder)) && plain(file) && [".wav", ".onnx", ".pt"].iter().any(|kind| file.ends_with(kind))
@@ -143,7 +148,7 @@ pub fn is_plain(from: &Path) -> Result<bool> {
 }
 
 /// Fills an empty memory from an export, under `key`, this Mac's. The new memory and its files are built beside the old
-/// ones and swapped in once all of it is written, so a failed import leaves nothing behind. Pebble mustn't be running,
+/// ones and swapped in once all of it is written, so a failed import leaves nothing behind. Fren mustn't be running,
 /// and the memory must be closed.
 pub fn import(db: &Path, from: &Path, passphrase: Option<&str>, key: Option<&MemoryKey>) -> Result<Summary> {
     let folder = db.parent().context("the memory file has no folder")?;
@@ -152,7 +157,7 @@ pub fn import(db: &Path, from: &Path, passphrase: Option<&str>, key: Option<&Mem
             is_empty(&Store::open_with(db, key)?)?,
             "{} already remembers things here, and an import fills an empty memory: export this one first if it's wanted, \
              then `ukoo memory forget everything`",
-            mind::NAME
+            contract::NAME
         );
     }
     clear_staging(db, folder)?;
@@ -188,9 +193,10 @@ fn build(staging: &Path, folder: &Path, from: &Path, passphrase: Option<&str>, k
         .and_then(|_| conn.query_row("SELECT value FROM import.export WHERE name = 'format'", [], |r| r.get(0)))
         .map_err(|_| anyhow!("{} doesn't open as an export: the passphrase is wrong, or it isn't one", from.display()))?;
     ensure!(format == FORMAT, "{} was exported by a newer ukoo (format {format}); update ukoo-engine", from.display());
-    let names: Vec<String> = conn.prepare("SELECT path FROM import.files")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let names: Vec<String> =
+        conn.prepare("SELECT path FROM import.files")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     if let Some(name) = names.iter().find(|name| !allowed(name)) {
-        bail!("{} holds a file Pebble wouldn't make, {name:?}", from.display());
+        bail!("{} holds a file Fren wouldn't make, {name:?}", from.display());
     }
 
     conn.query_row("SELECT sqlcipher_export('main', 'import')", [], |_| Ok(()))?;
@@ -251,6 +257,7 @@ fn swap_in(db: &Path, folder: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::memory::store::Speaker;
     use crate::memory::vault::{FakeKeys, Keys, holds, test_folder};
 
@@ -268,9 +275,9 @@ mod tests {
         speech::keep(&store, c, turn, &[0.25; 16_000]).unwrap();
         let sound = store.speech_of(c).unwrap().join(format!("t{turn}.wav"));
         store.files().unwrap().write(&sound.with_extension("json"), br#"{"label": "Baraka's birthday is on the ninth."}"#).unwrap();
-        fs::create_dir_all(folder.join(KEYWORDS).join("heard/pebble")).unwrap();
+        fs::create_dir_all(folder.join(KEYWORDS).join("heard/call")).unwrap();
         fs::write(folder.join(KEYWORDS).join("stop.wav"), b"RIFF stop").unwrap();
-        store.files().unwrap().write(&folder.join(KEYWORDS).join("heard/pebble/1.wav"), b"RIFF pebble").unwrap();
+        store.files().unwrap().write(&folder.join(KEYWORDS).join("heard/call/1.wav"), b"RIFF call").unwrap();
         (db, store)
     }
 
@@ -285,7 +292,7 @@ mod tests {
     #[test]
     fn a_mind_moves_through_an_export() {
         let (from, store) = memory("export-from");
-        let file = from.with_file_name("pebble.ukoo");
+        let file = from.with_file_name("export.ukoo");
         let exported = export(&store, &file, Some("four random words here")).unwrap();
         assert_eq!(exported, Summary { conversations: 1, facts: 1, speech: 1, keyword_files: 2 });
         assert!(export(&store, &file, None).is_err(), "never over a file that's there");
@@ -303,9 +310,9 @@ mod tests {
         let kept = speech::newest_first(&store).unwrap();
         assert!(kept[0].sound().unwrap().iter().all(|&x| (x - 0.25).abs() < 1e-3), "sealed again under this Mac's key");
         assert_eq!(fs::read(db.with_file_name(KEYWORDS).join("stop.wav")).unwrap(), b"RIFF stop", "plain as it was");
-        let heard = db.with_file_name(KEYWORDS).join("heard/pebble/1.wav");
+        let heard = db.with_file_name(KEYWORDS).join("heard/call/1.wav");
         assert!(vault::is_sealed(&fs::read(&heard).unwrap()), "sealed as it was, under this Mac's key");
-        assert_eq!(store.files().unwrap().read(&heard).unwrap(), b"RIFF pebble");
+        assert_eq!(store.files().unwrap().read(&heard).unwrap(), b"RIFF call");
         drop(store);
         assert!(import(&db, &file, Some("four random words here"), key.as_ref()).is_err(), "only into an empty memory");
         fs::remove_dir_all(from.parent().unwrap()).ok();
@@ -315,7 +322,7 @@ mod tests {
     #[test]
     fn a_plain_export_opens_in_any_sqlite_tool() {
         let (from, store) = memory("plain-from");
-        let file = from.with_file_name("pebble.sqlite");
+        let file = from.with_file_name("export.sqlite");
         export(&store, &file, None).unwrap();
         drop(store);
         assert!(is_plain(&file).unwrap());
@@ -324,7 +331,7 @@ mod tests {
         assert_eq!(files, 4, "the sound, its label, the keyword recording and an example heard since");
         let sealed: i64 = conn.query_row("SELECT SUM(sealed) FROM files", [], |r| r.get(0)).unwrap();
         assert_eq!(sealed, 3, "all but the keyword recording were sealed");
-        assert!(holds(&file, "RIFF pebble"), "unsealed in the export");
+        assert!(holds(&file, "RIFF call"), "unsealed in the export");
         let format: String = conn.query_row("SELECT value FROM export WHERE name = 'format'", [], |r| r.get(0)).unwrap();
         assert_eq!(format, FORMAT);
         drop(conn);
@@ -335,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn an_import_writes_only_the_files_pebble_makes() {
+    fn an_import_writes_only_the_files_ukoo_makes() {
         for name in [
             "speech/c12/t34.wav",
             "speech/c12/t34.json",
@@ -365,7 +372,10 @@ mod tests {
         let file = from.with_file_name("crafted.sqlite");
         export(&store, &file, None).unwrap();
         drop(store);
-        Connection::open(&file).unwrap().execute("INSERT INTO files (path, bytes, sealed) VALUES ('../escaped.wav', x'00', 0)", []).unwrap();
+        Connection::open(&file)
+            .unwrap()
+            .execute("INSERT INTO files (path, bytes, sealed) VALUES ('../escaped.wav', x'00', 0)", [])
+            .unwrap();
         let (db, keys) = empty("crafted-to");
         assert!(format!("{:#}", import(&db, &file, None, keys.get().unwrap().as_ref()).unwrap_err()).contains("escaped"));
         assert!(!db.parent().unwrap().parent().unwrap().join("escaped.wav").exists());

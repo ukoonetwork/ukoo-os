@@ -17,7 +17,7 @@ use crate::talk::onboarding::{self, Change, FirstMeeting, Word};
 use crate::talk::reply::say_line;
 use crate::talk::screen::Screen;
 
-/// The first conversation's try going on: a word waiting for Pebble to finish its line, the recording, and when "stop"
+/// The first conversation's try going on: a word waiting for Fren to finish its line, the recording, and when "stop"
 /// was heard over it.
 #[derive(Default)]
 pub(super) struct Tries {
@@ -38,7 +38,7 @@ pub(super) fn first_meeting(store: &Store, asked: bool, hears: bool) -> Result<O
     })
 }
 
-/// Says the first conversation's next line and sets up its try: recorded after the line for Pebble's name, over it for
+/// Says the first conversation's next line and sets up its try: recorded after the line for Fren's name, over it for
 /// "stop".
 pub(super) fn meet(parts: Parts<'_>, steps: &FirstMeeting, ears: &Option<Ears>, tries: &mut Tries) {
     let line = steps.line();
@@ -102,7 +102,7 @@ pub(super) async fn recorded(recording: &mut Option<(Word, Instant, oneshot::Rec
 
 pub(super) fn keyword_of(word: Word) -> Keyword {
     match word {
-        Word::Name => Keyword::Pebble,
+        Word::Name => Keyword::Call,
         Word::Stop => Keyword::Stop,
     }
 }

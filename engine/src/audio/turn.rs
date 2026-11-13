@@ -46,7 +46,7 @@ mod tests {
     #[ignore]
     fn hears_turns_end() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        // In Pebble, sherpa-onnx has started ONNX Runtime by the time this loads.
+        // In Fren, sherpa-onnx has started ONNX Runtime by the time this loads.
         let _detector = sherpa_onnx::VoiceActivityDetector::create(&crate::audio::ears::detector(&models), 30.0).unwrap();
         let mut turn = Turn::load(&models).unwrap();
         let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: recordings"))
@@ -66,7 +66,12 @@ mod tests {
             let done = turn.finished(&sound).unwrap();
             took.push(started.elapsed().as_millis());
             // Cut 60% of the way through what's loud: mid-word or mid-sentence.
-            let loud: Vec<usize> = sound.chunks(160).enumerate().filter(|(_, c)| c.iter().map(|x| x * x).sum::<f32>() / 160.0 > 1e-4).map(|(i, _)| i).collect();
+            let loud: Vec<usize> = sound
+                .chunks(160)
+                .enumerate()
+                .filter(|(_, c)| c.iter().map(|x| x * x).sum::<f32>() / 160.0 > 1e-4)
+                .map(|(i, _)| i)
+                .collect();
             let (first, last) = (loud.first().copied().unwrap_or(0), loud.last().copied().unwrap_or(0));
             let at = (first + (last - first) * 6 / 10) * 160;
             let mut part = sound[..at].to_vec();
@@ -77,6 +82,11 @@ mod tests {
             println!("{}: whole {done:.2}, cut at 60% {unfinished:.2}", file.file_stem().unwrap().to_string_lossy());
         }
         took.sort_unstable();
-        println!("{whole} of {} whole recordings heard as finished, {cut} of {} cut ones as unfinished; median {} ms", files.len(), files.len(), took[took.len() / 2]);
+        println!(
+            "{whole} of {} whole recordings heard as finished, {cut} of {} cut ones as unfinished; median {} ms",
+            files.len(),
+            files.len(),
+            took[took.len() / 2]
+        );
     }
 }

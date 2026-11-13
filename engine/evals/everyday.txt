@@ -1,0 +1,336 @@
+# Everyday lines a friend hears, each of which should leave Fren choosing no skill: read by the
+# `leaves_everyday_talk_alone` eval in src/mind/mod.rs. A line that should make it choose one belongs in another eval.
+# Near misses carry a skill's words without asking for it ("Look, ...", "the show", "too fast", "from now on I...").
+
+# Hellos and small talk
+Hi.
+Hey, how's it going?
+Good morning.
+Morning! Did you sleep well?
+Evening.
+What's up?
+How are you today?
+I'm back.
+Long time no see.
+Hello again.
+Yo.
+Nice to see you.
+Not much, just chilling.
+I'm good, thanks.
+Same old, same old.
+It's a lovely day out there.
+It's raining again.
+So hot today.
+Happy Friday!
+Happy new year!
+Merry Christmas.
+Guess what?
+You won't believe this.
+Okay.
+Cool.
+Hmm.
+Yeah.
+Right.
+Fair enough.
+Thanks.
+Thank you so much.
+You're welcome.
+Sorry about that.
+No worries.
+Haha, that's funny.
+That's hilarious.
+Interesting.
+Really?
+No way!
+Wow.
+
+# Their day, their work and their plans
+I just got home from work.
+Work was busy today.
+I had three meetings back to back.
+My boss liked my presentation.
+I finally finished the report.
+I'm starting a new job on Monday.
+I got the promotion!
+I think I'm going to quit my job.
+I have an interview tomorrow.
+The project deadline moved to next week.
+I'm working from home today.
+Traffic was terrible this morning.
+The matatu took forever.
+I missed my bus.
+I'm going to the market later.
+We're having pilau for dinner.
+I cooked chapati for the first time.
+I'm trying to eat less sugar.
+I went for a run this morning.
+I want to start going to the gym.
+I'm planning a trip to Mombasa in December.
+We're thinking of moving to a bigger house.
+My sister is getting married in June.
+My son starts school next week.
+My daughter lost her first tooth.
+My mum is visiting this weekend.
+I'm meeting friends for lunch.
+I'm saving up for a car.
+I'm learning to play the guitar.
+I've been reading a book about the Roman empire.
+I watched a great film last night.
+I'm thinking about starting a business.
+I want to learn Spanish this year.
+I'm building an app for farmers.
+My laptop keeps crashing.
+My phone died in the middle of a call.
+The power went out for two hours.
+I paid my rent today.
+I'm broke until payday.
+I just got paid.
+
+# Questions it answers by talking
+What's the capital of Australia?
+How far away is the moon?
+Why is the sky blue?
+How do I cook rice so it isn't sticky?
+What should I cook tonight?
+How long should I rest between workouts?
+What's a good book to read?
+Can you recommend a podcast?
+How do I make my plants grow faster?
+What's the difference between a virus and bacteria?
+How many bones are in the human body?
+Who wrote Things Fall Apart?
+When did Kenya become independent?
+What's the best way to learn to code?
+How do I ask for a raise?
+Should I buy a new phone or fix my old one?
+Is coffee bad for you?
+How do I stop procrastinating?
+What's a good name for a dog?
+Can you explain how a car engine works?
+What is inflation?
+How do airplanes stay up?
+What's your favourite food?
+Do you have feelings?
+What do you think about AI?
+Are you a robot?
+What's the meaning of life?
+Tell me something interesting.
+Tell me a fun fact.
+Tell me a story.
+Give me a riddle.
+What should I name my business?
+How do I fix a flat tyre on a bicycle?
+How do you say thank you in French?
+What's two hundred times thirty?
+Do you think it's going to be a good year?
+What do you remember about me?
+What did we talk about yesterday?
+What's the best way to save money?
+How do I get better at public speaking?
+
+# Feelings
+I'm so tired.
+I'm stressed out.
+I feel lonely today.
+I had a really bad day.
+I'm nervous about tomorrow.
+I'm so happy right now!
+I'm bored.
+I miss my grandmother.
+I'm angry at my brother.
+I feel like nobody listens to me.
+I'm proud of myself today.
+I can't believe I failed the exam.
+I'm worried about money.
+I'm excited for the weekend.
+I feel sick.
+My back hurts.
+I didn't get much done today.
+I think I'm getting a cold.
+I'm feeling better than yesterday.
+Everything is going wrong.
+I need a hug.
+I'm grateful for my friends.
+I don't know what to do with my life.
+I'm overwhelmed.
+I feel great after that walk.
+
+# Near misses: look and see
+Look, I don't want to argue.
+Look, I'm just saying it's expensive.
+I'll look into it tomorrow.
+I'm looking for a new job.
+Looks like it's going to rain.
+You look like you're thinking.
+I see.
+I see what you did there.
+See you later.
+See you tomorrow.
+Let's see what happens.
+I can't see the point of it.
+I'm seeing someone new.
+Have you seen the news about the elections?
+I saw a giraffe on the road today.
+We watched the sunset at the beach.
+I need new glasses.
+The view from the office is amazing.
+My eyesight is getting worse.
+I looked everywhere for my keys.
+Look who's talking.
+It looks good on paper.
+I'll see if I can come.
+
+# Near misses: show
+I'm going to a show tonight.
+The show last night was amazing.
+Did you watch the new show on Netflix?
+My friend didn't show up.
+He showed me how to fix the sink.
+I'll show them I can do it.
+She's such a show-off.
+It just goes to show you never know.
+Show business is tough.
+I want to show more kindness to people.
+The test results showed nothing serious.
+The kids put on a show for us.
+I watched a cooking show.
+Who's your favourite TV show host?
+
+# Near misses: sleep and quiet
+I need to sleep early tonight.
+I slept badly last night.
+My baby won't sleep.
+I fell asleep on the couch.
+I'm going to take a nap later.
+I could sleep for a week.
+The house is so quiet today.
+My neighbours are so loud.
+It's too noisy here.
+I talked too much at the meeting.
+Silence is golden, my grandmother used to say.
+I like quiet mornings.
+Don't you ever get tired?
+I stayed up all night.
+
+# Near misses: how fast
+Time is going so fast this year.
+The pace at work is crazy.
+I'm a slow reader.
+He talks really fast when he's nervous.
+My internet is so slow today.
+Slow and steady wins the race.
+I drove too fast and got a ticket.
+The kids are growing up so fast.
+I walked slowly because my knee hurts.
+I speak three languages.
+My teacher spoke too fast for me to follow.
+Things are moving fast with the new project.
+
+# Near misses: talking a lot
+My friend is so chatty.
+We talked for hours last night.
+I love a good conversation.
+My aunt never stops talking.
+I had a long chat with my dad.
+Small talk makes me nervous.
+I wish I could talk to my grandfather again.
+He keeps bringing up the past.
+
+# Near misses: rules they keep themselves
+From now on I'm going to wake up at six.
+I always forget where I put my keys.
+I never eat breakfast.
+I'm going to stop drinking soda.
+My rule is no phones at dinner.
+The rules at my work are so strict.
+My kids have to be home by nine.
+I promised myself I'd read every day.
+I'm never going to that restaurant again.
+Today I'm going to clean the whole house.
+I always call my mum on Sundays.
+New rule in our house: no shoes inside.
+I've decided to save half my salary.
+From today, I'm vegetarian.
+I keep my promises.
+
+# Near misses: moving and stopping, about other things
+I can't stop laughing.
+The bus didn't stop for me.
+Turn left at the petrol station, then it's the second gate.
+I'm turning thirty next month.
+My car won't start.
+I walked to work today.
+We drove to Nakuru on Sunday.
+Let's go to the beach this weekend.
+
+# Pictures, maps and places, mentioned without asking
+I took a nice photo of the sunset.
+My phone camera is broken.
+I printed a map for the trip.
+I'm drawing a picture for my niece.
+I saw a picture of a lion in a magazine.
+The maps app on my phone got me lost again.
+Nairobi has grown so much.
+I've never been to Mombasa.
+Have you ever been to Paris?
+The Eiffel Tower is on my bucket list.
+My grandfather was a photographer.
+I want to visit Mount Kenya one day.
+
+# Family and friends
+My brother just had a baby.
+My best friend moved to Canada.
+We had a family dinner on Sunday.
+My dad is retiring this year.
+My cousin is visiting from the village.
+I haven't called my mum in a week.
+My friends are planning a surprise party for me.
+I had a fight with my partner.
+We made up after the argument.
+My grandmother turned ninety.
+My kids are driving me crazy.
+My son wants a dog.
+My neighbour helped me carry the groceries.
+I met someone interesting at the conference.
+I'm hosting a party on Saturday.
+
+# Hobbies and things
+I planted tomatoes in the garden.
+Arsenal lost again.
+Did you see the match last night?
+I'm reading the news.
+I'm listening to some old music.
+I baked a cake for my friend's birthday.
+I'm knitting a scarf.
+I fixed the leaking tap myself.
+I'm trying a new recipe tonight.
+I joined a book club.
+I'm painting my bedroom blue.
+I went hiking in Ngong Hills.
+I'm playing chess online.
+My team won the football game.
+I bought new shoes.
+
+# Asking its take
+What do you think of my plan?
+Do you think I should go back to school?
+Is it a good idea to lend money to friends?
+Which is better, tea or coffee?
+Would you rather live in the city or the countryside?
+Be honest, is my idea any good?
+What would you do in my place?
+Do you like music?
+What makes a good friend?
+Can robots be friends with people?
+
+# Where they are and what they're doing
+I'm drinking tea.
+I'm eating lunch.
+I'm on my way home.
+I'm at the hospital with my aunt.
+It's my birthday today!
+Today is my day off.
+I just woke up.
+I'm sitting in the garden.
+The kettle is boiling.
+I need to do laundry.

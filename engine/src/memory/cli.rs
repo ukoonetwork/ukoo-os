@@ -5,20 +5,20 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Zoned;
+use ukoo_core::contract;
 use zeroize::Zeroizing;
 
-use crate::talk::chat;
-use crate::talk::screen::{clock, speaker_label};
-use crate::talk::chatty::OWNER_NAME;
 use crate::memory::recall::{self, MOST, Request};
+use crate::memory::speech;
 use crate::memory::store::{MemoryId, Store};
 use crate::memory::transfer::{self, Summary};
 use crate::memory::upkeep;
 use crate::memory::vault::{self, Keychain, Keys};
 use crate::memory::when::Asked;
-use crate::memory::speech;
-use crate::mind;
 use crate::mind::ollama::Client;
+use crate::talk::chat;
+use crate::talk::chatty::OWNER_NAME;
+use crate::talk::screen::{clock, speaker_label};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -32,30 +32,36 @@ pub enum Command {
     Show { id: MemoryId },
     /// What recall would bring back for a question, with the scores
     Search { question: String },
-    /// Delete a conversation (c12) with the facts learned from it, a fact (f3) with the versions it replaced, or
-    /// everything, for good
+    /// Delete a conversation (c12) with the facts and plans from it, a fact (f3) with the versions it replaced, a plan
+    /// (p3), or everything, for good
     Forget { what: Forgettable },
-    /// Write every memory's vectors again with the embedder (`--embedder`), after changing it. Stop Pebble first
+    /// What Fren holds you to: the plans it caught or was asked for, the latest first, and where each stands
+    Plans {
+        /// How many to show
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Write every memory's vectors again with the embedder (`--embedder`), after changing it. Stop Fren first
     Reembed,
-    /// The name Pebble calls you by to get your attention; with no name, shows it
+    /// The name Fren calls you by to get your attention; with no name, shows it
     Name { name: Option<String> },
-    /// What Pebble keeps in mind about you in every conversation, written from its facts after each summary
+    /// What Fren keeps in mind about you in every conversation, written from its facts after each summary
     Profile,
-    /// Keeping what's said to Pebble as sound, so it can learn your voice later: on, off, forget to delete it all, or copy
+    /// Keeping what's said to Fren as sound, so it can learn your voice later: on, off, forget to delete it all, or copy
     /// it unsealed into a folder; with nothing, how much is kept
     Speech {
         change: Option<SpeechChange>,
         /// The new folder `copy` writes to
         folder: Option<PathBuf>,
     },
-    /// Write the whole memory to one file, by default pebble-<date>.ukoo here, locked with a passphrase. Stop Pebble first
+    /// Write the whole memory to one file, by default fren-<date>.ukoo here, locked with a passphrase. Stop Fren first
     Export {
         file: Option<PathBuf>,
         /// Without a passphrase: anyone with the file can read everything in it
         #[arg(long)]
         plain: bool,
     },
-    /// Fill an empty memory, on a new Mac or after `forget everything`, from an export. Stop Pebble first
+    /// Fill an empty memory, on a new Mac or after `forget everything`, from an export. Stop Fren first
     Import { file: PathBuf },
 }
 
@@ -70,10 +76,11 @@ pub enum SpeechChange {
     Copy,
 }
 
-/// What `forget` deletes: one memory, or everything.
+/// What `forget` deletes: one memory, one plan, or everything.
 #[derive(Clone, Copy)]
 pub enum Forgettable {
     One(MemoryId),
+    Plan(i64),
     Everything,
 }
 
@@ -84,7 +91,10 @@ impl FromStr for Forgettable {
         if s.eq_ignore_ascii_case("everything") {
             return Ok(Forgettable::Everything);
         }
-        s.parse().map(Forgettable::One).map_err(|_| anyhow!("expected an id like c12 or f3, or everything, not {s}"))
+        if let Some(Ok(plan)) = s.strip_prefix(['p', 'P']).map(str::parse) {
+            return Ok(Forgettable::Plan(plan));
+        }
+        s.parse().map(Forgettable::One).map_err(|_| anyhow!("expected an id like c12, f3 or p2, or everything, not {s}"))
     }
 }
 
@@ -96,13 +106,19 @@ pub async fn run(ollama: &Client, embedder: &str, db: &Path, command: Command) -
         Command::Show { id } => show(&open()?, id),
         Command::Search { question } => search(&open()?, ollama, embedder, &question).await,
         Command::Forget { what: Forgettable::One(id) } => forget(&open()?, id),
+        Command::Forget { what: Forgettable::Plan(id) } => {
+            ensure!(open()?.forget_plan(id)?, "there's no p{id}");
+            println!("Forgot p{id}.");
+            Ok(())
+        }
+        Command::Plans { limit } => plans(&open()?, limit),
         Command::Forget { what: Forgettable::Everything } => forget_everything(db),
         Command::Reembed => reembed(&open()?, ollama, embedder, db).await,
         Command::Name { name } => call_me(&open()?, name),
         Command::Profile => {
             let lines = upkeep::profile(&open()?)?;
             if lines.is_empty() {
-                println!("Nothing yet: it's written from Pebble's facts once a conversation is summarized.");
+                println!("Nothing yet: it's written from Fren's facts once a conversation is summarized.");
             }
             lines.iter().for_each(|line| println!("- {line}"));
             Ok(())
@@ -118,7 +134,7 @@ fn keep_speech(store: &Store, change: Option<SpeechChange>, folder: Option<PathB
     match change {
         Some(SpeechChange::On) => {
             speech::switch(store, true)?;
-            println!("Pebble can't tell voices apart yet, so anyone talking to it is kept too.");
+            println!("Fren can't tell voices apart yet, so anyone talking to it is kept too.");
         }
         Some(SpeechChange::Off) => speech::switch(store, false)?,
         Some(SpeechChange::Forget) => {
@@ -136,7 +152,11 @@ fn keep_speech(store: &Store, change: Option<SpeechChange>, folder: Option<PathB
     let (turns, labelled, seconds, bytes) = speech::kept(store)?;
     let state = if speech::is_on(store)? { "on" } else { "off" };
     let place = store.speech().map_or(String::new(), |dir| format!(", in {}", dir.display()));
-    println!("Keeping speech: {state}. {turns} turns ({labelled} labelled), {:.1} minutes, {:.1} MB{place}", seconds / 60.0, bytes as f64 / 1e6);
+    println!(
+        "Keeping speech: {state}. {turns} turns ({labelled} labelled), {:.1} minutes, {:.1} MB{place}",
+        seconds / 60.0,
+        bytes as f64 / 1e6
+    );
     Ok(())
 }
 
@@ -158,6 +178,19 @@ fn list(store: &Store, limit: usize) -> Result<()> {
         let replaced = f.replaced_by.map_or(String::new(), |by| format!(" (replaced by f{by})"));
         let ends = f.ends_at.map_or(String::new(), |end| format!(" (for the day, until {})", clock(end)));
         println!("  {:<5} {:<10} {}{ends}{replaced}", MemoryId::Fact(f.id).to_string(), f.kind, f.text);
+    }
+    Ok(())
+}
+
+fn plans(store: &Store, limit: usize) -> Result<()> {
+    let plans = store.plans(limit)?;
+    if plans.is_empty() {
+        println!("None yet. \"Remind me to … at 6\", or \"I'll … at 6\" said to Fren, makes one.");
+    }
+    for plan in plans {
+        let when = format!("{}{}", if plan.deadline { "by " } else { "" }, clock(plan.due_at));
+        let how = if plan.asked { "asked" } else { "in passing" };
+        println!("  p{:<4} {when:<20} {:<8} {how:<10} {}", plan.id, plan.state, plan.said);
     }
     Ok(())
 }
@@ -239,11 +272,11 @@ fn call_me(store: &Store, name: Option<String>) -> Result<()> {
     match name {
         Some(name) => {
             store.set_setting(OWNER_NAME, name.trim())?;
-            println!("Pebble will call you {}.", name.trim());
+            println!("Fren will call you {}.", name.trim());
         }
         None => match store.setting(OWNER_NAME)? {
-            Some(name) => println!("Pebble calls you {name}."),
-            None => println!("Pebble doesn't have a name for you yet."),
+            Some(name) => println!("Fren calls you {name}."),
+            None => println!("Fren doesn't have a name for you yet."),
         },
     }
     Ok(())
@@ -266,7 +299,7 @@ fn forget(store: &Store, id: MemoryId) -> Result<()> {
         (MemoryId::Fact(_), n) => println!("Forgot {id} and the {} older versions it replaced.", n - 1),
     }
     if facts > 0 {
-        println!("What Pebble keeps in mind about you went too; it's written again from what's left when Pebble next starts.");
+        println!("What Fren keeps in mind about you went too; it's written again from what's left when Fren next starts.");
     }
     if let Some(c) = learned_in
         && store.conversation(c)?.is_some()
@@ -297,7 +330,7 @@ fn forget_everything(db: &Path) -> Result<()> {
         println!("  - {line}");
     }
     println!("Export it first (`ukoo memory export`) if you might want it back.");
-    let name = mind::NAME.to_lowercase();
+    let name = contract::NAME.to_lowercase();
     if !confirmed(&format!("Type {name} to forget everything: "), &name)? {
         println!("Nothing was forgotten.");
         return Ok(());
@@ -306,7 +339,7 @@ fn forget_everything(db: &Path) -> Result<()> {
     vault::forget_everything(db, own.then_some(&keychain as &dyn Keys))?;
     println!("Forgot everything.");
     if !own {
-        println!("The key stays in the keychain: it belongs to {}'s own memory, and this one was named with --db.", mind::NAME);
+        println!("The key stays in the keychain: it belongs to {}'s own memory, and this one was named with --db.", contract::NAME);
     }
     if folder.join("evals").exists() {
         println!("evals/ is developer data, and stays.");
@@ -343,7 +376,7 @@ fn everything(db: &Path, folder: &Path, own: bool) -> Vec<String> {
 fn export(db: &Path, file: Option<PathBuf>, plain: bool) -> Result<()> {
     let store = vault::open(db)?;
     let _held = chat::lock(db)?;
-    let to = file.unwrap_or_else(|| PathBuf::from(format!("{}-{}.ukoo", mind::NAME.to_lowercase(), Zoned::now().strftime("%Y-%m-%d"))));
+    let to = file.unwrap_or_else(|| PathBuf::from(format!("{}-{}.ukoo", contract::NAME.to_lowercase(), Zoned::now().strftime("%Y-%m-%d"))));
     let passphrase = if plain {
         println!("No passphrase: anyone with {} can read everything in it.", to.display());
         None

@@ -1,9 +1,9 @@
-//! Pebble's sounds besides its voice: the tones for listening and for stopping, and a robot's laugh and sigh. All are
+//! Fren's sounds besides its voice: the tones for listening and for stopping, and a robot's laugh and sigh. All are
 //! made in code, so none copies a person, and each is quieter than the voice.
 
 use std::f32::consts::{PI, TAU};
 
-// A laugh or a sigh peaks here, a little under Pebble's voice.
+// A laugh or a sigh peaks here, a little under Fren's voice.
 const FLOURISH: f32 = 0.2;
 
 /// The short rising tone for "I'm listening now".
@@ -127,6 +127,9 @@ mod tests {
         assert!(crossings(&laugh[..tenth]) > crossings(&laugh[laugh.len() - tenth..]), "the giggle should fall in pitch");
         let sigh = sigh(RATE);
         let fifth = RATE as usize / 5;
-        assert!(roughness(&sigh[tenth..tenth + fifth]) > 2.0 * roughness(&sigh[sigh.len() - fifth..]), "the air should lose its brightness");
+        assert!(
+            roughness(&sigh[tenth..tenth + fifth]) > 2.0 * roughness(&sigh[sigh.len() - fifth..]),
+            "the air should lose its brightness"
+        );
     }
 }

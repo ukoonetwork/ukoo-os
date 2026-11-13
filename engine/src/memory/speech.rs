@@ -1,5 +1,5 @@
-//! What people say to Pebble, kept as sound next to its memory, so a recognizer can later learn how they speak, and
-//! Pebble its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Pebble is kept too. In an encrypted
+//! What people say to Fren, kept as sound next to its memory, so a recognizer can later learn how they speak, and
+//! Fren its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Fren is kept too. In an encrypted
 //! memory every file is sealed (`vault`).
 
 use std::path::{Path, PathBuf};
@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
+use crate::audio::wav;
 use crate::memory::store::Store;
 use crate::memory::vault::{self, Files};
-use crate::audio::wav;
 
 const SETTING: &str = "keep_speech";
 /// Past this, the oldest conversations' sound goes first: about 17 hours of speech.
@@ -95,7 +95,7 @@ fn seconds(bytes: u64, sealed: bool) -> f64 {
     bytes.saturating_sub(overhead) as f64 / BYTES_A_SECOND
 }
 
-/// One kept turn's sound, which can be read without the memory open: Pebble learns its owner's voice from these on
+/// One kept turn's sound, which can be read without the memory open: Fren learns its owner's voice from these on
 /// another thread.
 pub struct Kept {
     pub conversation: i64,
@@ -121,7 +121,13 @@ pub fn newest_first(store: &Store) -> Result<Vec<Kept>> {
     Ok(sounds(store)?
         .into_iter()
         .rev()
-        .map(|(conversation, turn, path, _)| Kept { conversation, turn, seconds: seconds(bytes(&path), sealed) as f32, path, files: files.clone() })
+        .map(|(conversation, turn, path, _)| Kept {
+            conversation,
+            turn,
+            seconds: seconds(bytes(&path), sealed) as f32,
+            path,
+            files: files.clone(),
+        })
         .collect())
 }
 
@@ -170,7 +176,7 @@ pub fn forget_all(store: &Store) -> Result<()> {
 
 /// Writes the kept speech unsealed into a new folder laid out as `speech/` is, for training tools that can't open sealed
 /// files (learn/keywords.py). Each turn's words go beside its sound in t<turn>.json: its label when it
-/// has one, which says what Pebble heard too, otherwise {"heard": …}. Returns how many turns it wrote.
+/// has one, which says what Fren heard too, otherwise {"heard": …}. Returns how many turns it wrote.
 pub fn copy(store: &Store, to: &Path) -> Result<usize> {
     let (Some(speech), Some(files)) = (store.speech(), store.files()) else {
         return Ok(0);
@@ -232,8 +238,8 @@ mod tests {
         let (store, dir) = store_in("forget-all");
         switch(&store, true).unwrap();
         keep(&store, 1, 1, &[0.1; 16_000]).unwrap();
-        std::fs::create_dir_all(dir.join(HEARD).join("pebble")).unwrap();
-        std::fs::write(dir.join(HEARD).join("pebble/1.wav"), b"RIFF").unwrap();
+        std::fs::create_dir_all(dir.join(HEARD).join("call")).unwrap();
+        std::fs::write(dir.join(HEARD).join("call/1.wav"), b"RIFF").unwrap();
         std::fs::write(dir.join("keywords/stop.wav"), b"RIFF").unwrap();
         forget_all(&store).unwrap();
         assert!(!dir.join("speech").exists() && !dir.join(HEARD).exists());
@@ -281,8 +287,9 @@ mod tests {
         let copied = out.join("c1").join(format!("t{turn}.wav"));
         assert_eq!(wav::read_wav(&copied).unwrap().len(), 16_000, "plain, for the training tools");
         assert_eq!(std::fs::read(copied.with_extension("json")).unwrap(), br#"{"heard": "Hi.", "label": "Hi."}"#);
-        let words: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("c1").join(format!("t{unlabelled}.json"))).unwrap()).unwrap();
-        assert_eq!(words, serde_json::json!({ "heard": "Stop there." }), "what Pebble heard, with no label yet");
+        let words: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(out.join("c1").join(format!("t{unlabelled}.json"))).unwrap()).unwrap();
+        assert_eq!(words, serde_json::json!({ "heard": "Stop there." }), "what Fren heard, with no label yet");
         assert!(copy(&store, &out).is_err(), "never over an earlier copy");
         assert!(copy(&store, &dir.join("plain")).is_err(), "never into the memory's folder");
         std::fs::remove_dir_all(dir).ok();

@@ -1,4 +1,4 @@
-//! Takes Pebble's own voice out of what the microphone hears, so it can listen while it talks. It's WebRTC's echo
+//! Takes Fren's own voice out of what the microphone hears, so it can listen while it talks. It's WebRTC's echo
 //! canceller (AEC3), through sonora's pure-Rust port: it learns how sound gets from the speaker to the microphone and
 //! subtracts what it predicts.
 
@@ -33,7 +33,7 @@ impl Canceller {
         }
     }
 
-    /// What the microphone heard at 16 kHz, back without Pebble's voice, in whole 10 ms frames.
+    /// What the microphone heard at 16 kHz, back without Fren's voice, in whole 10 ms frames.
     pub fn heard(&mut self, samples: &[f32]) -> Vec<f32> {
         self.heard.extend_from_slice(samples);
         let mut cleaned = Vec::with_capacity(self.heard.len());
@@ -67,6 +67,7 @@ mod tests {
     use super::*;
     use crate::audio::ears::{self, Resampler};
     use crate::audio::mouth::Mouth;
+    use crate::audio::voices::Voice;
 
     const READING: &[&str] = &[
         "Quantum computers use qubits instead of ordinary bits.",
@@ -103,14 +104,14 @@ mod tests {
         samples.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / samples.len().max(1) as f64
     }
 
-    /// Pebble reads a paragraph out loud while the microphone listens, and the voice detector runs on what the
+    /// Fren reads a paragraph out loud while the microphone listens, and the voice detector runs on what the
     /// microphone heard with and without the canceller. Keep the room quiet; the recordings go to the temp folder.
-    /// cargo test --release -- --ignored cancels_pebbles_own_voice --nocapture (plays about 45 s out loud)
+    /// cargo test --release -- --ignored cancels_its_own_voice --nocapture (plays about 45 s out loud)
     #[test]
     #[ignore]
-    fn cancels_pebbles_own_voice() {
+    fn cancels_its_own_voice() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let mouth = Mouth::new(&models).unwrap();
+        let mouth = Mouth::new(&models, Voice::default()).unwrap();
         let played = mouth.played();
         let (mic_in, mic) = mpsc::channel();
         let (_stream, mic_rate, name) = ears::open_microphone(mic_in, Default::default()).unwrap();
@@ -145,13 +146,16 @@ mod tests {
         let (clean_parts, clean_seconds) = speech(&models, &cleaned);
         let removed = 10.0 * (power(&raw) / power(&cleaned).max(1e-12)).log10();
         let dir = std::env::temp_dir();
-        std::fs::write(dir.join("pebble-echo-raw.wav"), ears::wav(&raw)).unwrap();
-        std::fs::write(dir.join("pebble-echo-cleaned.wav"), ears::wav(&cleaned)).unwrap();
-        println!("Recorded {:.1} s; the canceller found a delay of {delay:?} ms and reports {erle:?} dB removed", raw.len() as f32 / RATE as f32);
+        std::fs::write(dir.join("echo-raw.wav"), ears::wav(&raw)).unwrap();
+        std::fs::write(dir.join("echo-cleaned.wav"), ears::wav(&cleaned)).unwrap();
+        println!(
+            "Recorded {:.1} s; the canceller found a delay of {delay:?} ms and reports {erle:?} dB removed",
+            raw.len() as f32 / RATE as f32
+        );
         println!("Loudness removed overall: {removed:.1} dB");
         println!("Taken for speech without the canceller: {raw_parts} parts, {raw_seconds:.1} s");
         println!("Taken for speech with it:               {clean_parts} parts, {clean_seconds:.1} s");
-        println!("Recordings: {}", dir.join("pebble-echo-*.wav").display());
-        assert!(clean_seconds <= raw_seconds / 4.0, "the canceller left {clean_seconds:.1} s of Pebble's voice of {raw_seconds:.1} s");
+        println!("Recordings: {}", dir.join("echo-*.wav").display());
+        assert!(clean_seconds <= raw_seconds / 4.0, "the canceller left {clean_seconds:.1} s of Fren's voice of {raw_seconds:.1} s");
     }
 }

@@ -1,21 +1,27 @@
-//! What Pebble does in a quiet: keeps a conversation going, raises a topic, or takes a beat.
+//! What Fren does in a quiet: keeps a conversation going, raises a topic, or takes a beat.
 
 use std::time::Duration;
 
 use anyhow::Result;
 use jiff::{Timestamp, Zoned};
 use serde_json::json;
+use ukoo_core::Message;
+use ukoo_core::contract;
+use ukoo_core::flourish;
+use ukoo_core::manners::{giving_room, said_in, says_again, spoken};
+use ukoo_core::research::{self, Raised, Reading};
 
+use crate::body::show::Lookups;
+use crate::memory::plans::{Plan, State};
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Summarized};
-use crate::mind::ollama::{Client, Message};
-use crate::mind::{self, Mind};
+use crate::mind::Mind;
+use crate::mind::ollama::Client;
 use crate::talk::chat::{Parts, Seen};
-use crate::talk::chatty::{self, Chatty, Topic};
-use crate::talk::flourish;
-use crate::talk::manners::{giving_room, said_in, says_again, spoken};
+use crate::talk::chatty::{self, Topic};
+use crate::talk::coach::{self, Due, Room};
 use crate::talk::reply::{read_ahead, say_line};
-use crate::talk::screen::Screen;
+use crate::talk::screen::clock;
 
 /// What chatty mode's line after a quiet spell came to.
 pub(super) enum Going {
@@ -25,13 +31,13 @@ pub(super) enum Going {
     Interrupted,
 }
 
-/// Chatty mode's line once a quiet spell follows Pebble's: the Mind carries on what they were talking about, or else a
-/// topic from memory. Like any line Pebble starts, it's kept once someone answers it.
+/// Chatty mode's line once a quiet spell follows Fren's: the Mind carries on what they were talking about, or else a
+/// topic from memory. Like any line Fren starts, it's kept once someone answers it.
 pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, interrupted: impl Fn() -> bool) -> Result<Going> {
     let Parts { store, ollama, mind, screen, .. } = parts;
     let now = Zoned::now();
-    let system = mind.system_prompt(&now, &store.preferences(mind::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-    let from = mind::history_start(&seen.messages);
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
+    let from = contract::history_start(&seen.messages);
     seen.read_from = Some(from);
     let history = &seen.messages[from..];
     let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, false, &said_in(history)));
@@ -41,7 +47,7 @@ pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, i
             if std::env::var_os("UKOO_TRACE").is_some() {
                 screen.note("trace: nothing more on that, so a topic from memory");
             }
-            match raise_topic(parts, &system, &now).await? {
+            match raise_topic(parts, &system, &now, &mut seen.reading).await? {
                 Some(line) => line,
                 None => return Ok(Going::Nothing),
             }
@@ -54,9 +60,9 @@ pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, i
     Ok(Going::Said(line))
 }
 
-/// A topic from memory to change the subject to: a fact the Mind puts into a question, or one of chatty mode's
-/// questions, marked so it isn't raised again for 30 days. None when there's nothing left to raise.
-async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned) -> Result<Option<String>> {
+/// A topic from memory to change the subject to: a fact the Mind puts into a question, a story read lately that it
+/// tells, or one of chatty mode's questions, marked so it isn't raised again. None when there's nothing left to raise.
+async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned, riding: &mut Option<Raised>) -> Result<Option<String>> {
     let Parts { store, ollama, mind, screen, .. } = parts;
     let at = now.timestamp().as_second();
     if store.rules_for_today(at)? {
@@ -65,7 +71,15 @@ async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned) -> Result<Opti
         }
         return Ok(None);
     }
-    match chatty::pick(&store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll()) {
+    match chatty::pick_with(waiting(store, at)?, &store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll()) {
+        Some(Topic::Reading(reading)) => {
+            let Some(line) = mind.after_quiet(ollama, system, &[], research::bring_up(&reading)).await? else {
+                return Ok(None);
+            };
+            store.told(reading.id, at)?;
+            *riding = Some(Raised::new(&reading));
+            Ok(Some(flourish::words(&line)))
+        }
         Some(Topic::Fact { id, text }) => {
             let line = mind.bring_up(ollama, system, &text).await?;
             store.mark_raised(id, at)?;
@@ -75,15 +89,13 @@ async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned) -> Result<Opti
             store.set_setting(&chatty::asked_setting(question), &at.to_string())?;
             Ok(Some(chatty::QUESTIONS[question].to_string()))
         }
-        None => Ok(None),
+        Some(Topic::Plan { .. }) | None => Ok(None),
     }
 }
 
-/// Stopped while chatty mode is on, it takes the hint: keeping the conversation going would only start it again.
-pub(super) fn stopped_chatty(chatty: &mut Option<Chatty>, screen: &Screen) {
-    if chatty.take().is_some() {
-        screen.note("Chatty mode off: you stopped it.");
-    }
+/// The newest story read lately and not told yet.
+fn waiting(store: &Store, at: i64) -> Result<Option<Reading>> {
+    Ok(store.untold(at, 1)?.into_iter().next())
 }
 
 /// When each of chatty mode's questions last went out.
@@ -95,13 +107,90 @@ fn questions_asked(store: &Store) -> Result<Vec<Option<i64>>> {
 /// questions, marked so it isn't brought up again for 30 days. None when there's nothing left to raise.
 pub(super) fn opening_topic(store: &Store, now: &Zoned) -> Result<Option<Topic>> {
     let at = now.timestamp().as_second();
-    let topic = chatty::pick(&store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll());
+    // What they said they'd do comes first: whether it happened is what a friend would ask. Private words said in
+    // passing stay unasked, since anyone may be in the room.
+    let plans = store.plans_to_check(at - coach::CHECK_WITHIN, at)?;
+    if let Some(plan) = plans.into_iter().find(|plan| plan.asked || !chatty::private(&plan.said)) {
+        store.close_plan(plan.id, State::Checked, at)?;
+        let due = Timestamp::from_second(plan.due_at)?.to_zoned(now.time_zone().clone());
+        return Ok(Some(Topic::Plan { said: plan.said, due: contract::day_and_time(&due, now) }));
+    }
+    let topic =
+        chatty::pick_with(waiting(store, at)?, &store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll());
     match &topic {
+        Some(Topic::Reading(reading)) => store.told(reading.id, at)?,
         Some(Topic::Fact { id, .. }) => store.mark_raised(*id, at)?,
         Some(Topic::Question(question)) => store.set_setting(&chatty::asked_setting(*question), &at.to_string())?,
-        None => {}
+        Some(Topic::Plan { .. }) | None => {}
     }
     Ok(topic)
+}
+
+/// The plan whose time has come, put into a line by the Mind, if the room is ready for it; one whose time went by while
+/// Fren couldn't say it is marked missed instead, to be asked about later. With the plan's id.
+pub(super) async fn plan_due(parts: Parts<'_>, room: &Room) -> Result<Option<(i64, String)>> {
+    let Parts { store, screen, .. } = parts;
+    let now = Zoned::now();
+    let at = now.timestamp().as_second();
+    while let Some(plan) = store.next_plan(at)? {
+        match coach::due(plan.next_at.unwrap_or(plan.due_at), plan.due_at, plan.nudges, at) {
+            Due::Waiting => return Ok(None),
+            Due::Missed => {
+                store.close_plan(plan.id, State::Missed, at)?;
+                screen.note(&format!(
+                    "Plan p{} for {} went by while Fren couldn't say it: it asks about it next time.",
+                    plan.id,
+                    clock(plan.due_at)
+                ));
+            }
+            Due::Raise if !coach::may_raise(room) => return Ok(None),
+            Due::Raise => {
+                let line = nudge(parts, &plan, &now).await;
+                store.raised(plan.id)?;
+                return Ok(Some((plan.id, line)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A plan's line in the Mind's words, or plain ones if the Mind can't give it. Private words said in passing stay out of
+/// it, since Fren can't tell who's in the room.
+async fn nudge(parts: Parts<'_>, plan: &Plan, now: &Zoned) -> String {
+    let Parts { store, ollama, mind, screen, .. } = parts;
+    let zoned = |secs: i64| Timestamp::from_second(secs).map_or_else(|_| now.clone(), |at| at.to_zoned(now.time_zone().clone()));
+    let said = (plan.asked || !chatty::private(&plan.said)).then_some(plan.said.as_str());
+    let asked = contract::nudge(said, &zoned(plan.created_at), &zoned(plan.due_at), now, plan.deadline, plan.nudges);
+    let worded = async {
+        let system = mind.contract.system_prompt(now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
+        mind.nudge(ollama, &system, asked).await
+    };
+    match worded.await {
+        Ok(line) => flourish::words(&line),
+        Err(e) => {
+            screen.note(&format!("The Mind couldn't word the plan, so Fren says it plainly: {e:#}"));
+            format!("It's {}: time for what you said you'd do.", contract::clock(now))
+        }
+    }
+}
+
+/// After nobody answered a plan's line or its call: when it comes up again, or missed after three tries. What happened,
+/// for the screen.
+pub(super) fn plan_unanswered(store: &Store, id: i64) -> Result<String> {
+    let now = Timestamp::now().as_second();
+    let Some(plan) = store.plan(id)? else {
+        return Ok("No answer.".to_string());
+    };
+    Ok(match coach::try_again(plan.nudges, now) {
+        Some(at) => {
+            store.plan_again_at(id, at)?;
+            format!("No answer: Fren brings plan p{id} up again at {}.", clock(at))
+        }
+        None => {
+            store.close_plan(id, State::Missed, now)?;
+            format!("No answer three times: plan p{id} is missed, and Fren asks about it next time.")
+        }
+    })
 }
 
 /// One more beat after a quiet spell: the Mind's, if it has something worth saying, and not once they've started talking.
@@ -111,19 +200,18 @@ pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, in
         return Ok(());
     };
     let now = Zoned::now();
-    let system = mind.system_prompt(&now, &store.preferences(mind::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-    let from = mind::history_start(&seen.messages);
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
+    let from = contract::history_start(&seen.messages);
     seen.read_from = Some(from);
     let history = &seen.messages[from..];
     let trace = std::env::var_os("UKOO_TRACE").is_some();
     match mind.beat(ollama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {
         None if trace => screen.note("trace: a quiet spell, and nothing worth adding"),
         None => {}
-        Some(beat) if says_again(history, &beat) => {
-            if trace {
-                screen.note(&format!("trace: left unsaid, as it says an earlier line again: {beat}"));
-            }
+        Some(beat) if trace && says_again(history, &beat) => {
+            screen.note(&format!("trace: left unsaid, as it says an earlier line again: {beat}"))
         }
+        Some(beat) if says_again(history, &beat) => {}
         Some(_) if interrupted() => screen.note("A beat was ready, but you started talking: dropped."),
         Some(beat) => {
             say_line(parts, &beat, false);
@@ -145,11 +233,15 @@ pub(super) async fn upkeep_when_quiet(
     ollama: &Client,
     mind: &Mind,
     embedder: &str,
+    lookups: &Lookups,
     quiet_since: i64,
-) -> Result<Vec<Result<Summarized>>> {
+) -> Result<(Vec<Result<Summarized>>, Vec<String>)> {
     let wait = quiet_since + CONVERSATION_GAP - Timestamp::now().as_second();
     if wait > 0 {
         tokio::time::sleep(Duration::from_secs(wait as u64)).await;
     }
-    upkeep::catch_up(store, ollama, mind, embedder).await
+    let summarized = upkeep::catch_up(store, ollama, mind, embedder).await?;
+    // The news is read in the same quiet, after what was said is kept; anything said stops both.
+    let due = store.due_topics(Timestamp::now().as_second())?;
+    Ok((summarized, crate::memory::research::read(store, ollama, mind, lookups, &due).await?))
 }

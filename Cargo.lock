@@ -1855,6 +1855,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2579,6 +2588,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "ukoo-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "jiff",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ukoo-core",
+]
+
+[[package]]
+name = "ukoo-core"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "ukoo-protocol",
+]
+
+[[package]]
 name = "ukoo-engine"
 version = "0.1.0"
 dependencies = [
@@ -2600,7 +2635,17 @@ dependencies = [
  "sonora",
  "tokio",
  "tokio-tungstenite",
+ "ukoo-core",
+ "ukoo-protocol",
  "zeroize",
+]
+
+[[package]]
+name = "ukoo-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

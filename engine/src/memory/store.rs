@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::memory::plans;
 use crate::memory::vault::{self, Files, MemoryKey, Sealer};
 
 /// Seconds of silence that end a conversation.
@@ -15,11 +16,11 @@ pub const CONVERSATION_GAP: i64 = 15 * 60;
 pub const CARRY_OVER: i64 = 2 * 60 * 60;
 /// The setting that names the model that wrote the memory's vectors: another model's can't be compared with them.
 pub const EMBEDDER: &str = "embedder";
-/// What Pebble keeps in mind about the person it talks with most, as a JSON list of lines written from the facts.
+/// What Fren keeps in mind about the person it talks with most, as a JSON list of lines written from the facts.
 pub const PROFILE: &str = "profile";
 
 /// A file at version n has had the first n steps; each runs once, in order.
-const MIGRATIONS: [fn(&Connection) -> rusqlite::Result<()>; 4] = [to_v1, to_v2, to_v3, to_v4];
+const MIGRATIONS: [fn(&Connection) -> rusqlite::Result<()>; 5] = [to_v1, to_v2, to_v3, to_v4, plans::to_v5];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 // Times are Unix seconds; vectors are little-endian f32s. A conversation is 'full' while it keeps its
@@ -77,7 +78,7 @@ fn to_v3(conn: &Connection) -> rusqlite::Result<()> {
     if !has_column(conn, "turns", "mood")? {
         conn.execute_batch("ALTER TABLE turns ADD COLUMN mood TEXT")?;
     }
-    // embeddinggemma is the only embedder Pebble has written vectors with.
+    // embeddinggemma is the only embedder Fren has written vectors with.
     conn.execute(
         "INSERT OR IGNORE INTO settings (name, value) SELECT ?1, 'embeddinggemma'
          WHERE EXISTS (SELECT 1 FROM conversations WHERE embedding IS NOT NULL)
@@ -199,6 +200,9 @@ pub struct Fact {
     pub ends_at: Option<i64>,
 }
 
+/// A fact or preference still on: its id, its text and vector, and when a rule for the day ends.
+pub type Current = (i64, String, Vec<f32>, Option<i64>);
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MemoryId {
     Conversation(i64),
@@ -222,7 +226,7 @@ pub struct Memory {
 
 impl Store {
     /// Opens a memory file, plain or encrypted, with its key from the keychain when it's encrypted; a new file starts
-    /// plain. Pebble itself opens its memory through `vault::open`, which keeps it encrypted.
+    /// plain. Fren itself opens its memory through `vault::open`, which keeps it encrypted.
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, vault::stored_key(path)?.as_ref())
     }
@@ -302,7 +306,7 @@ impl Store {
         Ok((conversations, facts))
     }
 
-    /// A setting kept across restarts, such as how fast Pebble speaks.
+    /// A setting kept across restarts, such as how fast Fren speaks.
     pub fn setting(&self, name: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| r.get(0)).optional()?)
     }
@@ -366,7 +370,7 @@ impl Store {
         }
     }
 
-    /// What a person's turn says, and what Pebble last said before it in its conversation, if anything.
+    /// What a person's turn says, and what Fren last said before it in its conversation, if anything.
     pub fn with_before(&self, turn: i64) -> Result<Option<(String, String)>> {
         Ok(self
             .conn
@@ -390,7 +394,7 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Rewrites the conversation's last turn, when it's Pebble's, to what was actually said of it; drops it when
+    /// Rewrites the conversation's last turn, when it's Fren's, to what was actually said of it; drops it when
     /// nothing was.
     pub fn cut_last_reply(&self, conversation: i64, said: Option<&str>) -> Result<()> {
         let last: Option<(i64, Speaker)> = self
@@ -419,15 +423,17 @@ impl Store {
     #[cfg(test)]
     pub fn last_said(&self, n: usize) -> Result<Vec<String>> {
         let mut statement = self.conn.prepare("SELECT text FROM turns WHERE speaker = 'person' ORDER BY id DESC")?;
-        let lines: Vec<String> = statement.query_map([], |row| row.get(0))?.filter_map(|text| text.ok()).filter(|text: &String| text.split_whitespace().count() >= 3).take(n).collect();
+        let lines: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .filter_map(|text| text.ok())
+            .filter(|text: &String| text.split_whitespace().count() >= 3)
+            .take(n)
+            .collect();
         Ok(lines.into_iter().rev().collect())
     }
 
     pub fn turns(&self, conversation: i64) -> Result<Vec<Turn>> {
-        self.query_turns(
-            "SELECT at, speaker, text, actions FROM turns WHERE conversation_id = ?1 ORDER BY at, id",
-            params![conversation],
-        )
+        self.query_turns("SELECT at, speaker, text, actions FROM turns WHERE conversation_id = ?1 ORDER BY at, id", params![conversation])
     }
 
     /// The newest `most` turns of the conversation before this one, starting on the person's words, when this one
@@ -460,9 +466,8 @@ impl Store {
 
     fn query_turns(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Turn>> {
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map(params, |row| {
-            Ok(Turn { at: row.get(0)?, speaker: row.get(1)?, text: row.get(2)?, actions: row.get(3)? })
-        })?;
+        let rows =
+            stmt.query_map(params, |row| Ok(Turn { at: row.get(0)?, speaker: row.get(1)?, text: row.get(2)?, actions: row.get(3)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -577,7 +582,7 @@ impl Store {
     }
 
     /// Facts or preferences nothing has replaced and still on at `now`, with their vectors and when a rule for the day ends.
-    pub fn current_facts(&self, kind: &str, now: i64) -> Result<Vec<(i64, String, Vec<f32>, Option<i64>)>> {
+    pub fn current_facts(&self, kind: &str, now: i64) -> Result<Vec<Current>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, text, embedding, ends_at FROM facts
              WHERE kind = ?1 AND replaced_by IS NULL AND embedding IS NOT NULL AND (ends_at IS NULL OR ends_at > ?2)",
@@ -599,7 +604,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Current facts Pebble hasn't brought up since `since`, as (id, text, when learned), newest first.
+    /// Current facts Fren hasn't brought up since `since`, as (id, text, when learned), newest first.
     pub fn facts_to_raise(&self, since: i64) -> Result<Vec<(i64, String, i64)>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, text, created_at FROM facts
@@ -610,7 +615,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Pebble has just brought a fact up.
+    /// Fren has just brought a fact up.
     pub fn mark_raised(&self, id: i64, at: i64) -> Result<()> {
         self.conn.execute("UPDATE facts SET raised_at = ?2 WHERE id = ?1", [id, at])?;
         Ok(())
@@ -653,9 +658,7 @@ impl Store {
     pub fn mark_used(&self, ids: &[MemoryId], now: i64) -> Result<()> {
         for id in ids {
             let (sql, id) = match *id {
-                MemoryId::Conversation(id) => {
-                    ("UPDATE conversations SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1", id)
-                }
+                MemoryId::Conversation(id) => ("UPDATE conversations SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1", id),
                 MemoryId::Fact(id) => ("UPDATE facts SET last_used_at = ?2, use_count = use_count + 1 WHERE id = ?1", id),
             };
             self.conn.execute(sql, [id, now])?;
@@ -960,7 +963,6 @@ mod tests {
         assert!(Store::open_with(&path, None).is_err(), "no key");
         remove(&path);
     }
-
 
     #[test]
     fn an_old_plain_memory_is_encrypted_then_brought_up_to_date() {

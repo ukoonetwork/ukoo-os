@@ -1,0 +1,3 @@
+# sherpa-onnx links the libraries already in ukoo-os/models instead of downloading its own.
+[env]
+SHERPA_ONNX_LIB_DIR = { value = "models/sherpa-onnx/sherpa-onnx-v1.13.8-osx-arm64-shared/lib", relative = true }

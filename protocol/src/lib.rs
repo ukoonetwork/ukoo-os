@@ -9,16 +9,37 @@ pub const VERSION: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToClient {
-    Hello { protocol: u32 },
-    State { state: Face },
-    /// What someone said to Pebble, spoken or typed.
-    Said { text: String },
-    /// The next piece of Pebble's reply, as it's written.
-    Reply { piece: String },
+    Hello {
+        protocol: u32,
+    },
+    State {
+        state: Face,
+    },
+    /// What someone said to Fren, spoken or typed.
+    Said {
+        text: String,
+    },
+    /// The next piece of Fren's reply, as it's written.
+    Reply {
+        piece: String,
+    },
     ReplyEnd,
-    Note { text: String },
-    Status { mind: String, memory: String, body: String, voice: String, voiced: bool },
-    Timing { recall_ms: u64, first_word_ms: Option<u64>, first_sound_ms: Option<u64>, done_ms: u64 },
+    Note {
+        text: String,
+    },
+    Status {
+        mind: String,
+        memory: String,
+        body: String,
+        voice: String,
+        voiced: bool,
+    },
+    Timing {
+        recall_ms: u64,
+        first_word_ms: Option<u64>,
+        first_sound_ms: Option<u64>,
+        done_ms: u64,
+    },
     Show(Card),
     Pose(Pose),
     Hide,
@@ -27,9 +48,13 @@ pub enum ToClient {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromClient {
-    Hello { protocol: u32 },
-    Say { text: String },
-    /// Someone is typing, so Pebble keeps listening.
+    Hello {
+        protocol: u32,
+    },
+    Say {
+        text: String,
+    },
+    /// Someone is typing, so Fren keeps listening.
     Typing,
     Wake,
     Hush,
@@ -64,11 +89,30 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Shows {
-    Image { src: String },
-    Camera { src: String },
-    Map { lat: f64, lon: f64, zoom: u8 },
+    Image {
+        src: String,
+    },
+    Camera {
+        src: String,
+    },
+    Map {
+        lat: f64,
+        lon: f64,
+        zoom: u8,
+    },
     /// In metres and radians; `arena` is the square's side.
-    Places { places: Vec<Place>, zones: Vec<Zone>, arena: Option<f64>, pose: Option<Pose> },
+    Places {
+        places: Vec<Place>,
+        zones: Vec<Zone>,
+        arena: Option<f64>,
+        pose: Option<Pose>,
+    },
+    /// A sketch of the talk, which the client lays out and draws. `topic` rather than `title`: the card's own fields share
+    /// the JSON object, and `title` is the card's.
+    Sketch {
+        topic: String,
+        ideas: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,7 +142,13 @@ mod tests {
     use super::*;
 
     fn card(shows: Shows, title: &str, caption: &str, source: Option<&str>, link: Option<&str>) -> ToClient {
-        ToClient::Show(Card { shows, title: title.into(), caption: caption.into(), source: source.map(Into::into), link: link.map(Into::into) })
+        ToClient::Show(Card {
+            shows,
+            title: title.into(),
+            caption: caption.into(),
+            source: source.map(Into::into),
+            link: link.map(Into::into),
+        })
     }
 
     #[test]
@@ -112,7 +162,13 @@ mod tests {
             (ToClient::ReplyEnd, r#"{"type":"reply_end"}"#),
             (ToClient::Note { text: "Sight: off.".into() }, r#"{"type":"note","text":"Sight: off."}"#),
             (
-                ToClient::Status { mind: "qwen3:14b".into(), memory: "2 conversations · 5 facts".into(), body: "none".into(), voice: "off".into(), voiced: false },
+                ToClient::Status {
+                    mind: "qwen3:14b".into(),
+                    memory: "2 conversations · 5 facts".into(),
+                    body: "none".into(),
+                    voice: "off".into(),
+                    voiced: false,
+                },
                 r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false}"#,
             ),
             (
@@ -124,7 +180,13 @@ mod tests {
                 r#"{"type":"show","kind":"image","src":"https://a/lion.jpg","title":"Lion","caption":"Large cat","source":"Wikipedia","link":"https://a/Lion"}"#,
             ),
             (
-                card(Shows::Map { lat: -1.25, lon: 36.75, zoom: 10 }, "Nairobi", "Nairobi, Kenya", Some("© OpenStreetMap contributors"), None),
+                card(
+                    Shows::Map { lat: -1.25, lon: 36.75, zoom: 10 },
+                    "Nairobi",
+                    "Nairobi, Kenya",
+                    Some("© OpenStreetMap contributors"),
+                    None,
+                ),
                 r#"{"type":"show","kind":"map","lat":-1.25,"lon":36.75,"zoom":10,"title":"Nairobi","caption":"Nairobi, Kenya","source":"© OpenStreetMap contributors"}"#,
             ),
             (
@@ -145,6 +207,16 @@ mod tests {
                     None,
                 ),
                 r#"{"type":"show","kind":"places","places":[{"name":"red_tent","x":2.0,"y":1.5}],"zones":[{"name":"fire_pit","x":-1.0,"y":0.5,"radius":1.25}],"arena":null,"pose":{"x":0.5,"y":1.25,"yaw":1.5},"title":"The camp","caption":"Where I can drive, and where I am"}"#,
+            ),
+            (
+                card(
+                    Shows::Sketch { topic: "Balcony garden".into(), ideas: vec!["Three pots to start".into(), "Six hours of sun".into()] },
+                    "Sketch",
+                    "2 ideas from this talk",
+                    None,
+                    None,
+                ),
+                r#"{"type":"show","kind":"sketch","topic":"Balcony garden","ideas":["Three pots to start","Six hours of sun"],"title":"Sketch","caption":"2 ideas from this talk"}"#,
             ),
             (ToClient::Pose(pose), r#"{"type":"pose","x":0.5,"y":1.25,"yaw":1.5}"#),
             (ToClient::Hide, r#"{"type":"hide"}"#),
@@ -173,7 +245,10 @@ mod tests {
 
     #[test]
     fn a_newer_client_still_gets_through() {
-        assert_eq!(serde_json::from_str::<FromClient>(r#"{"type":"say","text":"Hi.","who":"guest"}"#).unwrap(), FromClient::Say { text: "Hi.".into() });
+        assert_eq!(
+            serde_json::from_str::<FromClient>(r#"{"type":"say","text":"Hi.","who":"guest"}"#).unwrap(),
+            FromClient::Say { text: "Hi.".into() }
+        );
         assert!(serde_json::from_str::<FromClient>(r#"{"type":"dance"}"#).is_err(), "a message it doesn't know is left out");
     }
 }

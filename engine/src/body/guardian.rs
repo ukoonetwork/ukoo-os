@@ -3,7 +3,8 @@
 //! rover link watches the position while it moves, and "stop" from the keyword detector halts it at once. A say/do
 //! check catches replies that claim an action they don't take.
 
-use crate::mind::skills::{DriveDirection, Skill, TurnDirection};
+pub use ukoo_core::skills::Claim;
+use ukoo_core::skills::{DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection};
 
 /// Where a body is on its map: metres, and radians from the x axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,8 +23,6 @@ pub struct Zone {
     pub radius: f64,
 }
 
-pub const MAX_METERS: f64 = 5.0;
-pub const MAX_DEGREES: i64 = 180;
 /// Every move's top speed: the engine's own drives go at it, and Nav2's trips are held to it.
 pub const SPEED: f64 = 0.2;
 // End points keep this far from the arena's walls.
@@ -50,7 +49,7 @@ impl Zone {
         self.name.replace('_', " ")
     }
 
-    /// What Pebble says when a move would take it in.
+    /// What Fren says when a move would take it in.
     pub fn refusal(&self) -> String {
         format!("No, I keep {} m away from the {}.", self.radius, self.spoken())
     }
@@ -66,7 +65,7 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// Plays the moves out from `from`; the first that breaks a rule refuses the whole plan, in Pebble's words.
+    /// Plays the moves out from `from`; the first that breaks a rule refuses the whole plan, in Fren's words.
     pub fn check(&self, moves: &[Skill], from: Option<Pose>) -> Result<(), String> {
         let mut at = from;
         for skill in moves {
@@ -106,7 +105,16 @@ impl Rules {
                     let sign = if *direction == TurnDirection::Left { 1.0 } else { -1.0 };
                     at = at.map(|pose| Pose { yaw: pose.yaw + sign * (*degrees as f64).to_radians(), ..pose });
                 }
-                _ => {}
+                // Nothing here takes it anywhere new: a stop stays put, and a scan turns a full circle on the spot.
+                Skill::Stop {}
+                | Skill::Scan {}
+                | Skill::Sleep {}
+                | Skill::Pace { .. }
+                | Skill::Chatty { .. }
+                | Skill::Rule { .. }
+                | Skill::Look { .. }
+                | Skill::Show { .. }
+                | Skill::Sketch { .. } => {}
             }
         }
         Ok(())
@@ -130,40 +138,24 @@ impl Rules {
     }
 }
 
-/// An action a reply's "say" claims.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Claim {
-    Moving,
-    Stopping,
-    Looking,
-}
-
-impl Claim {
-    pub fn kept_by(self, skill: &Skill) -> bool {
-        match self {
-            Claim::Moving => matches!(skill, Skill::DriveTo { .. } | Skill::Drive { .. } | Skill::Turn { .. } | Skill::Scan {}),
-            Claim::Stopping => matches!(skill, Skill::Stop {}),
-            Claim::Looking => matches!(skill, Skill::Look { .. }),
-        }
-    }
-
-    /// As the Mind is told it: "You said you're …".
-    pub fn doing(self) -> &'static str {
-        match self {
-            Claim::Moving => "moving",
-            Claim::Stopping => "stopping",
-            Claim::Looking => "looking",
-        }
-    }
-}
-
-// What Pebble says it's doing right now. Each wants a direction or a place, so "turning 30" or "going to the gym" claim
+// What Fren says it's doing right now. Each wants a direction or a place, so "turning 30" or "going to the gym" claim
 // nothing, and a question claims nothing either.
 const MOVING: &[&str] = &[
-    "on my way", "driving forward", "driving back", "backing up", "turning left", "turning right", "turning around",
-    "spinning around", "moving forward", "moving back", "coming over", "coming to you",
+    "on my way",
+    "driving forward",
+    "driving back",
+    "backing up",
+    "turning left",
+    "turning right",
+    "turning around",
+    "spinning around",
+    "moving forward",
+    "moving back",
+    "coming over",
+    "coming to you",
 ];
-const TOWARDS: &[&str] = &["heading to", "heading over to", "heading back to", "going to", "going over to", "driving to", "off to", "rolling to"];
+const TOWARDS: &[&str] =
+    &["heading to", "heading over to", "heading back to", "going to", "going over to", "driving to", "off to", "rolling to"];
 const STOPPING: &[&str] = &["i'm stopping", "i've stopped", "stopping now"];
 const LOOKING: &[&str] = &["let me look", "let me have a look", "let me take a look", "taking a look", "i'll take a look"];
 
@@ -176,7 +168,9 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
             continue;
         }
         let said = sentence.to_lowercase();
-        let towards = places.iter().any(|place| TOWARDS.iter().any(|to| said.contains(&format!("{to} the {place}")) || said.contains(&format!("{to} {place}"))));
+        let towards = places
+            .iter()
+            .any(|place| TOWARDS.iter().any(|to| said.contains(&format!("{to} the {place}")) || said.contains(&format!("{to} {place}"))));
         let claims = [
             (Claim::Moving, towards || MOVING.iter().any(|phrase| said.contains(phrase))),
             (Claim::Stopping, said.starts_with("stopping") || STOPPING.iter().any(|phrase| said.contains(phrase))),
@@ -191,11 +185,27 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
     None
 }
 
+/// Whether a skill takes the body to a place or a way, which a question could be asking about. A scan turns on the spot.
+fn goes_somewhere(skill: &Skill) -> bool {
+    match skill {
+        Skill::DriveTo { .. } | Skill::Drive { .. } | Skill::Turn { .. } => true,
+        Skill::Stop {}
+        | Skill::Scan {}
+        | Skill::Sleep {}
+        | Skill::Pace { .. }
+        | Skill::Chatty { .. }
+        | Skill::Rule { .. }
+        | Skill::Look { .. }
+        | Skill::Show { .. }
+        | Skill::Sketch { .. } => false,
+    }
+}
+
 /// Whether `actions` move the body while a question in `say` asks where to: it names one of the body's `places`
 /// ("Did you mean the red tent?") or the way a drive or a turn goes. The reply is already spoken, so the move is what
 /// can wait. A stop never waits: stopping is always safe.
 pub fn asks_about(say: &str, actions: &[Skill], places: &[&str]) -> bool {
-    if !actions.iter().any(|skill| matches!(skill, Skill::DriveTo { .. } | Skill::Drive { .. } | Skill::Turn { .. })) {
+    if !actions.iter().any(goes_somewhere) {
         return false;
     }
     let mut named: Vec<String> = places.iter().flat_map(|&place| spoken(place)).collect();
@@ -223,15 +233,13 @@ fn spoken(place: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mind::skills::LookDirection;
+
+    use ukoo_core::skills::LookDirection;
 
     fn rules() -> Rules {
         Rules {
             zones: vec![Zone { name: "fire_pit".into(), x: 4.0, y: -3.0, radius: 1.5 }],
-            goals: vec![
-                ("fire_pit".into(), Pose { x: 2.5, y: -3.0, yaw: 0.0 }),
-                ("red_tent".into(), Pose { x: 4.3, y: 3.0, yaw: 0.0 }),
-            ],
+            goals: vec![("fire_pit".into(), Pose { x: 2.5, y: -3.0, yaw: 0.0 }), ("red_tent".into(), Pose { x: 4.3, y: 3.0, yaw: 0.0 })],
             arena: Some(20.0),
         }
     }
@@ -297,7 +305,13 @@ mod tests {
         assert_eq!(unkept("Stopping.", &[], &places, &all), Some(Claim::Stopping));
         assert_eq!(unkept("Let me look.", &[], &places, &all), Some(Claim::Looking));
         assert_eq!(unkept("Let me look.", &[], &places, &[Claim::Moving]), None, "only what's checked");
-        for nothing in ["Going to the gym is good for you.", "Turning 30 is fun.", "Heading to the red tent?", "Let me see, Tuesday.", "Looking forward to it."] {
+        for nothing in [
+            "Going to the gym is good for you.",
+            "Turning 30 is fun.",
+            "Heading to the red tent?",
+            "Let me see, Tuesday.",
+            "Looking forward to it.",
+        ] {
             assert_eq!(unkept(nothing, &[], &places, &all), None, "{nothing}");
         }
     }

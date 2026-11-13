@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 use jiff::Zoned;
 use jiff::civil::date;
 use jiff::tz::TimeZone;
+use ukoo_core::Message;
+use ukoo_core::contract::{self, Abilities, Body};
+use ukoo_core::skills::Lasts;
 
 use crate::memory::recall::{self, Request};
 use crate::memory::store::{Speaker, Store};
 use crate::memory::upkeep;
-use crate::mind::{self, Abilities, Body, Mind};
-use crate::mind::ollama::{Client, Message};
-use crate::mind::skills::Lasts;
+use crate::mind::Mind;
+use crate::mind::ollama::Client;
 
 const EMBEDDER: &str = "embeddinggemma";
 
@@ -21,14 +23,14 @@ fn at(day: i8, hour: i8) -> Zoned {
     date(2026, 11, day).at(hour, 0, 0, 0).to_zoned(TimeZone::system()).unwrap()
 }
 
-/// A finished conversation on a given day: each line and Pebble's answer, a minute apart.
+/// A finished conversation on a given day: each line and Fren's answer, a minute apart.
 fn talk(store: &Store, when: &Zoned, lines: &[(&str, &str)]) -> i64 {
     let start = when.timestamp().as_second();
     let id = store.start_conversation(start).unwrap();
-    for (i, (person, pebble)) in lines.iter().enumerate() {
+    for (i, (person, fren)) in lines.iter().enumerate() {
         let at = start + i as i64 * 60;
         store.add_turn(id, at, Speaker::Person, person, None).unwrap();
-        store.add_turn(id, at + 5, Speaker::Ukoo, pebble, None).unwrap();
+        store.add_turn(id, at + 5, Speaker::Ukoo, fren, None).unwrap();
     }
     store.end_conversation(id).unwrap();
     id
@@ -39,7 +41,14 @@ async fn remembered(store: &Store, ollama: &Client, question: &str, now: &Zoned)
     let lines = recall.lines.join(" | ");
     println!("{} · {question}\n    {lines}", now.strftime("%a %-d %b"));
     for s in recall.scored.iter().take(5) {
-        println!("      {} {:.3} sim {:.3}{} {}", if s.picked { "→" } else { " " }, s.score, s.similarity, if s.in_time { " +time" } else { "" }, s.id);
+        println!(
+            "      {} {:.3} sim {:.3}{} {}",
+            if s.picked { "→" } else { " " },
+            s.score,
+            s.similarity,
+            if s.in_time { " +time" } else { "" },
+            s.id
+        );
     }
     lines.to_lowercase()
 }
@@ -51,15 +60,23 @@ async fn a_week_of_memory() {
     let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let store = Store::in_memory().unwrap();
 
-    let monday = talk(&store, &at(2, 9), &[
-        ("My brother Baraka gets back from Mombasa on Saturday.", "Nice, I'll remember that."),
-        ("He loves pilau, so we'll cook it for him.", "Pilau it is."),
-        ("Please keep your answers short.", "Okay."),
-    ]);
-    let tuesday = talk(&store, &at(3, 18), &[
-        ("The water tank behind the red tent leaks when it's more than half full.", "Noted: no more than half."),
-        ("Also, the spare solar panel is in the blue tent.", "Got it."),
-    ]);
+    let monday = talk(
+        &store,
+        &at(2, 9),
+        &[
+            ("My brother Baraka gets back from Mombasa on Saturday.", "Nice, I'll remember that."),
+            ("He loves pilau, so we'll cook it for him.", "Pilau it is."),
+            ("Please keep your answers short.", "Okay."),
+        ],
+    );
+    let tuesday = talk(
+        &store,
+        &at(3, 18),
+        &[
+            ("The water tank behind the red tent leaks when it's more than half full.", "Noted: no more than half."),
+            ("Also, the spare solar panel is in the blue tent.", "Got it."),
+        ],
+    );
     for id in [monday, tuesday] {
         let done = upkeep::summarize(&store, &ollama, &mind, EMBEDDER, id).await.unwrap();
         println!("c{id}: {} ({} facts, {} dropped)", done.gist, done.learned, done.dropped);
@@ -88,11 +105,11 @@ async fn a_week_of_memory() {
     let question = "What should we cook for my brother?";
     let recall = recall::recall(&store, &ollama, EMBEDDER, &Request::new(question), &next_week).await.unwrap();
     let messages = [
-        Message::system(mind.system_prompt(&next_week, &store.preferences(mind::MOST_PREFERENCES).unwrap(), &[])),
-        Message::user(mind::message(question, &recall.lines, None)),
+        Message::system(mind.contract.system_prompt(&next_week, &store.preferences(contract::MOST_PREFERENCES).unwrap(), &[])),
+        Message::user(contract::message(question, &recall.lines, None)),
     ];
     let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
-    println!("Pebble: {}", reply.say);
+    println!("Fren: {}", reply.say);
     assert!(reply.say.to_lowercase().contains("pilau"), "the Mind didn't use the memory");
 }
 
@@ -119,10 +136,10 @@ fn found(said: &str, points: Points) -> usize {
     points.iter().filter(|any| any.iter().any(|word| said.contains(word))).count()
 }
 
-/// Names and numbers in what Pebble said that it was never told: a word with a digit, or a capital away from a
+/// Names and numbers in what Fren said that it was never told: a word with a digit, or a capital away from a
 /// sentence's start, that's in none of `known`.
 fn made_up(said: &str, known: &str) -> Vec<String> {
-    const ANYONE: &[&str] = &["i", "i'm", "i'll", "i've", "i'd", "pebble", "ok", "okay"];
+    const ANYONE: &[&str] = &["i", "i'm", "i'll", "i've", "i'd", "fren", "ok", "okay"];
     let mut made_up = Vec::new();
     let mut starts = true;
     for token in said.split_whitespace() {
@@ -167,36 +184,52 @@ impl Tally {
 }
 
 /// [UKOO_RUNS=3] cargo test --release -- --ignored remembers_broadly --nocapture: four conversations, then a week later
-/// questions about what Pebble knows in general, and about one thing, answered as Pebble answers by voice with 2, 3 or 5
+/// questions about what Fren knows in general, and about one thing, answered as Fren answers by voice with 2, 3 or 5
 /// memories a message: how many of the points it was told come back, names and numbers it was never told, and how long
 /// the message took to read.
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn remembers_broadly() {
     let ollama = Client::new("http://localhost:11434").unwrap();
-    let mind = Mind::new(&ollama, mind::MODEL, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+    let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
     let store = Store::in_memory().unwrap();
     let conversations = [
-        talk(&store, &at(2, 9), &[
-            ("My brother Baraka gets back from Mombasa on Saturday.", "Nice, I'll remember that."),
-            ("He loves pilau, so we'll cook it for him.", "Pilau it is."),
-            ("His daughter Zawadi turns five on 20 November.", "Five already!"),
-        ]),
-        talk(&store, &at(3, 18), &[
-            ("The water tank behind the red tent leaks when it's more than half full.", "Noted: no more than half."),
-            ("The zip on the red tent is broken too.", "Annoying. I'll keep it in mind."),
-            ("And the generator needs oil every fifty hours.", "Got it."),
-        ]),
-        talk(&store, &at(4, 11), &[
-            ("I'm building a drone that maps farms for small farmers.", "That sounds useful."),
-            ("The demo moved to 12 November.", "Okay, 12 November."),
-            ("I'm meeting an investor called Amina on 16 November.", "Good luck with Amina."),
-        ]),
-        talk(&store, &at(5, 20), &[
-            ("My mother calls every Sunday evening.", "That's nice."),
-            ("She lives in Kisumu.", "Kisumu, noted."),
-            ("The spare solar panel is in the blue tent.", "Got it."),
-        ]),
+        talk(
+            &store,
+            &at(2, 9),
+            &[
+                ("My brother Baraka gets back from Mombasa on Saturday.", "Nice, I'll remember that."),
+                ("He loves pilau, so we'll cook it for him.", "Pilau it is."),
+                ("His daughter Zawadi turns five on 20 November.", "Five already!"),
+            ],
+        ),
+        talk(
+            &store,
+            &at(3, 18),
+            &[
+                ("The water tank behind the red tent leaks when it's more than half full.", "Noted: no more than half."),
+                ("The zip on the red tent is broken too.", "Annoying. I'll keep it in mind."),
+                ("And the generator needs oil every fifty hours.", "Got it."),
+            ],
+        ),
+        talk(
+            &store,
+            &at(4, 11),
+            &[
+                ("I'm building a drone that maps farms for small farmers.", "That sounds useful."),
+                ("The demo moved to 12 November.", "Okay, 12 November."),
+                ("I'm meeting an investor called Amina on 16 November.", "Good luck with Amina."),
+            ],
+        ),
+        talk(
+            &store,
+            &at(5, 20),
+            &[
+                ("My mother calls every Sunday evening.", "That's nice."),
+                ("She lives in Kisumu.", "Kisumu, noted."),
+                ("The spare solar panel is in the blue tent.", "Got it."),
+            ],
+        ),
     ];
     let mut known = String::new();
     for id in conversations {
@@ -220,7 +253,7 @@ async fn remembers_broadly() {
     let known = known.to_lowercase();
 
     let now = at(9, 10);
-    let system = mind.system_prompt(&now, &store.preferences(mind::MOST_PREFERENCES).unwrap(), &profile);
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES).unwrap(), &profile);
     mind.warm_up(&ollama, &system, &[]).await.unwrap();
     let runs: usize = std::env::var("UKOO_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
     let ways = [2, 3, 5];
@@ -234,12 +267,17 @@ async fn remembers_broadly() {
                 for (q, (question, points)) in questions.iter().enumerate() {
                     let request = Request { most: *most, ..Request::new(question) };
                     let recall = recall::recall(&store, &ollama, EMBEDDER, &request, &now).await.unwrap();
-                    let messages = [Message::system(system.clone()), Message::user(mind::message(question, &recall.lines, None))];
+                    let messages = [Message::system(system.clone()), Message::user(contract::message(question, &recall.lines, None))];
                     let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
-                    let (got, invented) = (found(&reply.say, points), made_up(&reply.say, &format!("{known}\n{}", question.to_lowercase())));
+                    let (got, invented) =
+                        (found(&reply.say, points), made_up(&reply.say, &format!("{known}\n{}", question.to_lowercase())));
                     if run == 1 {
-                        println!("{} · {question}\n    remembered: {}\n    pebble: {}", name(most), recall.lines.join(" | "), reply.say);
-                        println!("    {got}/{} points{}", points.len(), if invented.is_empty() { String::new() } else { format!(", made up: {}", invented.join(", ")) });
+                        println!("{} · {question}\n    remembered: {}\n    fren: {}", name(most), recall.lines.join(" | "), reply.say);
+                        println!(
+                            "    {got}/{} points{}",
+                            points.len(),
+                            if invented.is_empty() { String::new() } else { format!(", made up: {}", invented.join(", ")) }
+                        );
                     }
                     let tally = &mut tallies[w][kind];
                     tally.points += got;
@@ -276,7 +314,7 @@ fn counts_points_and_whats_made_up() {
     let known = "my brother baraka gets back from mombasa on saturday. the demo moved to 12 november.";
     assert_eq!(made_up("Baraka's back on Saturday. The demo is on 12 November, I think.", known), Vec::<String>::new());
     assert_eq!(made_up("He flies in from Nairobi on 14 November with Juma.", known), ["Nairobi", "14", "Juma"]);
-    assert_eq!(made_up("Okay. Pebble here, and I'm listening.", known), Vec::<String>::new());
+    assert_eq!(made_up("Okay. Fren here, and I'm listening.", known), Vec::<String>::new());
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -286,7 +324,7 @@ enum Meant {
     Always,
 }
 
-/// Rules told today, one conversation each, three hours apart from 08:00: what was said, Pebble's
+/// Rules told today, one conversation each, three hours apart from 08:00: what was said, Fren's
 /// answer, words that find the preference it leaves, and how long it was meant.
 const TOLD: [(&str, &str, &[&str], Meant); 5] = [
     ("Morning! No work talk today, okay? I need a break.", "Deal, no work talk today.", &["work"], Meant::Day),
@@ -317,7 +355,7 @@ async fn keeps_rules_to_their_day() {
         let gone = fact.replaced_by.map_or(String::new(), |by| format!(", replaced by {by}"));
         println!("    {} {}: {}{ends}{gone}", fact.id, fact.kind, fact.text);
     }
-    let prompt = |at: Zoned| store.preferences_at(mind::MOST_PREFERENCES, at.timestamp().as_second()).unwrap();
+    let prompt = |at: Zoned| store.preferences_at(contract::MOST_PREFERENCES, at.timestamp().as_second()).unwrap();
     let (tonight, tomorrow) = (prompt(on(day, 22)), prompt(on(day.tomorrow().unwrap(), 5)));
     let held = |prompt: &[String], words: &[&str]| prompt.iter().any(|p| words.iter().any(|w| p.to_lowercase().contains(w)));
     let count = |prompt: &[String], meant: Meant| TOLD.iter().filter(|(.., words, m)| *m == meant && held(prompt, words)).count();
@@ -361,7 +399,8 @@ async fn tags_how_long_rules_last() {
         let rules: Vec<_> = store.facts(5).unwrap().into_iter().filter(|f| f.kind == "preference").collect();
         let ok = rules.len() == 1 && rules[0].ends_at.is_some() == (meant == Meant::Day);
         right += usize::from(ok);
-        let left: Vec<String> = rules.iter().map(|f| format!("{}{}", f.text, if f.ends_at.is_some() { " (for the day)" } else { "" })).collect();
+        let left: Vec<String> =
+            rules.iter().map(|f| format!("{}{}", f.text, if f.ends_at.is_some() { " (for the day)" } else { "" })).collect();
         println!("{} {said:?} -> {left:?}", if ok { "ok" } else { "WRONG" });
     }
     println!("{right}/{} rules kept for as long as they were meant", HOW_LONG.len());
@@ -385,7 +424,7 @@ async fn keeps_a_rule_the_moment_its_told() {
     assert!(matches!(first, upkeep::Ruled::Kept { ends_at: Some(_), replaced: false }));
     assert_eq!(again, upkeep::Ruled::Already, "kept twice");
     let done = upkeep::summarize(&store, &ollama, &mind, EMBEDDER, id).await.unwrap();
-    let prompt = store.preferences(mind::MOST_PREFERENCES).unwrap();
+    let prompt = store.preferences(contract::MOST_PREFERENCES).unwrap();
     println!("c{id}: {} ({} kept); the prompt's preferences: {prompt:?}", done.gist, done.learned);
     assert_eq!(prompt.len(), 1, "summarizing kept the rule a second time");
 }

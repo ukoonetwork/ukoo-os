@@ -1,4 +1,4 @@
-//! The WAV format Pebble keeps and sends sound in: 16-bit mono at 16 kHz.
+//! The WAV format Fren keeps and sends sound in: 16-bit mono at 16 kHz.
 
 #[cfg(test)]
 use std::path::Path;
@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 
 use crate::audio::ears::RATE;
 
-/// A 16-bit mono WAV file's samples. Only tests read sound straight from a file: Pebble reads its own through its
+/// A 16-bit mono WAV file's samples. Only tests read sound straight from a file: Fren reads its own through its
 /// memory's files, which may be sealed.
 #[cfg(test)]
 pub(crate) fn read_wav(path: &Path) -> Result<Vec<f32>> {

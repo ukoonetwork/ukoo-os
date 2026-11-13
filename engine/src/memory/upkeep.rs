@@ -8,15 +8,18 @@ use jiff::{Timestamp, Zoned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::talk::chatty;
 use crate::memory::recall::{self, as_document, pieces, unit};
 use crate::memory::speech;
 pub use crate::memory::store::PROFILE;
+use crate::talk::chatty;
+use ukoo_core::Message;
+use ukoo_core::contract::{FORMER_NAMES, NAME};
+use ukoo_core::skills::{Lasts, Skill};
+
 use crate::memory::store::{EMBEDDER, MemoryId, Speaker, Store, Turn};
 use crate::memory::when;
-use crate::mind::{Mind, NAME};
-use crate::mind::ollama::{Client, Message};
-use crate::mind::skills::{Lasts, Skill};
+use crate::mind::Mind;
+use crate::mind::ollama::Client;
 
 const INSTRUCTIONS: &str = r#"You keep the memory of {name}, a robot that talks with people. Read the conversation and write:
 - "summary": 2 to 4 short sentences in the past tense, one topic each, about what people told {name}, asked it to do or decided, and what {name} did. Keep names, dates, numbers, plans and requests. Leave out questions {name} couldn't answer and anything it didn't remember. Copy day words and dates exactly as the conversation has them, brackets included; never add a date it doesn't have.
@@ -39,7 +42,7 @@ const ASK_AT: f32 = 0.6;
 const COMPARE: &str = r#"You keep the memory of {name}, a robot. Compare a note it already has with a new one. Answer "same" if the new note adds nothing, "updated" if it changes or corrects the old one, or "different" if both are worth keeping."#;
 
 const PROFILE_INSTRUCTIONS: &str = r#"You keep the memory of {name}, a robot that talks with people. From the notes below, write what a close friend would keep in mind about the person {name} talks with most: who they are, what they're working on, the people in their life, their plans and dates, and what they like.
-Write 3 to 6 short lines, the most important first, each one sentence that makes sense on its own, with their name if the notes give it. Merge notes that say the same thing. Leave out one-off questions and requests, anything that sounds like a joke or a mistake, and troubles with health, money or relationships: other people may be in the room. Use only what the notes say."#;
+Write 3 to 6 short lines, the most important first, each one sentence that makes sense on its own, with their name if the notes give it. Merge notes that say the same thing. Leave out one-off questions and requests, how they felt on a particular day, anything that sounds like a joke or a mistake, and troubles with health, money or relationships: other people may be in the room. Use only what the notes say."#;
 
 #[derive(Deserialize)]
 struct Written {
@@ -65,7 +68,7 @@ enum Said {
     #[serde(rename = "always")]
     Always,
     #[serde(rename = "not said")]
-    NotSaid,
+    Unsaid,
 }
 
 #[derive(Deserialize)]
@@ -104,13 +107,13 @@ pub async fn catch_up(store: &Store, ollama: &Client, mind: &Mind, embedder: &st
     Ok(done)
 }
 
-/// What Pebble keeps in mind about the person it talks with most: always in the prompt, so it knows them without being
-/// asked about them. Asked "Zuri.io" without it, Pebble asked what Zuri.io does, though it had the fact.
+/// What Fren keeps in mind about the person it talks with most: always in the prompt, so it knows them without being
+/// asked about them. Asked "Zuri.io" without it, Fren asked what Zuri.io does, though it had the fact.
 pub fn profile(store: &Store) -> Result<Vec<String>> {
     Ok(store.setting(PROFILE)?.and_then(|lines| serde_json::from_str(&lines).ok()).unwrap_or_default())
 }
 
-/// Rewrites the profile from the facts Pebble has. Private ones stay out, since it can't tell who's in the room.
+/// Rewrites the profile from the facts Fren has. Private ones stay out, since it can't tell who's in the room.
 pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Result<()> {
     #[derive(Deserialize)]
     struct Written {
@@ -133,7 +136,7 @@ pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Resul
         "required": ["lines"],
         "additionalProperties": false,
     });
-    let generated = ollama.chat(&mind.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
+    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
     let written: Written = serde_json::from_str(generated.text.trim()).context("the profile wasn't the JSON asked for")?;
     let lines: Vec<&str> = written.lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
     store.set_setting(PROFILE, &serde_json::to_string(&lines)?)?;
@@ -163,7 +166,7 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
         content.push('\n');
         content.push_str(part);
         let messages = [Message::system(INSTRUCTIONS.replace("{name}", NAME)), Message::user(content)];
-        let generated = ollama.chat(&mind.model, &messages, &mind.opts(NUM_PREDICT, schema()), |_| {}).await?;
+        let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema()), |_| {}).await?;
         let mut this: Written = serde_json::from_str(generated.text.trim()).context("the summary wasn't the JSON asked for")?;
         found.append(&mut this.facts);
         written = Some(this);
@@ -187,10 +190,9 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
 
     // A fact is kept only if its evidence is in what a person said: the evidence check that replaces Cortex's
     // reviewer models. It counts from the moment it was said, so "what did I tell you on Monday?" finds it.
-    let person: Vec<(i64, String)> =
-        turns.iter().filter(|t| t.speaker == Speaker::Person).map(|t| (t.at, plain(&dated(t, &tz)))).collect();
+    let person: Vec<(i64, String)> = turns.iter().filter(|t| t.speaker == Speaker::Person).map(|t| (t.at, plain(&dated(t, &tz)))).collect();
     let total = found.len();
-    // A line that made a rule Pebble keeps to while they talked stays the rule it made then.
+    // A line that made a rule Fren keeps to while they talked stays the rule it made then.
     let (told, now) = (store.rules_told(id)?, Timestamp::now().as_second());
     let kept: Vec<(WrittenFact, i64, Option<i64>)> = found
         .into_iter()
@@ -259,7 +261,7 @@ pub async fn reembed(store: &Store, ollama: &Client, embedder: &str) -> Result<u
     Ok(written.len())
 }
 
-/// A rule Pebble was just told to keep, from the line `said` in `conversation` at `now`.
+/// A rule Fren was just told to keep, from the line `said` in `conversation` at `now`.
 pub struct NewRule<'a> {
     pub text: &'a str,
     pub lasts: Lasts,
@@ -268,7 +270,7 @@ pub struct NewRule<'a> {
     pub now: &'a Zoned,
 }
 
-/// What became of a rule Pebble was told to keep.
+/// What became of a rule Fren was told to keep.
 #[derive(Debug, PartialEq)]
 pub enum Ruled {
     /// Kept until `ends_at`, or for good; `replaced` an older rule it updates.
@@ -348,10 +350,13 @@ struct NewFact {
     ends_at: Option<i64>,
 }
 
+/// A kept fact or preference: its id, kind, text and vector, and when a rule for the day ends.
+type Kept = (i64, String, String, Vec<f32>, Option<i64>);
+
 /// A conversation's new facts, decided before any is written, each checked against the kept ones and those added before it.
 struct Learning {
-    /// The current facts and preferences when it began: (id, kind, text, vector, when a rule for the day ends).
-    kept: Vec<(i64, String, String, Vec<f32>, Option<i64>)>,
+    /// The current facts and preferences when it began.
+    kept: Vec<Kept>,
     new: Vec<NewFact>,
 }
 
@@ -412,11 +417,12 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-/// A preference says how Pebble should talk or behave, and the Mind words each one with its name ("prefers Pebble to
-/// keep answers short"). One without it is about the person: "likes beans" filed as a preference had Pebble bring beans
+/// A preference says how Fren should talk or behave, and the Mind words each one with its name ("prefers Fren to
+/// keep answers short"). One without it is about the person: "likes beans" filed as a preference had Fren bring beans
 /// into every reply.
 fn is_preference(kind: &str, text: &str) -> bool {
-    kind == "preference" && text.to_lowercase().contains(&NAME.to_lowercase())
+    let text = text.to_lowercase();
+    kind == "preference" && std::iter::once(&NAME).chain(FORMER_NAMES).any(|name| text.contains(&name.to_lowercase()))
 }
 
 /// Whether a new note repeats, updates or sits beside an old one: the Mind's call, as words are what differ.
@@ -432,7 +438,7 @@ async fn compare(ollama: &Client, mind: &Mind, old: &str, new: &str) -> Result<V
         "required": ["answer"],
         "additionalProperties": false,
     });
-    let generated = ollama.chat(&mind.model, &messages, &mind.opts(16, schema), |_| {}).await?;
+    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(16, schema), |_| {}).await?;
     Ok(serde_json::from_str::<Answer>(generated.text.trim()).context("the comparison wasn't the JSON asked for")?.answer)
 }
 
@@ -509,11 +515,7 @@ fn parts(turns: &[Turn], tz: &TimeZone) -> Vec<String> {
             Speaker::Ukoo => {
                 let skills: Vec<Skill> = turn.actions.as_deref().and_then(|a| serde_json::from_str(a).ok()).unwrap_or_default();
                 let chose: Vec<String> = skills.iter().map(Skill::to_string).collect();
-                if chose.is_empty() {
-                    format!("{NAME}: {text}\n")
-                } else {
-                    format!("{NAME}: {text} (skills: {})\n", chose.join(", "))
-                }
+                if chose.is_empty() { format!("{NAME}: {text}\n") } else { format!("{NAME}: {text} (skills: {})\n", chose.join(", ")) }
             }
         };
         if !part.is_empty() && part.len() + line.len() > PART_CHARS {
@@ -553,9 +555,9 @@ fn keep_said_dates(text: &str, said: &str) -> String {
         if known.contains(&(day, month)) || cuts.iter().any(|cut| cut.contains(&span.start)) {
             continue;
         }
-        let year = text[span.end..].strip_prefix(' ').is_some_and(|rest| {
-            rest.as_bytes().get(..4).is_some_and(|digits| digits.iter().all(u8::is_ascii_digit))
-        });
+        let year = text[span.end..]
+            .strip_prefix(' ')
+            .is_some_and(|rest| rest.as_bytes().get(..4).is_some_and(|digits| digits.iter().all(u8::is_ascii_digit)));
         cuts.push(text[..span.start].trim_end().len()..if year { span.end + 5 } else { span.end });
     }
 
@@ -589,7 +591,8 @@ mod tests {
 
     #[test]
     fn a_preference_for_today_ends_that_night() {
-        let at = |day: i8, hour: i8| jiff::civil::date(2026, 11, day).at(hour, 0, 0, 0).to_zoned(TimeZone::UTC).unwrap().timestamp().as_second();
+        let at =
+            |day: i8, hour: i8| jiff::civil::date(2026, 11, day).at(hour, 0, 0, 0).to_zoned(TimeZone::UTC).unwrap().timestamp().as_second();
         assert_eq!(ends(Lasts::Today, at(11, 21), &TimeZone::UTC), Some(at(12, 4)));
         assert_eq!(ends(Lasts::Always, at(11, 21), &TimeZone::UTC), None);
     }
@@ -610,14 +613,23 @@ mod tests {
     }
 
     #[test]
-    fn a_preference_is_about_pebble() {
-        assert!(is_preference("preference", "A person prefers Pebble to keep answers short."));
+    fn a_preference_is_about_it() {
+        assert!(is_preference("preference", "A person prefers Fren to keep answers short."));
+        assert!(is_preference("preference", "Pebble keeps answers short."), "an older memory, from its name before");
         assert!(!is_preference("preference", "The person likes beans, chapati, rice, and beef."));
         assert!(!is_preference("fact", "Wanjiru loves football."));
     }
 
     fn new_fact(kind: &str, text: &str, vector: [f32; 2], replaces: Option<Replaces>) -> NewFact {
-        NewFact { kind: kind.into(), text: text.into(), evidence: "they said so".into(), at: 0, vector: vector.to_vec(), replaces, ends_at: None }
+        NewFact {
+            kind: kind.into(),
+            text: text.into(),
+            evidence: "they said so".into(),
+            at: 0,
+            vector: vector.to_vec(),
+            replaces,
+            ends_at: None,
+        }
     }
 
     #[test]
@@ -625,7 +637,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let id = store.start_conversation(0).unwrap();
         let old = store.add_fact("fact", "Otieno takes no sugar.", "no sugar", id, 1, &[1.0, 0.0]).unwrap();
-        let preference = store.add_fact("preference", "Pebble keeps answers short.", "keep it short", id, 1, &[1.0, 0.0]).unwrap();
+        let preference = store.add_fact("preference", "Fren keeps answers short.", "keep it short", id, 1, &[1.0, 0.0]).unwrap();
         let mut learning = Learning::new(&store).unwrap();
         assert_eq!(learning.nearest("fact", &[1.0, 0.0]), Some((1.0, Replaces::Kept(old), "Otieno takes no sugar.".into())));
         learning.add(new_fact("fact", "Otieno takes two sugars.", [0.8, 0.6], Some(Replaces::Kept(old))));
@@ -653,7 +665,7 @@ mod tests {
         ];
         assert_eq!(
             parts(&turns, &TimeZone::UTC),
-            ["Person: Go to the red tent.\nPebble: I can't move yet. (skills: drive_to red_tent)\nPerson: Okay.\nPebble: Anything else?\n"]
+            ["Person: Go to the red tent.\nFren: I can't move yet. (skills: drive_to red_tent)\nPerson: Okay.\nFren: Anything else?\n"]
         );
     }
 

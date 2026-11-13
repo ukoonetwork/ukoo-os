@@ -1,0 +1,3 @@
+# The width the code was written at, and one-line forms wherever they fit, so formatting moved as little as it could.
+max_width = 140
+use_small_heuristics = "Max"

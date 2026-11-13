@@ -1,19 +1,19 @@
-//! Which face the page shows, from what Pebble is doing.
+//! Which face the page shows, from what Fren is doing.
 
-use crate::protocol::Face;
+use ukoo_protocol::Face;
 
-/// `awake` is None when Pebble has no ears.
+/// `awake` is None when Fren has no ears.
 #[derive(Default)]
-pub(super) struct Doing {
-    pub(super) calling: bool,
-    pub(super) speaking: bool,
-    pub(super) looking: bool,
-    pub(super) replying: bool,
-    pub(super) awake: Option<bool>,
+pub struct Doing {
+    pub calling: bool,
+    pub speaking: bool,
+    pub looking: bool,
+    pub replying: bool,
+    pub awake: Option<bool>,
 }
 
 impl Doing {
-    pub(super) fn face(&self) -> Face {
+    pub fn face(&self) -> Face {
         if self.calling {
             Face::Calling
         } else if self.speaking {

@@ -1,4 +1,4 @@
-//! Pebble's sight: when it looks, one photo from the computer's camera, put into words by a vision model beside the
+//! Fren's sight: when it looks, one photo from the computer's camera, put into words by a vision model beside the
 //! Mind. The camera is on only while the photo is taken, and the photo is never saved. Off until `ukoo sight on`.
 
 use std::path::PathBuf;
@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use tokio::process::Command;
+use ukoo_core::Message;
+use ukoo_core::contract::NAME;
+use ukoo_protocol::{Card, Shows};
 
 use crate::memory::store::Store;
-use crate::mind::NAME;
-use crate::mind::ollama::{ChatOpts, Client, Message};
-use crate::protocol::{Card, Shows};
+use crate::mind::ollama::{ChatOpts, Client};
 
 /// Chosen 4 Nov: with Whisper loaded, the 4b pushed the Mind out of memory and a look took 20 s; this fits beside both.
 pub const MODEL: &str = "qwen3-vl:2b-instruct";
@@ -27,15 +28,15 @@ const NUM_CTX: u32 = 2048;
 // The camera's first second comes out dark while its exposure settles.
 const SETTLED: &str = "select=gte(n\\,30)";
 const PHOTO_WAIT: Duration = Duration::from_secs(10);
-/// How long a camera note answers questions before Pebble has to look again.
+/// How long a camera note answers questions before Fren has to look again.
 pub const FRESH_FOR: Duration = Duration::from_secs(120);
 
 // The note prompt keeps skin colour out, and so does this, in case the model forgets: a colour word just before
 // someone goes, and so does a phrase about skin or origin.
 const COLOURS: &[&str] = &["black", "white", "dark", "brown", "light", "fair", "pale"];
 const SOMEONE: &[&str] = &[
-    "man", "men", "woman", "women", "person", "persons", "people", "boy", "boys", "girl", "girls", "child", "children", "guy",
-    "guys", "lady", "ladies", "kid", "kids",
+    "man", "men", "woman", "women", "person", "persons", "people", "boy", "boys", "girl", "girls", "child", "children", "guy", "guys",
+    "lady", "ladies", "kid", "kids",
 ];
 const ORIGINS: &[&str] = &["african", "asian", "caucasian", "hispanic", "latino", "latina", "ethnic"];
 
@@ -102,12 +103,13 @@ impl Eyes {
         }
     }
 
-    /// Takes a photo and puts it into words, what answers `asked` first.
-    pub async fn look(&self, ollama: &Client, asked: &str) -> Result<Look> {
+    /// Takes a photo and puts it into words, what answers `asked` first; the photo comes back too, as a card.
+    pub async fn look(&self, ollama: &Client, asked: &str) -> Result<(Look, Card)> {
         let started = Instant::now();
         let photo = self.photo().await?;
         let photo_took = started.elapsed();
         let image = base64::engine::general_purpose::STANDARD.encode(photo);
+        let card = card(&image);
         let opts = ChatOpts {
             num_ctx: NUM_CTX,
             num_predict: NOTE_TOKENS,
@@ -122,18 +124,22 @@ impl Eyes {
         if note.is_empty() {
             bail!("{} described nothing", self.model);
         }
-        Ok(Look { note, at: Instant::now(), photo_took, note_took: started.elapsed() - photo_took })
+        Ok((Look { note, at: Instant::now(), photo_took, note_took: started.elapsed() - photo_took }, card))
     }
 }
 
 impl Eyes {
-    /// A photo taken now, as a card for the face page; it goes to the page in memory and is never saved.
+    /// A photo taken now, as a card for the face page.
     pub async fn snapshot(&self) -> Result<Card> {
-        let photo = base64::engine::general_purpose::STANDARD.encode(self.photo().await?);
-        let caption = jiff::Zoned::now().strftime("%H:%M").to_string();
-        let shows = Shows::Camera { src: format!("data:image/jpeg;base64,{photo}") };
-        Ok(Card { shows, title: "What I see".to_string(), caption, source: None, link: None })
+        Ok(card(&base64::engine::general_purpose::STANDARD.encode(self.photo().await?)))
     }
+}
+
+/// A photo as a card for the face page; it goes to the page in memory and is never saved.
+fn card(photo: &str) -> Card {
+    let caption = jiff::Zoned::now().strftime("%H:%M").to_string();
+    let shows = Shows::Camera { src: format!("data:image/jpeg;base64,{photo}") };
+    Card { shows, title: "What I see".to_string(), caption, source: None, link: None }
 }
 
 /// One frame from the first camera once its exposure has settled: the camera is on for about 1.3 s.
@@ -173,8 +179,12 @@ fn without_skin(note: &str) -> String {
         .map(|phrase| {
             let words: Vec<&str> = phrase.split(' ').collect();
             let someone_next = |i: usize| words.get(i + 1).is_some_and(|next| SOMEONE.contains(&word(next).as_str()));
-            let left: Vec<&str> =
-                words.iter().enumerate().filter(|&(i, w)| !(COLOURS.contains(&word(w).as_str()) && someone_next(i))).map(|(_, w)| *w).collect();
+            let left: Vec<&str> = words
+                .iter()
+                .enumerate()
+                .filter(|&(i, w)| !(COLOURS.contains(&word(w).as_str()) && someone_next(i)))
+                .map(|(_, w)| *w)
+                .collect();
             left.join(" ")
         })
         .collect();
@@ -187,10 +197,7 @@ mod tests {
 
     #[test]
     fn notes_leave_out_skin_colour() {
-        assert_eq!(
-            without_skin("a black man in a black shirt, a blue water bottle"),
-            "a man in a black shirt, a blue water bottle"
-        );
+        assert_eq!(without_skin("a black man in a black shirt, a blue water bottle"), "a man in a black shirt, a blue water bottle");
         assert_eq!(without_skin("Two dark people by a fire, a white car."), "Two people by a fire, a white car.");
         assert_eq!(without_skin("a light-skinned woman, a red tent; an Asian man"), "a red tent");
         assert_eq!(without_skin("a man with dark skin"), "");
@@ -213,7 +220,7 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let eyes = Eyes::new(MODEL, Some(PathBuf::from(std::env::var("UKOO_PHOTO").expect("UKOO_PHOTO: a photo"))));
         for asked in ["What do you see?", "What am I holding?", "What colour is my shirt?"] {
-            let look = eyes.look(&ollama, asked).await.unwrap();
+            let (look, _) = eyes.look(&ollama, asked).await.unwrap();
             println!("{asked} ({:.1} s): {}", look.note_took.as_secs_f64(), look.note);
         }
     }

@@ -3,9 +3,14 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::body::guardian::{MAX_DEGREES, MAX_METERS};
+pub mod defs;
+
+pub use defs::{Claim, DEFS, Def, Target};
 
 pub const MAX_ACTIONS: usize = 3;
+/// The longest drive and the widest turn one skill may ask for; the Guardian holds every move to them too.
+pub const MAX_METERS: f64 = 5.0;
+pub const MAX_DEGREES: i64 = 180;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,16 +23,31 @@ pub struct Reply {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "skill", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Skill {
-    DriveTo { target: String },
-    Drive { direction: DriveDirection, meters: f64 },
-    Turn { direction: TurnDirection, degrees: i64 },
+    DriveTo {
+        target: String,
+    },
+    Drive {
+        direction: DriveDirection,
+        meters: f64,
+    },
+    Turn {
+        direction: TurnDirection,
+        degrees: i64,
+    },
     // Empty braces, not unit variants: serde skips deny_unknown_fields on tagged unit variants.
     Stop {},
     Scan {},
     Sleep {},
-    Pace { speed: Speed },
-    Chatty { mode: Switch },
-    Rule { rule: String, lasts: Lasts },
+    Pace {
+        speed: Speed,
+    },
+    Chatty {
+        mode: Switch,
+    },
+    Rule {
+        rule: String,
+        lasts: Lasts,
+    },
     Look {
         // The computer's camera can't point, so its look has no direction.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,6 +57,11 @@ pub enum Skill {
         kind: ShowKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         query: Option<String>,
+    },
+    /// The talk drawn on the face page: its topic in the middle and short ideas from it around.
+    Sketch {
+        topic: String,
+        ideas: Vec<String>,
     },
 }
 
@@ -64,7 +89,7 @@ pub enum LookDirection {
     Ahead,
 }
 
-/// How fast Pebble speaks, from now on.
+/// How fast Fren speaks, from now on.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Speed {
@@ -80,7 +105,7 @@ pub enum Switch {
     Off,
 }
 
-/// How long a rule Pebble is told to keep lasts.
+/// How long a rule Fren is told to keep lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lasts {
@@ -109,55 +134,20 @@ impl fmt::Display for Skill {
         let Ok(Value::Object(fields)) = serde_json::to_value(self) else {
             return write!(f, "{self:?}");
         };
-        let words: Vec<String> =
-            fields.values().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect();
+        let words: Vec<String> = fields.values().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect();
         write!(f, "{}", words.join(" "))
     }
 }
 
 /// The approved JSON Schema, with only the skills the body `offers`. `places` fills the `drive_to` target list.
 pub fn schema(places: &[&str], offers: &[&str], camera: Camera) -> Value {
-    let skills = [
-        skill("drive_to", json!({ "target": { "enum": places } }), &["target"]),
-        skill(
-            "drive",
-            json!({
-                "direction": { "enum": ["forward", "back"] },
-                "meters": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_METERS },
-            }),
-            &["direction", "meters"],
-        ),
-        skill(
-            "turn",
-            json!({
-                "direction": { "enum": ["left", "right"] },
-                "degrees": { "type": "integer", "minimum": 1, "maximum": MAX_DEGREES },
-            }),
-            &["direction", "degrees"],
-        ),
-        skill("stop", json!({}), &[]),
-        skill("scan", json!({}), &[]),
-        skill("sleep", json!({}), &[]),
-        skill("pace", json!({ "speed": { "enum": ["slower", "faster", "normal"] } }), &["speed"]),
-        skill("chatty", json!({ "mode": { "enum": ["on", "off"] } }), &["mode"]),
-        skill("rule", json!({ "rule": { "type": "string" }, "lasts": { "enum": ["today", "always"] } }), &["rule", "lasts"]),
-        match camera {
-            Camera::Pointing => skill(
-                "look",
-                json!({ "direction": { "enum": ["up", "down", "left", "right", "ahead"] } }),
-                &["direction"],
-            ),
-            Camera::Fixed => skill("look", json!({}), &[]),
-        },
-        skill(
-            "show",
-            json!({ "kind": { "enum": ["map", "camera", "image"] }, "query": { "type": "string" } }),
-            &["kind"],
-        ),
-    ];
-    let offered: Vec<Value> = skills
-        .into_iter()
-        .filter(|s| s["properties"]["skill"]["const"].as_str().is_some_and(|name| offers.contains(&name)))
+    let offered: Vec<Value> = DEFS
+        .iter()
+        .filter(|def| offers.contains(&def.name))
+        .map(|def| {
+            let (args, required) = (def.args)(places, camera);
+            skill(def.name, args, required)
+        })
         .collect();
     reply_schema(json!({ "type": "array", "maxItems": MAX_ACTIONS, "items": { "oneOf": offered } }))
 }
@@ -217,13 +207,7 @@ pub fn parse(text: &str, places: &[&str]) -> Result<Reply, String> {
 
 /// What the types can't say: a place the body knows, and a drive's or a turn's size.
 fn check(action: &Skill, places: &[&str]) -> Result<(), String> {
-    match action {
-        Skill::DriveTo { target } if !places.contains(&target.as_str()) => Err(format!("unknown place {target}")),
-        // Ollama's grammar ignores ranges on decimals, so this check is the only one.
-        Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS => Err(format!("drive {meters} m is out of range")),
-        Skill::Turn { degrees, .. } if !(1..=MAX_DEGREES).contains(degrees) => Err(format!("turn {degrees} degrees is out of range")),
-        _ => Ok(()),
-    }
+    (action.def().check)(action, places)
 }
 
 /// The skills still readable in a reply `parse` refused, so a slip in the JSON doesn't lose them: each whole object in
@@ -240,7 +224,8 @@ pub fn salvage(text: &str, places: &[&str]) -> Vec<Skill> {
 
 /// What follows the last `"do": [` in `text`; quotes in the words before it are escaped, so they can't make one.
 fn do_list(text: &str) -> Option<&str> {
-    text.rmatch_indices("\"do\"").find_map(|(at, key)| text[at + key.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('['))
+    text.rmatch_indices("\"do\"")
+        .find_map(|(at, key)| text[at + key.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('['))
 }
 
 /// The whole `{…}` objects at the top of a list, skipping whatever else is there, up to the list's `]`; none if it ends
@@ -278,7 +263,7 @@ fn objects(list: &str) -> Option<Vec<&str>> {
     (depth == 0).then_some(found)
 }
 
-fn strip_fence(text: &str) -> &str {
+pub fn strip_fence(text: &str) -> &str {
     let Some(inner) = text.strip_prefix("```") else {
         return text;
     };
@@ -286,29 +271,110 @@ fn strip_fence(text: &str) -> &str {
     inner.strip_suffix("```").unwrap_or(inner).trim()
 }
 
-/// Whether a skill is for the body: sleep, pace, chatty, rule and show are Pebble's own, and so is a look through the
-/// computer's camera.
-pub(crate) fn moves(skill: &Skill, sees: bool) -> bool {
-    !matches!(skill, Skill::Sleep {} | Skill::Pace { .. } | Skill::Chatty { .. } | Skill::Rule { .. } | Skill::Show { .. })
-        && !(sees && matches!(skill, Skill::Look { .. }))
+/// Whether a skill is for the body: sleep, pace, chatty, rule, show and sketch are Fren's own, and so is a look through
+/// the computer's camera.
+pub fn moves(skill: &Skill, sees: bool) -> bool {
+    match skill.def().target {
+        Target::Body => true,
+        Target::Fren => false,
+        Target::Camera => !sees,
+    }
 }
 
 // What, asked to show "a map", means the camp the rover drives in.
-pub(crate) const THE_CAMP: &[&str] = &["here", "map", "the map", "your map", "a map", "where you are", "where we are", "this place"];
+pub const THE_CAMP: &[&str] = &["here", "map", "the map", "your map", "a map", "where you are", "where we are", "this place"];
 // "Look up who won the match" came out as a picture of "who won the match last night": a picture or a map is of a thing
 // or a place, and a question or a whole sentence isn't one.
-const NOT_A_THING: &[&str] = &["who", "what", "when", "why", "how", "which", "whose", "did", "does", "won", "news", "score", "latest", "result", "results"];
+const NOT_A_THING: &[&str] =
+    &["who", "what", "when", "why", "how", "which", "whose", "did", "does", "won", "news", "score", "latest", "result", "results"];
 const MOST_WORDS: usize = 6;
 
-pub(crate) fn asks_a_question(query: &str) -> bool {
+pub fn asks_a_question(query: &str) -> bool {
     let words: Vec<String> = query.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
     words.len() > MOST_WORDS || words.iter().any(|w| NOT_A_THING.contains(&w.as_str()))
 }
 
-/// Whether a map query is of where Pebble is, which it can't know with no body: asked about the weather, it once chose a
+/// The most ideas a sketch holds: four a side still fit the board.
+pub const MOST_IDEAS: usize = 8;
+const TOPIC_WORDS: usize = 5;
+const IDEA_WORDS: usize = 6;
+// Left at the end of a cut idea, these read as unfinished.
+const DANGLING: &[&str] = &["a", "an", "the", "and", "or", "but", "so", "to", "of", "in", "on", "at", "for", "with", "by", "from"];
+
+/// A sketch's words made fit for the board: each cut to a few words, empty and repeated ideas dropped, at most
+/// MOST_IDEAS of them; none when fewer than two are left, since one idea isn't a sketch.
+pub fn tidy_sketch(topic: &str, ideas: &[String]) -> Option<(String, Vec<String>)> {
+    let topic = few_words(topic, TOPIC_WORDS);
+    let mut kept: Vec<String> = Vec::new();
+    for idea in ideas.iter().map(|idea| few_words(idea, IDEA_WORDS)) {
+        if !idea.is_empty() && kept.len() < MOST_IDEAS && !kept.iter().any(|k| k.eq_ignore_ascii_case(&idea)) {
+            kept.push(idea);
+        }
+    }
+    (!topic.is_empty() && kept.len() >= 2).then_some((topic, kept))
+}
+
+/// At most `most` words, without a list's bullet, the punctuation at the end, or a small word a cut leaves hanging.
+fn few_words(text: &str, most: usize) -> String {
+    let all: Vec<&str> = text.trim_start_matches(|c: char| matches!(c, '-' | '•' | '*') || c.is_whitespace()).split_whitespace().collect();
+    let mut words = all[..all.len().min(most)].to_vec();
+    if words.len() < all.len() {
+        while words.last().is_some_and(|word| DANGLING.contains(&word.to_lowercase().as_str())) {
+            words.pop();
+        }
+    }
+    words.join(" ").trim_end_matches(['.', ',', ';', ':', '-', '–', '—']).to_string()
+}
+
+// Before a sketch word, these make it the speaker's own drawing: "I'll sketch it", "she will draw it", "going to draw".
+const THEIR_OWN: &[&str] = &["i", "i'll", "we", "we'll", "he", "she", "they", "he'll", "she'll", "they'll", "will", "to"];
+
+/// Whether the words ask for a sketch, or say yes to Fren's question offering one: they name one (sketch or draw, a
+/// whiteboard or the board, a mind map) and aren't the person drawing it themselves. "I'll sketch it on paper later."
+/// got one every time.
+pub fn asks_for_a_sketch(said: &str, offer: Option<&str>) -> bool {
+    let words = sketch_words(said);
+    let to_fren = words.iter().any(|word| word == "you");
+    let asked = names_a_sketch(&words).into_iter().any(|i| to_fren || i == 0 || !THEIR_OWN.contains(&words[i - 1].as_str()));
+    asked || offer.is_some_and(|last| last.trim_end().ends_with('?') && !names_a_sketch(&sketch_words(last)).is_empty())
+}
+
+fn sketch_words(text: &str) -> Vec<String> {
+    let text = text.replace('’', "'");
+    text.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()).collect()
+}
+
+/// Where the words name a sketch.
+fn names_a_sketch(words: &[String]) -> Vec<usize> {
+    (0..words.len())
+        .filter(|&i| {
+            let (word, before, after) =
+                (words[i].as_str(), i.checked_sub(1).map(|b| words[b].as_str()), words.get(i + 1).map(String::as_str));
+            word.starts_with("sketch")
+                || word.starts_with("draw")
+                || matches!(word, "whiteboard" | "diagram")
+                || (word == "board" && matches!(before, Some("the" | "a")))
+                || (word == "map" && (after == Some("out") || before == Some("mind")))
+        })
+        .collect()
+}
+
+/// Whether a map query is of where Fren is, which it can't know with no body: asked about the weather, it once chose a
 /// map of "current location".
-pub(crate) fn nowhere(query: &str) -> bool {
-    const HERE: &[&str] = &["current location", "my location", "your location", "where i am", "where we are", "where you are", "near me", "near here", "around here", "my area", "nearby"];
+pub fn nowhere(query: &str) -> bool {
+    const HERE: &[&str] = &[
+        "current location",
+        "my location",
+        "your location",
+        "where i am",
+        "where we are",
+        "where you are",
+        "near me",
+        "near here",
+        "around here",
+        "my area",
+        "nearby",
+    ];
     let query = query.to_lowercase();
     query.trim() == "here" || HERE.iter().any(|here| query.contains(here))
 }
@@ -326,11 +392,7 @@ mod tests {
 
     #[test]
     fn parses_the_approved_examples() {
-        let reply = parse(
-            r#"{"say": "Heading to the red tent.", "do": [{"skill": "drive_to", "target": "red_tent"}]}"#,
-            PLACES,
-        )
-        .unwrap();
+        let reply = parse(r#"{"say": "Heading to the red tent.", "do": [{"skill": "drive_to", "target": "red_tent"}]}"#, PLACES).unwrap();
         assert!(matches!(&reply.actions[..], [Skill::DriveTo { target }] if target == "red_tent"));
 
         let reply = parse(r#"{"say": "I see a red tent.", "do": []}"#, PLACES).unwrap();
@@ -388,10 +450,7 @@ mod tests {
         let replies = [
             ("extra top-level field", r#"{"say": "", "do": [], "mood": "happy"}"#),
             ("missing say", r#"{"do": []}"#),
-            (
-                "four skills",
-                r#"{"say": "", "do": [{"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}]}"#,
-            ),
+            ("four skills", r#"{"say": "", "do": [{"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}, {"skill": "stop"}]}"#),
         ];
         for (label, text) in replies {
             assert!(parse(text, PLACES).is_err(), "accepted: {label}");
@@ -408,7 +467,11 @@ mod tests {
         assert_eq!(read(slip), ["drive_to red_tent"]);
         assert_eq!(read(r#"{"say": "Okay.", "do": [{"skill": "stop"},]}"#), ["stop"], "a trailing comma");
         assert_eq!(read(r#"{"say": "Okay.", "do": [{"skill": "stop"}"#), ["stop"], "a list never closed");
-        assert_eq!(read(r#"{"say": "Night.", "do": [{"skill": "sleep"}], "question": "Rough day?"}"#), ["sleep"], "a field the contract doesn't have");
+        assert_eq!(
+            read(r#"{"say": "Night.", "do": [{"skill": "sleep"}], "question": "Rough day?"}"#),
+            ["sleep"],
+            "a field the contract doesn't have"
+        );
         let turn = r#"{"skill": "turn", "direction": "left", "degrees": 90}"#;
         assert_eq!(read(&format!(r#"{{"say": "On it.", "do": [{turn}, {{"skill": "dri"#)), none, "cut off inside a skill");
         assert_eq!(read(r#"{"say": "Sure.", "do": [{"skill": "drive_to", "target": "lake"}"]}"#), none, "a place it doesn't know");
@@ -473,6 +536,62 @@ mod tests {
         assert_eq!(serde_json::to_string(&skills).unwrap(), text);
         assert_eq!(skills[0].to_string(), "drive_to red_tent");
         assert_eq!(skills[1].to_string(), "show camera");
+    }
+
+    #[test]
+    fn a_sketch_is_frens_own_and_keeps_its_words() {
+        let text = r#"{"say": "Here's the plan.", "do": [{"skill": "sketch", "topic": "Balcony garden", "ideas": ["Three pots", "Six hours of sun"]}]}"#;
+        let reply = parse(text, &[]).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Sketch { topic, ideas }] if topic == "Balcony garden" && ideas.len() == 2));
+        assert_eq!(reply.actions[0].to_string(), r#"sketch Balcony garden ["Three pots","Six hours of sun"]"#);
+        assert!(!moves(&reply.actions[0], false));
+        assert!(parse(r#"{"say": "", "do": [{"skill": "sketch", "topic": "Garden"}]}"#, &[]).is_err(), "no ideas");
+    }
+
+    #[test]
+    fn a_sketch_counts_only_when_its_asked_for() {
+        let asked = [
+            "Sketch it.",
+            "Can you sketch that out for me?",
+            "Draw what we've got so far on the screen.",
+            "Put the plan on the board.",
+            "Can you draw this out as a mind map?",
+            "Map out what we said.",
+            "Draw me a cat.",
+            "I'd love a sketch of this.",
+        ];
+        for said in asked {
+            assert!(asks_for_a_sketch(said, None), "{said}");
+        }
+        let not = [
+            "I'll sketch it on paper later.",
+            "I’ll draw it myself tonight.",
+            "We're going to draw lots tomorrow.",
+            "My sister drew our whole garden once.",
+            "Thanks, that really helps.",
+            "What should I plant first?",
+        ];
+        for said in not {
+            assert!(!asks_for_a_sketch(said, None), "{said}");
+        }
+        assert!(asks_for_a_sketch("Yes please.", Some("Want me to sketch this out?")));
+        assert!(!asks_for_a_sketch("Yes please.", Some("I sketched one earlier.")));
+    }
+
+    #[test]
+    fn a_sketch_is_tidied_for_the_board() {
+        let ideas = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let tidied =
+            tidy_sketch(" Balcony garden. ", &ideas(&["- Three pots to start.", "three pots to start", " ", "Basil and mint first"]));
+        assert_eq!(tidied, Some(("Balcony garden".to_string(), ideas(&["Three pots to start", "Basil and mint first"]))));
+        let (_, cut) =
+            tidy_sketch("Garden", &ideas(&["Water every plant in the morning before work", "Keep basil and mint away from the tomatoes"]))
+                .unwrap();
+        assert_eq!(cut, ["Water every plant in the morning", "Keep basil and mint away"], "cut to six words, then a hanging \"from\"");
+        assert_eq!(tidy_sketch("Garden", &ideas(&["One idea", "one idea."])), None, "one idea isn't a sketch");
+        assert_eq!(tidy_sketch(" ", &ideas(&["One", "Two"])), None);
+        let many: Vec<String> = (1..=12).map(|i| format!("Idea {i}")).collect();
+        assert_eq!(tidy_sketch("Lots", &many).unwrap().1.len(), MOST_IDEAS);
     }
 
     #[test]

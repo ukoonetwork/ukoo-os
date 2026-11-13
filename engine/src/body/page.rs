@@ -1,4 +1,4 @@
-//! Pebble's face in the browser: one page, and a WebSocket that carries the conversation both ways.
+//! Fren's face in the browser: one page, and a WebSocket that carries the conversation both ways.
 
 use std::mem::discriminant;
 use std::sync::{Arc, Mutex};
@@ -13,8 +13,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-
-use crate::protocol::{Face, FromClient, ToClient, VERSION};
+use ukoo_protocol::{Face, FromClient, ToClient, VERSION};
 
 pub const ADDRESS: &str = "127.0.0.1:7700";
 pub const URL: &str = "http://localhost:7700";
@@ -123,12 +122,13 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
         return;
     }
     // Any website open in the browser could reach localhost, so only this page may listen in or talk.
+    #[allow(clippy::result_large_err)] // tungstenite's handshake callback fixes the error type.
     let own_page = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         let origin = request.headers().get("origin").and_then(|o| o.to_str().ok()).unwrap_or("");
         if origin == URL || origin == format!("http://{ADDRESS}") {
             Ok(response)
         } else {
-            let mut refused = ErrorResponse::new(Some("only Pebble's own page can connect".into()));
+            let mut refused = ErrorResponse::new(Some("only Fren's own page can connect".into()));
             *refused.status_mut() = StatusCode::FORBIDDEN;
             Err(refused)
         }
@@ -185,7 +185,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{Card, Pose, Shows};
+    use ukoo_protocol::{Card, Pose, Shows};
 
     #[test]
     fn the_page_speaks_the_engines_protocol() {
@@ -194,7 +194,8 @@ mod tests {
 
     #[test]
     fn a_page_opened_late_gets_the_conversation_so_far() {
-        let card = Card { shows: Shows::Camera { src: "data:,".into() }, title: String::new(), caption: String::new(), source: None, link: None };
+        let card =
+            Card { shows: Shows::Camera { src: "data:,".into() }, title: String::new(), caption: String::new(), source: None, link: None };
         let mut replay = Replay::default();
         for event in [
             ToClient::State { state: Face::Thinking },

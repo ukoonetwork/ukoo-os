@@ -1,4 +1,4 @@
-//! Pebble's hearing: the microphone, the Silero voice detector, and Parakeet, run inside the engine.
+//! Fren's hearing: the microphone, the Silero voice detector, and Parakeet, run inside the engine.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -12,12 +12,12 @@ use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::audio::echo::Canceller;
-use crate::talk::chatty;
 use crate::audio::keywords::{Catcher, Event, Example, Keyword, Keywords, Watched};
 use crate::audio::mouth::{self, Mouth};
 use crate::audio::parakeet::Parakeet;
-use crate::body::rover::Brake;
 use crate::audio::turn::Turn;
+use crate::body::rover::Brake;
+use crate::talk::chatty;
 // The WAV format lives in wav.rs; the code that hears still names it from here.
 #[cfg(test)]
 pub(crate) use crate::audio::wav::{read_wav, wav};
@@ -30,11 +30,11 @@ const OVERHEARD_SILENCE: Duration = Duration::from_millis(500);
 // A pause this long sends what was said so far to Parakeet, a guess at the turn's words: if it goes on to
 // END_OF_SPEECH, they're ready then. Speech after the pause makes the guess stale.
 const EARLY: Duration = Duration::from_millis(100);
-// What Parakeet hears as unfinished ("Who invented", "Well...") waits this long for the rest before Pebble answers.
+// What Parakeet hears as unfinished ("Who invented", "Well...") waits this long for the rest before Fren answers.
 // At 1.2 s it answered "Well..." and "India, yeah, I..." while people were still thinking. Held text that was said
-// over Pebble keeps it paused, so this plus the detector and Parakeet stays under STUCK.
+// over Fren keeps it paused, so this plus the detector and Parakeet stays under STUCK.
 const UNFINISHED: Duration = Duration::from_millis(2500);
-// Talked over, Pebble judges loud speech in 10 ms frames, loud by level and speech by the quick detector, which keeps
+// Talked over, Fren judges loud speech in 10 ms frames, loud by level and speech by the quick detector, which keeps
 // out typing, knocks and what's left of its own echo: it lowers its voice after 0.1 s of it within 0.3 s, and pauses
 // after 0.2 s within 0.6 s, keeping its place until it hears what they said. By loudness alone, "wait, wait" and
 // "yeah, right" look the same for a whole second; the words tell them apart.
@@ -44,14 +44,14 @@ const PAUSE: (usize, usize) = (20, 60);
 // With nothing loud for CALM and no words on their way to Parakeet, it carries on; after STUCK, whatever happened.
 const CALM: u64 = RATE as u64 * 6 / 10;
 const STUCK: u64 = RATE as u64 * 4;
-// Speech over Pebble with less loud time than this is what the canceller left of its own voice: short bursts, up to
+// Speech over Fren with less loud time than this is what the canceller left of its own voice: short bursts, up to
 // 0.4 s in the echo test, some as loud as a person.
 const ENOUGH: Duration = Duration::from_millis(250);
 // Loud is this many times the room's quiet level, and never under LEAST_LOUD. With the Mac at 44% volume, a voice from
-// its speakers reached 0.04, and Pebble's own leftovers stayed under 0.003.
+// its speakers reached 0.04, and Fren's own leftovers stayed under 0.003.
 const OVER_QUIET: f32 = 6.0;
 const LEAST_LOUD: f32 = 0.01;
-// Words said over Pebble are sent from this long before they got loud. Where they got loud is forgotten after
+// Words said over Fren are sent from this long before they got loud. Where they got loud is forgotten after
 // STALE with nothing loud, longer than the silence that closes a piece of speech.
 const PREROLL: u64 = RATE as u64 * 3 / 10;
 const STALE: u64 = RATE as u64 * 8 / 10;
@@ -61,14 +61,22 @@ const LEAD: u64 = RATE as u64 * 4;
 const KEPT: usize = RATE as usize * 30;
 // Moments to learn from wait here for the chat to take them; past this many, the oldest go.
 const MOST_CAUGHT: usize = 32;
-// Woken this soon after its name was heard, Pebble was woken by its name, not by hand.
+// Woken this soon after its name was heard, Fren was woken by its name, not by hand.
 const WOKEN_BY_NAME: Duration = Duration::from_secs(2);
 
 pub enum Heard {
-    /// `over`: said over Pebble, and it gave way. `sound`: what Parakeet heard, at 16 kHz. `unsure`: words in it
+    /// `over`: said over Fren, and it gave way. `sound`: what Parakeet heard, at 16 kHz. `unsure`: words in it
     /// Parakeet gave a low chance.
-    Words { text: String, ended: Instant, took: Duration, lasted: Duration, over: bool, sound: Vec<f32>, unsure: Vec<String> },
-    /// In strict mode: someone talked over Pebble, and not to it.
+    Words {
+        text: String,
+        ended: Instant,
+        took: Duration,
+        lasted: Duration,
+        over: bool,
+        sound: Vec<f32>,
+        unsure: Vec<String>,
+    },
+    /// In strict mode: someone talked over Fren, and not to it.
     Over,
     Failed(String),
     /// A note for the screen: with UKOO_TRACE set, speech lost before it became words or a turn, which otherwise leaves
@@ -77,7 +85,9 @@ pub enum Heard {
     /// Its name, said while it was asleep.
     Called,
     /// "Stop", said while it was talking or with a body connected; it has stopped, and `halted` the body if it was moving.
-    Stopped { halted: bool },
+    Stopped {
+        halted: bool,
+    },
 }
 
 /// What the early detector heard of the speech going on, in its samples: where it began, and where the speech the
@@ -143,14 +153,14 @@ pub struct Ears {
     /// Moments the keyword detector was called or nearly called, newest last, to learn its owner's voice from; the chat
     /// decides which to keep (ONBOARDING.md).
     pub examples: Arc<Mutex<VecDeque<Example>>>,
-    /// While set, words said over Pebble stop it only if they're meant for it, so a TV can't.
+    /// While set, words said over Fren stop it only if they're meant for it, so a TV can't.
     pub strict: Arc<AtomicBool>,
     /// Whether the voice detector is in the middle of someone's speech.
     pub speaking: Arc<AtomicBool>,
     pub microphone: String,
     /// How many times sound from the microphone went missing, when the Mac was too busy to take it in time.
     pub dropped: Arc<AtomicU64>,
-    /// Whether the owner's keyword detector is listening for "Pebble" and "stop", asleep or awake.
+    /// Whether the owner's keyword detector is listening for "Fren" and "stop", asleep or awake.
     pub hears_its_name: Arc<AtomicBool>,
     closing: Arc<AtomicBool>,
     listening: Option<std::thread::JoinHandle<()>>,
@@ -169,7 +179,7 @@ impl Drop for Ears {
 }
 
 impl Ears {
-    /// The next `seconds` of what the microphone hears, Pebble's own voice taken out, asleep or awake: a try of a word
+    /// The next `seconds` of what the microphone hears, Fren's own voice taken out, asleep or awake: a try of a word
     /// in the first conversation.
     pub fn record(&self, seconds: f32) -> oneshot::Receiver<Vec<f32>> {
         let (done, recorded) = oneshot::channel();
@@ -227,7 +237,7 @@ impl Ears {
         let mut keywords = match keyword_detector.filter(|path| path.exists()).map(|path| Keywords::load(models, path)) {
             Some(Ok(keywords)) => Some(keywords),
             Some(Err(e)) => {
-                eprintln!("Pebble won't hear its name or \"stop\": {e:#}");
+                eprintln!("Fren won't hear its name or \"stop\": {e:#}");
                 None
             }
             None => None,
@@ -291,7 +301,7 @@ impl Ears {
                     }
                     Err(_) => {}
                 }
-                // Asleep, this is all that hears: the name wakes Pebble, and only the catcher holds the last seconds.
+                // Asleep, this is all that hears: the name wakes Fren, and only the catcher holds the last seconds.
                 catcher.hear(&heard);
                 if let Ok((wanted, done)) = tries.try_recv() {
                     trying = Some((wanted, Vec::with_capacity(wanted), done));
@@ -312,14 +322,14 @@ impl Ears {
                 }
                 was_asleep = asleep;
                 let moving = brake.as_ref().is_some_and(Brake::moving);
-                // What's left of Pebble's own "stop" isn't someone stopping it talking; a body halts anyway, since that's safe.
+                // What's left of Fren's own "stop" isn't someone stopping it talking; a body halts anyway, since that's safe.
                 let hushes = talker.busy() && !talker.saying().to_lowercase().contains("stop");
                 match keywords.as_mut().map(|keywords| keywords.hear(&heard, moving)) {
                     Some(Ok(Some(event))) => {
                         catcher.event(event, asleep, hushes, now).into_iter().for_each(|example| caught(&examples, example, &called));
                         let tracing = std::env::var_os("UKOO_TRACE").is_some();
                         match event {
-                            Event::Heard(Keyword::Pebble) if asleep => {
+                            Event::Heard(Keyword::Call) if asleep => {
                                 called_at = Some(now);
                                 called.send(Heard::Called).ok();
                             }
@@ -390,15 +400,16 @@ impl Ears {
                     if let Some(segment) = detector.front() {
                         let heard_all = guess.ended(segment.start(), segment.samples().len());
                         let guessed = guessing.take().filter(|_| heard_all && overlap.onset.is_none());
-                        // Talked over, the detector is slow to trust a voice mixed with what's left of Pebble's echo
+                        // Talked over, the detector is slow to trust a voice mixed with what's left of Fren's echo
                         // (2.3 s in a test), so the words start where the loudness did.
                         let said = match overlap.onset.take() {
                             Some(at) => {
                                 overlap.asked.store(true, Ordering::SeqCst);
                                 let longest = (segment.samples().len() as u64 + LEAD).min(recent.end);
-                                // Begun before Pebble's reply was, they went on after a pause: their words start
+                                // Begun before Fren's reply was, they went on after a pause: their words start
                                 // where the detector heard them.
-                                let began = recent.end.saturating_sub(segment.samples().len() as u64 + END_OF_SPEECH.as_millis() as u64 * 16);
+                                let began =
+                                    recent.end.saturating_sub(segment.samples().len() as u64 + END_OF_SPEECH.as_millis() as u64 * 16);
                                 let said = recent.since(at.min(began).saturating_sub(PREROLL).max(recent.end - longest));
                                 let loud = said.chunks(FRAME).filter(|frame| level(frame) >= overlap.loud()).count();
                                 (said, Some(Duration::from_millis(10 * loud as u64)))
@@ -448,7 +459,9 @@ impl Ears {
                                 mouth.hush();
                             }
                             let over = over && !strict.load(Ordering::SeqCst);
-                            heard_in.send(Heard::Words { text, ended, took: Duration::ZERO, lasted: ended - began, over, sound, unsure }).ok();
+                            heard_in
+                                .send(Heard::Words { text, ended, took: Duration::ZERO, lasted: ended - began, over, sound, unsure })
+                                .ok();
                             continue;
                         }
                     }
@@ -456,7 +469,7 @@ impl Ears {
                     segments.recv().await
                 };
                 let Some((samples, ended, over, guessed)) = next else { break };
-                // Said over Pebble, the words decide: it stops for a turn. For anything else the listening thread
+                // Said over Fren, the words decide: it stops for a turn. For anything else the listening thread
                 // carries on, once they're quiet: a scrap like "wait, wait," can come before the rest.
                 let not_a_turn = || asking.store(false, Ordering::SeqCst);
                 let trace = |what: String| {
@@ -467,7 +480,7 @@ impl Ears {
                 let seconds = samples.len() as f64 / f64::from(RATE);
                 if over.is_some_and(|loud| loud < ENOUGH) {
                     not_a_turn();
-                    trace(format!("{seconds:.1} s over Pebble, too little of it loud: ignored"));
+                    trace(format!("{seconds:.1} s over Fren, too little of it loud: ignored"));
                     continue;
                 }
                 let (over, start) = (over.is_some(), Instant::now());
@@ -499,8 +512,8 @@ impl Ears {
                         let strict = strict.load(Ordering::SeqCst);
                         if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict) {
                             not_a_turn();
-                            trace(format!("over Pebble, not a turn (strict {strict}): \"{text}\""));
-                            // What's left of Pebble's own voice isn't someone talking over it.
+                            trace(format!("over Fren, not a turn (strict {strict}): \"{text}\""));
+                            // What's left of Fren's own voice isn't someone talking over it.
                             if strict && wants_the_turn(&text, &mouth.saying()) {
                                 heard_in.send(Heard::Over).ok();
                             }
@@ -526,7 +539,9 @@ impl Ears {
                                 mouth.hush();
                             }
                             let lasted = ended - began;
-                            heard_in.send(Heard::Words { text, ended, took: start.elapsed(), lasted, over: over && !strict, sound, unsure }).ok();
+                            heard_in
+                                .send(Heard::Words { text, ended, took: start.elapsed(), lasted, over: over && !strict, sound, unsure })
+                                .ok();
                         } else {
                             trace(format!("unfinished, waiting for the rest: \"{text}\""));
                             held = Some(Held { text, over, began, ended, sound, unsure });
@@ -554,7 +569,7 @@ fn pausing(models: &Path) -> VadModelConfig {
     detecting(models, 0.5, 0.25, EARLY)
 }
 
-/// A quicker, looser detector that only says whether someone's talking over Pebble: mixed with what's left of its
+/// A quicker, looser detector that only says whether someone's talking over Fren: mixed with what's left of its
 /// echo, the strict one took a second or more to trust a voice. Loudness keeps the echo and typing out.
 fn overheard(models: &Path) -> VadModelConfig {
     detecting(models, 0.35, 0.1, OVERHEARD_SILENCE)
@@ -690,19 +705,19 @@ impl Resampler {
     }
 }
 
-/// Someone talking while Pebble does: it lowers its voice, then pauses where it is, and their words decide whether it
+/// Someone talking while Fren does: it lowers its voice, then pauses where it is, and their words decide whether it
 /// stops for their turn or carries on ("mm-hmm", or what's left of its own echo).
 #[derive(Default)]
 struct Overlap {
-    /// Whether each recent frame over Pebble was loud, newest last.
+    /// Whether each recent frame over Fren was loud, newest last.
     recent: VecDeque<bool>,
-    /// Where loud speech over Pebble began, in samples heard, until its words go to Parakeet.
+    /// Where loud speech over Fren began, in samples heard, until its words go to Parakeet.
     onset: Option<u64>,
-    /// Words said over Pebble are on their way to Parakeet, which decides; shared with the task that asks it.
+    /// Words said over Fren are on their way to Parakeet, which decides; shared with the task that asks it.
     asked: Arc<AtomicBool>,
-    /// Whether Pebble was lowered or paused at the last frame.
+    /// Whether Fren was lowered or paused at the last frame.
     held: bool,
-    /// Whether Pebble was busy at the last frame.
+    /// Whether Fren was busy at the last frame.
     was_busy: bool,
     last_loud: u64,
     /// The room's quiet level.
@@ -749,7 +764,7 @@ impl Overlap {
         (self.quiet * OVER_QUIET).max(LEAST_LOUD)
     }
 
-    /// One 10 ms frame of what the microphone heard, Pebble's voice taken out; `at` is where it starts, and `speech`
+    /// One 10 ms frame of what the microphone heard, Fren's voice taken out; `at` is where it starts, and `speech`
     /// whether the detector is in the middle of a piece of speech.
     fn frame(&mut self, level: f32, voice: Voice, speech: bool, at: u64) -> Option<Act> {
         let loud = level >= self.loud();
@@ -760,12 +775,12 @@ impl Overlap {
             let rate = if level < self.quiet { 0.05 } else { 0.0005 };
             self.quiet = if self.quiet == 0.0 { level } else { self.quiet + (level - self.quiet) * rate };
         }
-        // Still needed while the detector holds a piece of speech open: Pebble's leftover echo can keep it open.
+        // Still needed while the detector holds a piece of speech open: Fren's leftover echo can keep it open.
         if !speech && at.saturating_sub(self.last_loud) > STALE {
             self.onset = None;
         }
         let held = voice.ducked || voice.paused;
-        // Pebble finished, was stopped or carried on, so what was loud before doesn't count again.
+        // Fren finished, was stopped or carried on, so what was loud before doesn't count again.
         if !voice.busy || (self.held && !held) {
             self.recent.clear();
             self.asked.store(false, Ordering::SeqCst);
@@ -777,7 +792,7 @@ impl Overlap {
             return None;
         }
         // A reply starting while someone talks waits for their words before it makes a sound: at a 0.3 s silence,
-        // people often go on after a short pause, before Pebble is ready to answer.
+        // people often go on after a short pause, before Fren is ready to answer.
         if starting && speech {
             self.onset.get_or_insert(at);
             return Some(Act::Pause);
@@ -813,38 +828,38 @@ fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(String::from).collect()
 }
 
-/// Whether words heard over Pebble stop it. In strict mode a TV shouldn't, so they have to be meant for it. Once it
+/// Whether words heard over Fren stop it. In strict mode a TV shouldn't, so they have to be meant for it. Once it
 /// has finished there's nothing to stop, and they're judged like anything else it hears.
 fn takes_the_turn(text: &str, saying: &str, busy: bool, strict: bool) -> bool {
     if !busy {
         return true;
     }
-    if strict && !(chatty::names_pebble(text) || chatty::says_stop(text) || asks_for_quiet(text)) {
+    if strict && !(chatty::calls_it(text) || chatty::says_stop(text) || asks_for_quiet(text)) {
         return false;
     }
     wants_the_turn(text, saying)
 }
 
-/// Whether words heard over Pebble want the turn: not just listening, and not what's left of Pebble's own voice
+/// Whether words heard over Fren want the turn: not just listening, and not what's left of Fren's own voice
 /// (`saying`), which the canceller can let through in bursts.
 fn wants_the_turn(text: &str, saying: &str) -> bool {
-    let (heard, pebble) = (words(text), words(saying));
-    let echoed = heard.iter().filter(|word| pebble.contains(word)).count();
+    let (heard, said) = (words(text), words(saying));
+    let echoed = heard.iter().filter(|word| said.contains(word)).count();
     !heard.is_empty() && !just_listening(text) && echoed * 2 < heard.len()
 }
 
-/// Whether the words are a run of what Pebble just said (`saying`), word for word: its own voice heard back as it
+/// Whether the words are a run of what Fren just said (`saying`), word for word: its own voice heard back as it
 /// finished. People echo some of its words in a reply, so only all of them in a row count.
 pub fn repeats(text: &str, saying: &str) -> bool {
-    let (heard, pebble) = (words(text), words(saying));
-    heard.len() >= 3 && pebble.windows(heard.len()).any(|run| run == heard)
+    let (heard, said) = (words(text), words(saying));
+    heard.len() >= 3 && said.windows(heard.len()).any(|run| run == heard)
 }
 
 /// Whether the words only show that someone's listening ("mm-hmm", "yeah, right") rather than take a turn.
 fn just_listening(text: &str) -> bool {
     const ONLY: &[&str] = &[
-        "mm", "mmm", "mhm", "hmm", "mmhmm", "uh", "huh", "ah", "oh", "yeah", "yes", "yep", "right", "okay", "ok", "sure",
-        "wow", "cool", "nice", "true", "exactly", "i", "see",
+        "mm", "mmm", "mhm", "hmm", "mmhmm", "uh", "huh", "ah", "oh", "yeah", "yes", "yep", "right", "okay", "ok", "sure", "wow", "cool",
+        "nice", "true", "exactly", "i", "see",
     ];
     let words = words(text);
     !words.is_empty() && words.len() <= 3 && words.iter().all(|word| ONLY.contains(&word.as_str()))
@@ -870,13 +885,28 @@ pub(crate) fn finished(text: &str) -> Option<bool> {
     text.ends_with(['.', '?', '!']).then_some(true)
 }
 
-/// Whether the words ask Pebble to stop listening.
-pub fn asks_for_quiet(text: &str) -> bool {
-    let plain: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
-    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    ["go to sleep", "stop listening"].iter().any(|phrase| plain.contains(phrase))
-}
+/// What puts Fren to sleep at once, without the Mind: being told to, or told that what's said isn't for it. The Mind
+/// chose sleep for none of 24 such lines on 13 Nov (contract v2.15).
+const QUIET: [&str; 10] = [
+    "go to sleep",
+    "stop listening",
+    "not talking to you",
+    "wasn't talking to you",
+    "that wasn't for you",
+    "not you fren",
+    // "Not you, Fren", as Parakeet writes it.
+    "not you friend",
+    "i'm talking to someone else",
+    "stay out of this",
+    "don't butt in",
+];
 
+/// Whether the words ask Fren to stop listening. Whole words only, so "not talking to your sister" doesn't count.
+pub fn asks_for_quiet(text: &str) -> bool {
+    let spaced = |text: &str| format!(" {} ", words(text).join(" "));
+    let said = spaced(text);
+    QUIET.iter().any(|phrase| said.contains(&spaced(phrase)))
+}
 
 /// Where the detector heard speech in `recording`, as ranges of samples, closing a piece at a pause of `silence`.
 #[cfg(test)]
@@ -898,10 +928,13 @@ pub(crate) fn speech_in(models: &Path, recording: &[f32], silence: Duration) -> 
     found
 }
 
+/// A piece's whole sound, and the guess Parakeet gets at the pause before the piece ends, with how far ahead it goes.
 #[cfg(test)]
-/// A recording cut into pieces as the ears cut it, through both voice detectors: each piece's whole sound, and the
-/// guess Parakeet gets at the pause before the piece ends, with how far ahead of the end it goes.
-pub(crate) fn pieces_of(models: &Path, recording: &[f32]) -> Vec<(Vec<f32>, Option<(Vec<f32>, Duration)>)> {
+pub(crate) type Piece = (Vec<f32>, Option<(Vec<f32>, Duration)>);
+
+#[cfg(test)]
+/// A recording cut into pieces as the ears cut it, through both voice detectors.
+pub(crate) fn pieces_of(models: &Path, recording: &[f32]) -> Vec<Piece> {
     let mut sound = recording.to_vec();
     sound.extend(vec![0.0; RATE as usize]);
     let detector = VoiceActivityDetector::create(&detector(models), 30.0).unwrap();
@@ -957,8 +990,15 @@ mod tests {
             }
         }
         const SAME: &[(&str, &str)] = &[
-            ("i'm", "i am"), ("she's", "she is"), ("it's", "it is"), ("what's", "what is"), ("that's", "that is"), ("i'll", "i will"),
-            ("you're", "you are"), ("don't", "do not"), ("usa", "united states of america"),
+            ("i'm", "i am"),
+            ("she's", "she is"),
+            ("it's", "it is"),
+            ("what's", "what is"),
+            ("that's", "that is"),
+            ("i'll", "i will"),
+            ("you're", "you are"),
+            ("don't", "do not"),
+            ("usa", "united states of america"),
         ];
         out.replace("ukoonetwork", "ukoo network")
             .split_whitespace()
@@ -970,19 +1010,22 @@ mod tests {
     #[test]
     fn finds_the_words_whisper_was_unsure_of() {
         assert_eq!(unsure_words([(" Hi", 0.59), (",", 0.50), (" Pe", 0.39), ("bo", 0.60), (".", 0.78)], 0.5), ["Pebo"]);
-        assert_eq!(unsure_words([(" Bicca", 0.6), ("-", 0.5), ("chi", 0.42), ("-", 0.9), ("tsuki", 0.7), (".", 0.9)], 0.5), ["Bicca-chi-tsuki"]);
+        assert_eq!(
+            unsure_words([(" Bicca", 0.6), ("-", 0.5), ("chi", 0.42), ("-", 0.9), ("tsuki", 0.7), (".", 0.9)], 0.5),
+            ["Bicca-chi-tsuki"]
+        );
         assert!(unsure_words([(" Stop", 0.77), ("!", 0.2)], 0.5).is_empty(), "punctuation doesn't count");
         assert!(unsure_words([], 0.5).is_empty());
         assert_eq!(unsure_words([(" Hi", 0.95), (" Pe", 0.66), ("bo", 0.8)], 0.7), ["Pebo"], "a surer recogniser, a higher cut-off");
     }
 
     #[test]
-    fn with_open_ears_only_words_for_pebble_stop_it() {
+    fn with_open_ears_only_words_for_it_stop_it() {
         let saying = "The red tent is on your left.";
         assert!(takes_the_turn("Pass me the salt please.", saying, true, false));
         assert!(!takes_the_turn("Pass me the salt please.", saying, true, true));
         assert!(takes_the_turn("Pass me the salt please.", saying, false, true));
-        assert!(takes_the_turn("Pebble, what time is it?", saying, true, true));
+        assert!(takes_the_turn("Fren, what time is it?", saying, true, true));
         assert!(takes_the_turn("Stop!", saying, true, true));
         assert!(takes_the_turn("Go to sleep.", saying, true, true));
         assert!(!takes_the_turn("Mind your business.", saying, true, true));
@@ -990,12 +1033,24 @@ mod tests {
 
     #[test]
     fn hears_a_request_for_quiet() {
-        assert!(asks_for_quiet("Okay Pebble, go to sleep."));
+        assert!(asks_for_quiet("Okay Fren, go to sleep."));
         assert!(asks_for_quiet("Go to sleep."));
         assert!(asks_for_quiet("GO TO SLEEP!"));
         assert!(asks_for_quiet("Stop listening!"));
         assert!(!asks_for_quiet("Mind your business."));
         assert!(!asks_for_quiet("I couldn't sleep last night."));
+        assert!(asks_for_quiet("I'm not talking to you."));
+        assert!(asks_for_quiet("I wasn't talking to you."));
+        assert!(asks_for_quiet("Sorry, that wasn't for you."));
+        assert!(asks_for_quiet("Not you, Fren."));
+        assert!(asks_for_quiet("Not you, friend."));
+        assert!(asks_for_quiet("Ignore that, I'm talking to someone else."));
+        assert!(asks_for_quiet("Stay out of this one, it's between me and my brother."));
+        assert!(asks_for_quiet("Fren, don't butt in, we're talking."));
+        assert!(!asks_for_quiet("I'm not talking to my sister anymore."));
+        assert!(!asks_for_quiet("Are you not talking to your sister?"));
+        assert!(!asks_for_quiet("Don't ignore me, I'm talking to you."));
+        assert!(!asks_for_quiet("It's not you, it's me."));
 
         let saying = "Yes, it's Monday today! How are you feeling on this Monday?";
         assert!(repeats("How are you feeling?", saying));
@@ -1009,8 +1064,8 @@ mod tests {
         tokio::task::spawn_blocking(move || Command::new("afplay").arg(file).status().unwrap()).await.unwrap();
     }
 
-    /// Pebble reads while macOS's voice talks over it from the same speakers, like someone in the room: the canceller
-    /// only knows Pebble's voice, so the other one comes through. "Yeah, right" should let Pebble carry on, and a
+    /// Fren reads while macOS's voice talks over it from the same speakers, like someone in the room: the canceller
+    /// only knows Fren's voice, so the other one comes through. "Yeah, right" should let Fren carry on, and a
     /// real question should pause it and come through whole.
     /// cargo test --release -- --ignored pauses_when_talked_over --nocapture (plays about 25 s out loud)
     #[tokio::test]
@@ -1024,7 +1079,7 @@ mod tests {
         };
         let listening = line("listening", "Yeah, right.");
         let question = line("question", "Wait, wait. Can you explain superposition again, more slowly?");
-        let mouth = Arc::new(Mouth::new(&models).unwrap());
+        let mouth = Arc::new(Mouth::new(&models, crate::audio::voices::Voice::default()).unwrap());
         let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         mouth.mark();
@@ -1045,7 +1100,7 @@ mod tests {
         let mut was = false;
         while alone.elapsed() < Duration::from_secs(8) {
             let (ducked, paused) = mouth.held();
-            assert!(mouth.busy() && !paused, "Pebble paused or stopped with nobody talking over it");
+            assert!(mouth.busy() && !paused, "Fren paused or stopped with nobody talking over it");
             dips += usize::from(ducked && !was);
             was = ducked;
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1053,7 +1108,7 @@ mod tests {
         println!("Alone for 8 s: lowered its voice {dips} times");
         play(listening).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
-        assert!(mouth.busy() && mouth.held() == (false, false), "Pebble didn't carry on after \"yeah, right\"");
+        assert!(mouth.busy() && mouth.held() == (false, false), "Fren didn't carry on after \"yeah, right\"");
         assert!(heard.try_recv().is_err(), "\"Yeah, right\" went through as a turn");
 
         let started = Instant::now();
@@ -1070,7 +1125,7 @@ mod tests {
             other => panic!("expected words, got {}", if other.is_err() { "nothing" } else { "something else" }),
         };
         let words_at = started.elapsed();
-        // What the chat does with words said over Pebble.
+        // What the chat does with words said over Fren.
         mouth.hush();
         playing.await.unwrap();
         println!("After the player started: paused at {paused:?}, words at {words_at:?}: {words:?}");
@@ -1079,13 +1134,13 @@ mod tests {
         assert!(words.to_lowercase().contains("superposition"), "heard {words:?}");
     }
 
-    /// Short commands in macOS's voice through the speakers, as Pebble hears them: run it with the simulator going too.
+    /// Short commands in macOS's voice through the speakers, as Fren hears them: run it with the simulator going too.
     /// cargo test --release -- --ignored hears_short_commands --nocapture (plays about 30 s out loud)
     #[tokio::test]
     #[ignore]
     async fn hears_short_commands() {
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let mouth = Arc::new(Mouth::new(&models).unwrap());
+        let mouth = Arc::new(Mouth::new(&models, crate::audio::voices::Voice::default()).unwrap());
         let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         let commands = [
@@ -1128,7 +1183,13 @@ mod tests {
         use sherpa_onnx::{GenerationConfig, LinearResampler};
         let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
         let places = ["red tent", "blue tent", "fire pit", "water tank"];
-        let commands = ["Go to the {}.", "Drive to the {}.", "Take me to the {}, please.", "Can you go to the {}?", "Head over to the {} and wait there."];
+        let commands = [
+            "Go to the {}.",
+            "Drive to the {}.",
+            "Take me to the {}, please.",
+            "Can you go to the {}?",
+            "Head over to the {} and wait there.",
+        ];
         let kokoro = crate::audio::mouth::kokoro(&models.join("tts/kokoro-multi-lang-v1_0"), "model.onnx", 8).unwrap();
         let resampler = LinearResampler::create(kokoro.sample_rate(), RATE).unwrap();
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -1144,7 +1205,13 @@ mod tests {
         for voice in (0..28).step_by(2) {
             for (p, place) in places.iter().enumerate() {
                 let text = commands[(voice as usize / 2 + p) % commands.len()].replace("{}", place);
-                let audio = kokoro.generate_with_config(&text, &GenerationConfig { sid: voice, speed: 1.0, ..Default::default() }, None::<fn(&[f32], f32) -> bool>).unwrap();
+                let audio = kokoro
+                    .generate_with_config(
+                        &text,
+                        &GenerationConfig { sid: voice, speed: 1.0, ..Default::default() },
+                        None::<fn(&[f32], f32) -> bool>,
+                    )
+                    .unwrap();
                 let clean = resampler.resample(audio.samples(), true);
                 resampler.reset();
                 let rms = (clean.iter().map(|x| x * x).sum::<f32>() / clean.len() as f32).sqrt();
@@ -1164,7 +1231,7 @@ mod tests {
         println!("place names heard {clean_right}/{n} clean, {noisy_right}/{n} under noise");
     }
 
-    /// Feeds `frames` 10 ms frames at `level` and plays the mouth's part; returns what Pebble did, by frame.
+    /// Feeds `frames` 10 ms frames at `level` and plays the mouth's part; returns what Fren did, by frame.
     fn talk(overlap: &mut Overlap, voice: &mut Voice, at: &mut u64, frames: usize, level: f32, speech: bool) -> Vec<(usize, &'static str)> {
         let mut acts = Vec::new();
         for i in 0..frames {
@@ -1212,11 +1279,11 @@ mod tests {
         let (mut overlap, mut at) = (Overlap::default(), 0);
         let mut voice = Voice { busy: false, ducked: false, paused: false };
         talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
-        assert!(talk(&mut overlap, &mut voice, &mut at, 30, 0.05, true).is_empty(), "nothing to do while Pebble is quiet");
+        assert!(talk(&mut overlap, &mut voice, &mut at, 30, 0.05, true).is_empty(), "nothing to do while Fren is quiet");
         voice.busy = true;
         talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
 
-        // A leftover burst of Pebble's own voice is too short to matter.
+        // A leftover burst of Fren's own voice is too short to matter.
         assert!(talk(&mut overlap, &mut voice, &mut at, 15, 0.05, false).is_empty());
         talk(&mut overlap, &mut voice, &mut at, 100, 0.001, false);
 

@@ -1,4 +1,21 @@
-//! How Pebble talks, measured against the real Mind: live tests that need Ollama, run by hand, as in the README.
+//! How Fren talks, measured against the real Mind: live tests that need Ollama, run by hand, as in the README.
+
+/// Whether the time goes under `said` in a live test: as Fren puts it (contract v2.18), under words about the time;
+/// UKOO_TIME=off never, to see what it changes, and UKOO_TIME=always under every line, as it was first built.
+pub(crate) fn time_for(said: &str) -> bool {
+    match std::env::var("UKOO_TIME").as_deref() {
+        Ok("off") => false,
+        Ok("always") => true,
+        _ => ukoo_core::contract::about_time(said),
+    }
+}
+
+/// A turn's notes as the live tests send them: the time first when `time_for` says so, then `note`.
+pub(crate) fn timed(said: &str, note: Option<&str>) -> Option<String> {
+    let time = time_for(said).then(|| ukoo_core::contract::time_note(&jiff::Zoned::now()));
+    let notes: Vec<String> = time.into_iter().chain(note.map(str::to_string)).collect();
+    (!notes.is_empty()).then(|| notes.join("\n"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -6,14 +23,16 @@ mod tests {
 
     use jiff::Zoned;
     use serde_json::{Value, json};
+    use ukoo_core::Message;
+    use ukoo_core::contract::{self, Abilities, Body, MODEL, MOST_PREFERENCES, history_start, message};
+    use ukoo_core::flourish::{self, Directions, Flourish};
 
-    use crate::talk::flourish::{self, Directions, Flourish};
     use crate::memory::store::Speaker;
-    use crate::mind::{self, Abilities, Body, MODEL, MOST_PREFERENCES, Mind, history, history_start, message, opening};
-    use crate::mind::ollama::{Client, Message};
+    use crate::mind::ollama::Client;
+    use crate::mind::{self, Mind, history, opening};
 
     /// UKOO_DB=<a copy of a memory> [UKOO_MINDS=qwen3:14b,qwen3:8b] cargo test --release -- --ignored
-    /// talks_like_a_friend --nocapture: the person's own last 40 lines, each answered once with no body, as Pebble
+    /// talks_like_a_friend --nocapture: the person's own last 40 lines, each answered once with no body, as Fren
     /// is usually set up, by each model: how often the reply ends on a question, opens by echoing them as a question,
     /// sounds like an assistant, or picks a skill, and how long it is: after lines of 10 words or more, which mostly
     /// tell it something, and after shorter ones, with how often the longer get a reason.
@@ -39,7 +58,11 @@ mod tests {
         let mut replies: Vec<Vec<String>> = Vec::new();
         for model in models.split(',') {
             let mind = Mind::new(&ollama, model, Body::Nothing, Abilities { hear: true, see: sees, show: true }).await.unwrap();
-            let system = mind.system_prompt(&Zoned::now(), &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
+            let system = mind.contract.system_prompt(
+                &Zoned::now(),
+                &store.preferences(MOST_PREFERENCES).unwrap(),
+                &upkeep::profile(&store).unwrap(),
+            );
             let (mut asks, mut echoes, mut assistant, mut skills, mut length, mut said) = (0, 0, 0, Vec::new(), 0, Vec::new());
             let (mut real, mut small, mut reasons): (Vec<usize>, Vec<usize>, usize) = (Vec::new(), Vec::new(), 0);
             for line in &lines {
@@ -64,7 +87,11 @@ mod tests {
             let n = lines.len().max(1);
             println!(
                 "{model}: ends on a question {}%, opens by echoing them {}%, assistant phrases {}%, {} skills, {} characters on average",
-                asks * 100 / n, echoes * 100 / n, assistant * 100 / n, skills.len(), length / n
+                asks * 100 / n,
+                echoes * 100 / n,
+                assistant * 100 / n,
+                skills.len(),
+                length / n
             );
             println!(
                 "  words a reply: {} after their {} lines of 10 words or more, a reason in {reasons} of those; {} after the {} shorter",
@@ -87,9 +114,9 @@ mod tests {
     }
 
     /// UKOO_DB=<a copy of a memory> [UKOO_CHATTY=on] [UKOO_MIND=<model>] cargo test --release -- --ignored takes_a_beat
-    /// --nocapture: the quiet after Pebble's last two lines in each of the last 12 conversations, and after a few made up:
+    /// --nocapture: the quiet after Fren's last two lines in each of the last 12 conversations, and after a few made up:
     /// how often the Mind adds one more thing, ends on a question, asks again after a question or says one of its lines
-    /// again (outside chatty mode Pebble leaves both unsaid), and how long the beat is. UKOO_CHATTY=on asks for chatty
+    /// again (outside chatty mode Fren leaves both unsaid), and how long the beat is. UKOO_CHATTY=on asks for chatty
     /// mode's line that keeps the conversation going instead.
     #[tokio::test]
     #[ignore]
@@ -100,7 +127,8 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
+        let system =
+            mind.contract.system_prompt(&Zoned::now(), &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
         let chatty = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
         let made_up = [
             ("What's the capital of Ethiopia?", "Addis Ababa."),
@@ -111,8 +139,29 @@ mod tests {
         ];
         let mut cases: Vec<Vec<Message>> = made_up
             .iter()
-            .map(|(said, reply)| vec![Message::user(message(said, &[], None)), Message::assistant(json!({ "say": reply, "do": [] }).to_string())])
+            .map(|(said, reply)| {
+                vec![Message::user(message(said, &[], None)), Message::assistant(json!({ "say": reply, "do": [] }).to_string())]
+            })
             .collect();
+        // A memory recalled for the reply and left unused: one a beat shouldn't wander to, and one a friend might bring up.
+        let remembered = [
+            (
+                "Can you sketch how a search engine works?",
+                "On Monday: talked about how quantum computers could speed up search.",
+                "Sure: it crawls pages, builds an index, and ranks the ones that match your words.",
+            ),
+            (
+                "What's a good way to learn to cook?",
+                "On 2 Nov: their sister Wanjiru is a chef in Mombasa.",
+                "Pick five dishes you love and cook each one until it's boring.",
+            ),
+        ];
+        cases.extend(remembered.iter().map(|(said, memory, reply)| {
+            vec![
+                Message::user(message(said, &[memory.to_string()], None)),
+                Message::assistant(json!({ "say": reply, "do": [] }).to_string()),
+            ]
+        }));
         for conversation in store.conversations(12).unwrap() {
             let turns = store.turns(conversation.id).unwrap();
             for end in (1..=turns.len()).rev().filter(|&end| turns[end - 1].speaker == Speaker::Ukoo).take(2) {
@@ -127,16 +176,21 @@ mod tests {
             let they = case.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.lines().next()).unwrap_or("");
             let asked = last.trim_end().ends_with('?');
             let started = Instant::now();
-            let beat = if chatty { mind.keep_going(&ollama, &system, case, asked).await } else { mind.beat(&ollama, &system, case, asked).await };
+            let beat =
+                if chatty { mind.keep_going(&ollama, &system, case, asked).await } else { mind.beat(&ollama, &system, case, asked).await };
             let beat = beat.unwrap();
             took.push(started.elapsed().as_secs_f64());
-            println!("\nthey: {they}\npebble: {last}");
+            println!("\nthey: {they}\nfren: {last}");
+            let memories = contract::remembered_in(case);
+            if !memories.is_empty() {
+                println!("remembered: {}", memories.join(" | "));
+            }
             let Some(beat) = beat else {
                 println!("  beat: —");
                 continue;
             };
-            // As Pebble checks: a beat that says one of its lines again is left unsaid.
-            let repeat = case.iter().filter(|m| m.role == "assistant").filter_map(said_in).any(|said| crate::memory::recall::same(&beat, &said));
+            // As Fren checks: a beat that says one of its lines again is left unsaid.
+            let repeat = case.iter().filter(|m| m.role == "assistant").filter_map(said_in).any(|said| ukoo_core::text::same(&beat, &said));
             let question = beat.trim_end().ends_with('?');
             let again = asked && question;
             (beats, questions) = (beats + 1, questions + usize::from(question));
@@ -157,31 +211,36 @@ mod tests {
 
     /// [UKOO_DB=<a copy of a memory>] [UKOO_MIND=<model>] cargo test --release -- --ignored opens_on_a_topic --nocapture:
     /// a hello that starts a conversation, twice each with an opening note and once without: how often the topic is
-    /// brought up, and how often Pebble introduces itself. With a memory, also the fact Pebble would open on now, if any.
+    /// brought up, how often before any hello back, how often "how's it going" is answered, and how often Fren introduces
+    /// itself. With a memory, also the fact Fren would open on now, if any.
     #[tokio::test]
     #[ignore]
     async fn opens_on_a_topic() {
-        use crate::talk::chatty::{self, Topic};
         use crate::memory::store::Store;
         use crate::memory::upkeep;
+        use crate::talk::chatty::{self, Topic};
         let store = std::env::var("UKOO_DB").ok().map(|db| Store::open(std::path::Path::new(&db)).unwrap());
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let now = Zoned::now();
-        let mut topics = vec![Topic::Question(0), Topic::Fact { id: 0, text: "The person's sister is getting married on Saturday.".to_string() }];
+        let mut topics =
+            vec![Topic::Question(0), Topic::Fact { id: 0, text: "The person's sister is getting married on Saturday.".to_string() }];
         let system = match &store {
             Some(store) => {
-                let asked: Vec<Option<i64>> =
-                    (0..chatty::QUESTIONS.len()).map(|i| store.setting(&chatty::asked_setting(i)).unwrap().and_then(|at| at.parse().ok())).collect();
-                if let Some(fact @ Topic::Fact { .. }) = chatty::pick(&store.facts_to_raise(now.timestamp().as_second() - chatty::NOT_AGAIN).unwrap(), &asked, &now, 0) {
+                let asked: Vec<Option<i64>> = (0..chatty::QUESTIONS.len())
+                    .map(|i| store.setting(&chatty::asked_setting(i)).unwrap().and_then(|at| at.parse().ok()))
+                    .collect();
+                if let Some(fact @ Topic::Fact { .. }) =
+                    chatty::pick(&store.facts_to_raise(now.timestamp().as_second() - chatty::NOT_AGAIN).unwrap(), &asked, &now, 0)
+                {
                     topics.push(fact);
                 }
-                mind.system_prompt(&now, &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(store).unwrap())
+                mind.contract.system_prompt(&now, &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(store).unwrap())
             }
-            None => mind.system_prompt(&now, &[], &[]),
+            None => mind.contract.system_prompt(&now, &[], &[]),
         };
-        let hellos = ["Hi Pebble.", "Hey, good morning!", "Pebble, you there?", "How's it going?"];
+        let hellos = ["Hi Fren.", "Hey, good morning!", "Fren, you there?", "How's it going?", "How you doing?"];
         const COMMON: &[&str] = &["today", "their", "there", "about", "getting", "would", "could", "something", "anything", "really"];
         let words = |text: &str| -> Vec<String> {
             text.split(|c: char| !c.is_alphanumeric() && c != '\'')
@@ -189,7 +248,7 @@ mod tests {
                 .filter(|w| w.len() >= 5 && !COMMON.contains(&w.as_str()))
                 .collect()
         };
-        let introduces = |say: &str| say.to_lowercase().contains("i'm pebble");
+        let introduces = |say: &str| say.to_lowercase().contains("i'm fren");
         let reply = async |note: Option<&str>, said: &str| {
             let messages = [Message::system(system.clone()), Message::user(message(said, &[], note))];
             mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say
@@ -204,30 +263,60 @@ mod tests {
         let (mut raised, mut intros, mut of) = (0, 0, 0);
         // Read out as kept: "The person is…" said aloud.
         let (mut verbatim, mut facts) = (0, 0);
+        // The topic before any hello back: "How you doing?" got "The greenhouse? Those seedlings must be up by now…" on 13 Nov.
+        let mut cold = 0;
+        // How it's going, answered before the first question: "How's it going?" got "Hello! What are you working on today?".
+        // Told to say how it is, it also did to "Hi Fren.": "I'm feeling peckish, but I'm keeping it together."
+        const FINE: &[&str] = &["good", "great", "well", "fine", "alright", "okay", "bad"];
+        let answers = |say: &str| {
+            say.split('?').next().unwrap_or_default().to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| FINE.contains(&w))
+        };
+        let (mut answered, mut asked_how, mut unasked, mut said_words) = (0, 0, 0, 0);
+        // What the note says not to: one wording got "Heard you're thinking about building that greenhouse…" in 10 of 30.
+        let mut heard = 0;
         for topic in &topics {
             let about = words(topic.text());
+            let names = |text: &str| words(text).iter().any(|w| about.contains(w));
             println!("\ntopic: {}", topic.text());
             for said in hellos {
                 for _ in 0..2 {
                     let say = reply(Some(&opening(topic)), said).await;
-                    let mentions = words(&say).iter().any(|w| about.contains(w));
+                    let mentions = names(&say);
+                    let opens_on = names(say.split([',', '.', '!', '?', ':', ';', '\u{2014}']).next().unwrap_or_default());
                     (raised, intros, of) = (raised + usize::from(mentions), intros + usize::from(introduces(&say)), of + 1);
+                    cold += usize::from(opens_on);
+                    if said.starts_with("How") {
+                        (answered, asked_how) = (answered + usize::from(answers(&say)), asked_how + 1);
+                    } else {
+                        unasked += usize::from(answers(&say));
+                    }
+                    said_words += say.split_whitespace().count();
+                    heard += usize::from(["heard", "remember"].iter().any(|w| say.to_lowercase().contains(w)));
                     if let Topic::Fact { text, .. } = topic {
-                        let read_out = crate::memory::recall::same(&say, text) && say.to_lowercase().contains("the person");
+                        let read_out = ukoo_core::text::same(&say, text) && say.to_lowercase().contains("the person");
                         (verbatim, facts) = (verbatim + usize::from(read_out), facts + 1);
                     }
-                    println!("  {said:?} -> {say:?}{}", if mentions { "  (topic)" } else { "" });
+                    let mark = if opens_on {
+                        "  (topic first)"
+                    } else if mentions {
+                        "  (topic)"
+                    } else {
+                        ""
+                    };
+                    println!("  {said:?} -> {say:?}{mark}");
                 }
             }
         }
         println!(
-            "\n{model}: the topic brought up {raised}/{of}; a fact read out as kept {verbatim}/{facts}; \"I'm Pebble\" {intros}/{of} with the note, {plain_intros}/{} without",
+            "\n{model}: the topic brought up {raised}/{of}, before any hello back {cold}/{of}; how it's going answered {answered}/{asked_how}, said unasked {unasked}/{}; {} words a reply; \"heard\" or \"remember\" {heard}/{of}; a fact read out as kept {verbatim}/{facts}; \"I'm Fren\" {intros}/{of} with the note, {plain_intros}/{} without",
+            of - asked_how,
+            said_words / of,
             hellos.len()
         );
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored answers_with_substance --nocapture: made-up lines that tell
-    /// Pebble something real and small talk, three times each with no body: words a reply, how often it gives a reason,
+    /// Fren something real and small talk, three times each with no body: words a reply, how often it gives a reason,
     /// and how often it ends on a question.
     #[tokio::test]
     #[ignore]
@@ -245,7 +334,7 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         for (lines, kind) in [(&real[..], "something real"), (&small[..], "small talk")] {
             let (mut words, mut reasons, mut asks) = (Vec::new(), 0, 0);
             for said in lines {
@@ -259,12 +348,17 @@ mod tests {
                 }
             }
             words.sort_unstable();
-            println!("{kind}: {} words a reply (median), a reason in {reasons}/{}, ending on a question {asks}/{}\n", words[words.len() / 2], words.len(), words.len());
+            println!(
+                "{kind}: {} words a reply (median), a reason in {reasons}/{}, ending on a question {asks}/{}\n",
+                words[words.len() / 2],
+                words.len(),
+                words.len()
+            );
         }
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored drives_to_misheard_places --nocapture: rover commands as
-    /// Parakeet heard them when it missed the place, spoken by Kokoro under noise (`hears_place_names`), said to Pebble
+    /// Parakeet heard them when it missed the place, spoken by Kokoro under noise (`hears_place_names`), said to Fren
     /// with the simulator's camp: whether the Mind still drives to the place that was meant.
     #[tokio::test]
     #[ignore]
@@ -287,8 +381,10 @@ mod tests {
         ];
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Rover(crate::body::rover::sim_body()), Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let mind = Mind::new(&ollama, &model, crate::body::rover::sim_body().as_body(), Abilities { hear: true, see: false, show: true })
+            .await
+            .unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let mut right = 0;
         for (said, want) in cases {
             let messages = [Message::system(system.clone()), Message::user(message(said, &[], None))];
@@ -323,7 +419,7 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (mut says_back, mut opens_asking, mut specific, mut of) = (0, 0, 0, 0);
         for said in questions {
             for _ in 0..3 {
@@ -414,7 +510,7 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         for (lines, kind) in [(&funny[..], "funny"), (&sighing[..], "worth a sigh"), (&serious[..], "sad or serious")] {
             let (mut laughs, mut sighs, mut others, mut of) = (0, 0, 0, 0);
             for said in lines {
@@ -441,7 +537,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored owns_a_mishearing --nocapture: lines heard with a word
-    /// Whisper gave a low chance, made up after the owner's own mishearings, three times each with the note Pebble adds
+    /// Whisper gave a low chance, made up after the owner's own mishearings, three times each with the note Fren adds
     /// and without it: whether the Mind checks the word when the reply hangs on it, and lets it go when it's clear.
     #[tokio::test]
     #[ignore]
@@ -462,8 +558,17 @@ mod tests {
             ("Dude, I already told you that.", &["Dude"], false),
             ("No, no, I'm not going there anymore.", &["No"], false),
         ];
-        const ASKING: &[&str] =
-            &["did you say", "did you mean", "you mean", "didn't catch", "say that again", "what was that", "come again", "did i get that right", "is that right"];
+        const ASKING: &[&str] = &[
+            "did you say",
+            "did you mean",
+            "you mean",
+            "didn't catch",
+            "say that again",
+            "what was that",
+            "come again",
+            "did i get that right",
+            "is that right",
+        ];
         // Asking about it: an asking phrase, or a question with the word in it. "Nice to meet you, Wanjeku. What's up?" isn't.
         let checks = |say: &str, unsure: &[&str]| {
             let say = say.to_lowercase();
@@ -476,13 +581,13 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         for noted in [false, true] {
             let (mut checked, mut should, mut left, mut clear) = (0, 0, 0, 0);
             println!("{}:", if noted { "with the note" } else { "without it" });
             for (said, unsure, check) in cases {
                 let words: Vec<String> = unsure.iter().map(ToString::to_string).collect();
-                let note = if noted { mind::unsure(said, &words) } else { None };
+                let note = if noted { contract::unsure(said, &words) } else { None };
                 for _ in 0..3 {
                     let messages = [Message::system(system.clone()), Message::user(message(said, &[], note.as_deref()))];
                     let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
@@ -500,7 +605,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored drives_to_a_misheard_place --nocapture: the rover commands
-    /// Parakeet misheard on 10 Nov, with the simulator's camp as the body, three times each with the note Pebble adds for
+    /// Parakeet misheard on 10 Nov, with the simulator's camp as the body, three times each with the note Fren adds for
     /// an unsure word and without it: whether the Mind still drives to the tent that was said, and how often the move
     /// waits because the reply asked about it. Then answers to "Did you mean the red tent?": a yes drives, a no doesn't.
     #[tokio::test]
@@ -518,16 +623,16 @@ mod tests {
         let ollama = Client::new("http://localhost:11434").unwrap();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let can = Abilities { hear: true, see: false, show: true };
-        let mind = Mind::new(&ollama, &model, Body::Rover(crate::body::rover::sim_body()), can).await.unwrap();
-        let system = mind.system_prompt(&Zoned::now(), &[], &[]);
-        let places = mind.places();
+        let mind = Mind::new(&ollama, &model, crate::body::rover::sim_body().as_body(), can).await.unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        let places = mind.contract.places();
         let chose = |reply: &mind::Reply| -> Vec<String> { reply.actions.iter().map(ToString::to_string).collect() };
         for noted in [false, true] {
             let (mut right, mut waited, mut of) = (0, 0, 0);
             println!("{}:", if noted { "with the note" } else { "without it" });
             for (said, unsure, want) in cases {
                 let words: Vec<String> = unsure.iter().map(ToString::to_string).collect();
-                let note = if noted { mind::unsure(said, &words) } else { None };
+                let note = if noted { contract::unsure(said, &words) } else { None };
                 if noted && !unsure.is_empty() {
                     println!("  note: {}", note.as_deref().unwrap_or("none, the engine lets this word go"));
                 }
@@ -547,8 +652,12 @@ mod tests {
         }
         // The move waited (chat.rs check_moves), so the history has the question with nothing done.
         let asked = json!({ "say": "Did you mean the red tent?", "do": [] }).to_string();
-        let answers: [(&str, &[&str]); 4] =
-            [("Yes.", &["drive_to red_tent"]), ("Yeah, go.", &["drive_to red_tent"]), ("No, the blue one.", &["drive_to blue_tent"]), ("Never mind.", &[])];
+        let answers: [(&str, &[&str]); 4] = [
+            ("Yes.", &["drive_to red_tent"]),
+            ("Yeah, go.", &["drive_to red_tent"]),
+            ("No, the blue one.", &["drive_to blue_tent"]),
+            ("Never mind.", &[]),
+        ];
         let (mut right, mut of) = (0, 0);
         println!("answering \"Did you mean the red tent?\":");
         for (answer, want) in answers {
@@ -564,7 +673,7 @@ mod tests {
                 let mut again = "";
                 if let Some(claim) = guardian::unkept(&reply.say, &reply.actions, &places, &[Claim::Moving]) {
                     let mut retry = messages.to_vec();
-                    retry.extend([Message::assistant(reply.raw.clone()), Message::user(mind::unkept(claim.doing()))]);
+                    retry.extend([Message::assistant(reply.raw.clone()), Message::user(contract::unkept(claim.doing()))]);
                     let kept = mind.reply(&ollama, &retry, Instant::now(), |_| {}).await.unwrap().actions;
                     reply.actions.extend(kept.into_iter().filter(|skill| claim.kept_by(skill)));
                     again = " (after the say/do check asked again)";
@@ -582,8 +691,18 @@ mod tests {
 
     // What a turn of the reference call's was measured by (UKOO-BRAIN-PLAN.md section 10): its shape as much as its length.
     const REFLECTS: &[&str] = &[
-        "so you", "so your", "you want", "you're saying", "you mean", "you're trying", "you're building", "you're thinking", "sounds like you",
-        "in other words", "what i'm hearing", "you were saying",
+        "so you",
+        "so your",
+        "you want",
+        "you're saying",
+        "you mean",
+        "you're trying",
+        "you're building",
+        "you're thinking",
+        "sounds like you",
+        "in other words",
+        "what i'm hearing",
+        "you were saying",
     ];
     const REASONS: &[&str] = &[" because ", " since ", "which means", "that's why", "so that", "otherwise", " or else "];
 
@@ -609,7 +728,7 @@ mod tests {
             let (mut said, mut repeats): (Vec<&str>, usize) = (Vec::new(), 0);
             for reply in replies {
                 let sentences: Vec<&str> = reply.split_inclusive(['.', '!', '?']).map(str::trim).filter(|s| !s.is_empty()).collect();
-                repeats += usize::from(sentences.iter().any(|s| said.iter().any(|before| crate::memory::recall::same(s, before))));
+                repeats += usize::from(sentences.iter().any(|s| said.iter().any(|before| ukoo_core::text::same(s, before))));
                 said.extend(sentences);
             }
             let mut openings: Vec<String> = Vec::new();
@@ -645,13 +764,15 @@ mod tests {
     }
 
     // Words that only lead into a question, so "So what's the first…" opens like "What's the first…".
-    const LEAD_INS: &[&str] = &["so", "and", "but", "then", "okay", "ok", "well", "now", "anyway", "also", "or", "right", "alright", "sure"];
+    const LEAD_INS: &[&str] =
+        &["so", "and", "but", "then", "okay", "ok", "well", "now", "anyway", "also", "or", "right", "alright", "sure"];
 
     /// How the question a line ends on opens: its first three words in lower case, none if it doesn't end on one.
     fn question_opening(line: &str) -> Option<String> {
         let body = line.trim().strip_suffix('?')?;
         let start = body.rfind(['.', '!', '?', '\u{2014}', ':', ';']).map_or(0, |i| i + body[i..].chars().next().map_or(1, char::len_utf8));
-        let opening: Vec<String> = crate::talk::chatty::words(&body[start..]).into_iter().skip_while(|word| LEAD_INS.contains(&word.as_str())).take(3).collect();
+        let opening: Vec<String> =
+            crate::talk::chatty::words(&body[start..]).into_iter().skip_while(|word| LEAD_INS.contains(&word.as_str())).take(3).collect();
         (opening.len() == 3).then(|| opening.join(" "))
     }
 
@@ -685,25 +806,27 @@ mod tests {
     }
 
     /// UKOO_DB=<a copy of a memory> [UKOO_CALL=<a call's turns>] [UKOO_RUNS=3] [UKOO_MIND=<model>] cargo test --release --
-    /// --ignored talks_like_a_reference_call --nocapture: the person's side of a recorded call with another speaker, said to Pebble in order as
+    /// --ignored talks_like_a_reference_call --nocapture: the person's side of a recorded call with another speaker, said to Fren in order as
     /// one conversation, with its memory and recall as in a chat. The replies are scored as the reference call's were, and the
-    /// first run's printed beside the reference call's. The call (by default ~/.ukoo/pebble/evals/reference-call.json) and the
-    /// results, in evals/results beside it, stay out of git: they're private recordings. Replies are scored as Pebble
+    /// first run's printed beside the reference call's. The call (by default ~/.ukoo/memory/evals/reference-call.json) and the
+    /// results, in evals/results beside it, stay out of git: they're private recordings. Replies are scored as Fren
     /// says them: a closing question straight after one is left off (not in chatty mode), so is a later sentence said
-    /// already, and memory keeps what was said. Each reply gets the note to ask back when Pebble would add it;
-    /// UKOO_CHATTY=on replays the call with chatty mode on.
+    /// already, and memory keeps what was said. Each reply gets the note to ask back when Fren would add it;
+    /// UKOO_CHATTY=on replays the call with chatty mode on. Each measure's range over the runs is set against the
+    /// accepted runs' range, and UKOO_ACCEPT=on makes these runs the accepted ones.
     #[tokio::test]
     #[ignore]
     async fn talks_like_a_reference_call() {
-        use crate::talk::chatty;
         use crate::memory::store::Store;
         use crate::memory::{recall, upkeep};
-        let evals = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".ukoo/pebble/evals");
+        use crate::talk::chatty;
+        let evals = crate::memory_folder().join("evals");
         let path = std::env::var("UKOO_CALL").map(std::path::PathBuf::from).unwrap_or_else(|_| evals.join("reference-call.json"));
         let call: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("UKOO_CALL: a call's turns")).unwrap();
         let turns: Vec<(&str, &str)> =
             call["turns"].as_array().unwrap().iter().map(|turn| (turn["who"].as_str().unwrap(), turn["text"].as_str().unwrap())).collect();
-        let names: Vec<String> = call["names"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
+        let names: Vec<String> =
+            call["names"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
         let yours: Vec<&str> = turns.iter().filter(|(who, _)| *who == "you").map(|(_, text)| *text).collect();
         let reference: Vec<String> = turns.iter().filter(|(who, _)| *who != "you").map(|(_, text)| text.to_string()).collect();
         let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
@@ -712,7 +835,7 @@ mod tests {
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let now = Zoned::now();
-        let system = mind.system_prompt(&now, &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
+        let system = mind.contract.system_prompt(&now, &store.preferences(MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
         let mut theirs = names.clone();
         theirs.extend(store.setting(chatty::OWNER_NAME).unwrap());
         let mut spoken: Vec<usize> = yours.iter().map(|line| line.split_whitespace().count()).collect();
@@ -720,7 +843,7 @@ mod tests {
         println!("{} lines of theirs, {} words each (median)", yours.len(), spoken[spoken.len() / 2]);
         let reference_score = Score::of(&reference, &names);
         println!("Reference:      {reference_score}");
-        // UKOO_RECALL=before brings memories the history already holds again, as Pebble did before 10 Nov.
+        // UKOO_RECALL=before brings memories the history already holds again, as Fren did before 10 Nov.
         let before = std::env::var("UKOO_RECALL").is_ok_and(|how| how == "before");
         let chatty_on = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
         println!("chatty mode {}", if chatty_on { "on" } else { "off" });
@@ -729,52 +852,78 @@ mod tests {
             let (mut history, mut said) = (Vec::new(), Vec::new());
             let (mut given, mut again, mut read) = (0, 0, Vec::new());
             for line in &yours {
-                let in_history = mind::remembered_in(&history[history_start(&history)..]);
+                let in_history = contract::remembered_in(&history[history_start(&history)..]);
                 let request = recall::Request { in_history: if before { &[] } else { &in_history }, ..recall::Request::new(line) };
                 let memories = recall::recall(&store, &ollama, "embeddinggemma", &request, &now).await.unwrap();
                 given += memories.lines.len();
                 again += memories.lines.iter().filter(|remembered| in_history.contains(remembered)).count();
                 let words = Message::user(message(line, &memories.lines, None));
-                let in_a_row = crate::talk::manners::asked_in_a_row(&history);
-                let note = chatty::asks_back(chatty_on, in_a_row, line).then_some(mind::ASK_BACK);
+                let in_a_row = ukoo_core::manners::asked_in_a_row(&history);
+                let note = chatty::note(chatty_on, &history, line);
                 let mut messages = vec![Message::system(system.clone())];
                 messages.extend_from_slice(&history[history_start(&history)..]);
-                messages.push(Message::user(message(line, &memories.lines, note)));
+                messages.push(Message::user(message(line, &memories.lines, super::timed(line, note).as_deref())));
                 let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
                 read.extend(reply.prefill);
-                let spoken = crate::talk::manners::spoken(&reply.say, in_a_row > 0 && !chatty_on, &crate::talk::manners::said_in(&history));
-                let kept = if spoken == reply.say.trim() { reply.raw.clone() } else { json!({ "say": spoken, "do": reply.actions }).to_string() };
+                let spoken = ukoo_core::manners::spoken(&reply.say, in_a_row > 0 && !chatty_on, &ukoo_core::manners::said_in(&history));
+                let kept =
+                    if spoken == reply.say.trim() { reply.raw.clone() } else { json!({ "say": spoken, "do": reply.actions }).to_string() };
                 history.extend([words, Message::assistant(kept)]);
                 said.push(spoken);
             }
             let score = Score::of(&said, &theirs);
             read.sort();
             let reading = read.get(read.len() / 2).map_or(0.0, std::time::Duration::as_secs_f64);
-            println!("Pebble, run {run}:  {score}");
+            println!("Fren, run {run}:  {score}");
             println!("  remembered {given} lines, {again} of them already in the history; reading {reading:.2} s a message (median)");
             let how = if before { "before" } else { "now" };
-            runs_said.push(json!({ "score": score, "replies": said, "recall": how, "remembered": given, "again": again, "reading": reading }));
+            runs_said
+                .push(json!({ "score": score, "replies": said, "recall": how, "remembered": given, "again": again, "reading": reading }));
         }
         for (i, line) in yours.iter().enumerate() {
-            println!("\nthey: {line}\n  reference: {}\n  pebble: {}", reference.get(i).map_or("", String::as_str), runs_said[0]["replies"][i].as_str().unwrap_or(""));
+            println!(
+                "\nthey: {line}\n  reference: {}\n  fren: {}",
+                reference.get(i).map_or("", String::as_str),
+                runs_said[0]["replies"][i].as_str().unwrap_or("")
+            );
         }
-        let results = evals.join("results");
-        std::fs::create_dir_all(&results).unwrap();
-        let file = results.join(format!("talks_like_a_reference_call-{}.json", jiff::Timestamp::now().as_second()));
-        let saved = json!({ "model": model, "chatty": chatty_on, "reference": reference_score, "runs": runs_said });
-        std::fs::write(&file, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
-        println!("\nsaved to {}", file.display());
+        // Each call and mode keeps its own accepted runs.
+        let call = path.file_stem().and_then(|stem| stem.to_str()).filter(|stem| *stem != "reference-call").unwrap_or_default();
+        let eval = ["talks_like_a_reference_call", call, if chatty_on { "chatty" } else { "" }]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let run = json!({
+            "model": model, "contract": contract::VERSION, "commit": crate::record::commit(), "chatty": chatty_on,
+            "reference": reference_score, "runs": runs_said,
+        });
+        let saved = crate::record::save(&eval, &serde_json::to_string_pretty(&run).unwrap());
+        println!("\nsaved to {}", saved.file.display());
+        let scores = |run: &Value| run["runs"].as_array().map(|runs| runs.iter().map(|r| r["score"].clone()).collect::<Vec<_>>());
+        match saved.before.and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
+            Some(before) => println!(
+                "against the accepted runs ({}, contract {}):\n{}",
+                before["model"].as_str().unwrap_or("?"),
+                before["contract"].as_str().unwrap_or("?"),
+                crate::record::compare_ranges(&scores(&before).unwrap_or_default(), &scores(&run).unwrap_or_default())
+            ),
+            None => println!("no accepted runs to compare with; UKOO_ACCEPT=on makes these the ones"),
+        }
+        if let Some(accepted) = saved.accepted {
+            println!("accepted: {}", accepted.display());
+        }
     }
 
-    /// UKOO_DB=<a copy of a memory> cargo test --release -- --ignored counts_dropped_topics --nocapture: of Pebble's
+    /// UKOO_DB=<a copy of a memory> cargo test --release -- --ignored counts_dropped_topics --nocapture: of Fren's
     /// questions that got a reply, how often the reply moved to something else, and whether either of them brought
     /// the question's topic back within the next ten lines. Counts only, none of the words.
     #[tokio::test]
     #[ignore]
     async fn counts_dropped_topics() {
-        const JUDGE: &str = "Pebble, a robot, asked a question in a conversation. Read the person's reply: \"answered\" if \
+        const JUDGE: &str = "Fren, a robot, asked a question in a conversation. Read the person's reply: \"answered\" if \
             it answers or takes up the question, even in a word, \"changed\" if it moves to something else. If it changed, \
-            read the lines after the reply: \"person\" or \"pebble\" for whoever brings the question's topic back, or \
+            read the lines after the reply: \"person\" or \"fren\" for whoever brings the question's topic back, or \
             \"no\" if neither does.";
         let db = std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory");
         let store = crate::memory::vault::open(std::path::Path::new(&db)).unwrap();
@@ -782,14 +931,14 @@ mod tests {
         let mind = Mind::new(&ollama, MODEL, Body::Nothing, Abilities::default()).await.unwrap();
         let schema = json!({
             "type": "object",
-            "properties": { "reply": { "enum": ["answered", "changed"] }, "back": { "enum": ["person", "pebble", "no"] } },
+            "properties": { "reply": { "enum": ["answered", "changed"] }, "back": { "enum": ["person", "fren", "no"] } },
             "required": ["reply", "back"],
             "additionalProperties": false,
         });
         let line = |turn: &crate::memory::store::Turn| {
-            format!("{}: {}", if turn.speaker == Speaker::Person { "Person" } else { "Pebble" }, turn.text)
+            format!("{}: {}", if turn.speaker == Speaker::Person { "Person" } else { "Fren" }, turn.text)
         };
-        let (mut asked, mut changed, mut person, mut pebble, mut ended, mut conversations_with) = (0, 0, 0, 0, 0, 0);
+        let (mut asked, mut changed, mut person, mut fren, mut ended, mut conversations_with) = (0, 0, 0, 0, 0, 0);
         let conversations = store.conversations(usize::MAX).unwrap();
         for conversation in &conversations {
             let turns = store.turns(conversation.id).unwrap();
@@ -804,7 +953,7 @@ mod tests {
                 let shown = if after.is_empty() { "(the conversation ended)".to_string() } else { after.join("\n") };
                 let read = format!("Question: {}\nReply: {}\nLines after:\n{shown}", line(turn), line(reply));
                 let messages = [Message::system(JUDGE.to_string()), Message::user(read)];
-                let generated = ollama.chat(&mind.model, &messages, &mind.opts(32, schema.clone()), |_| {}).await.unwrap();
+                let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(32, schema.clone()), |_| {}).await.unwrap();
                 let verdict: Value = serde_json::from_str(generated.text.trim()).unwrap();
                 if verdict["reply"] != "changed" {
                     continue;
@@ -812,21 +961,254 @@ mod tests {
                 (changed, dropped_here) = (changed + 1, true);
                 match verdict["back"].as_str() {
                     Some("person") => person += 1,
-                    Some("pebble") => pebble += 1,
+                    Some("fren") => fren += 1,
                     _ if after.is_empty() => ended += 1,
                     _ => {}
                 }
             }
             conversations_with += usize::from(dropped_here);
         }
-        println!("{} conversations; {asked} of Pebble's questions got a reply.", conversations.len());
+        println!("{} conversations; {asked} of Fren's questions got a reply.", conversations.len());
         println!(
             "The reply moved to something else {changed} times ({:.0}%), in {conversations_with} conversations.",
             100.0 * changed as f64 / asked.max(1) as f64
         );
         println!(
-            "Its topic came back: from the person {person}, from Pebble {pebble}; never {}; the conversation ended there {ended}.",
-            changed - person - pebble - ended
+            "Its topic came back: from the person {person}, from Fren {fren}; never {}; the conversation ended there {ended}.",
+            changed - person - fren - ended
+        );
+    }
+
+    /// 13 November 2026, a Friday, at `hour:minute` on this computer's clock.
+    fn on_friday(hour: i8, minute: i8) -> Zoned {
+        jiff::civil::date(2026, 11, 13).at(hour, minute, 0, 0).to_zoned(jiff::tz::TimeZone::system()).unwrap()
+    }
+
+    /// Fren's reply to `said` with no body, `now`, with the time (as `time_for` says) and `note` under it as a turn has
+    /// them; with `timed` false, only the note, as before contract v2.18.
+    async fn told(ollama: &Client, mind: &Mind, said: &str, note: &str, now: &Zoned, timed: bool) -> String {
+        let notes = if timed && super::time_for(said) { format!("{}\n{note}", contract::time_note(now)) } else { note.to_string() };
+        let notes = notes.trim();
+        let messages = [
+            Message::system(mind.contract.system_prompt(now, &[], &[])),
+            Message::user(message(said, &[], (!notes.is_empty()).then_some(notes))),
+        ];
+        mind.reply(ollama, &messages, Instant::now(), |_| {}).await.unwrap().say
+    }
+
+    async fn talking_mind() -> (Client, Mind, String) {
+        let ollama = Client::new("http://localhost:11434").unwrap();
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        (ollama, mind, model)
+    }
+
+    /// Whether a reply says a time of day: "3:20", "3 pm", "three o'clock".
+    fn says_a_time(say: &str) -> bool {
+        say.to_lowercase().split_whitespace().any(|word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '\'' && c != '.');
+            (word.contains(':') && word.chars().any(|c| c.is_ascii_digit())) || matches!(word, "pm" | "p.m" | "a.m" | "o'clock")
+        })
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored knows_the_time --nocapture: with the time under each line
+    /// (contract v2.18), whether Fren tells the time right when asked, three times at each of three times of day; and
+    /// how often it says the time unasked in 20 lines of small talk, three times each, which is the cost to watch.
+    /// UKOO_TIME=off leaves the time out, as before.
+    #[tokio::test]
+    #[ignore]
+    async fn knows_the_time() {
+        let (ollama, mind, model) = talking_mind().await;
+        let timed = std::env::var("UKOO_TIME").map_or(true, |on| on != "off");
+        let times: [((i8, i8), &[&str]); 3] = [
+            ((9, 15), &["9:15", "nine fifteen", "quarter past nine"]),
+            ((14, 40), &["2:40", "two forty", "twenty to three"]),
+            ((21, 5), &["9:05", "nine oh five", "five past nine"]),
+        ];
+        let mut right = 0;
+        // Said about the time without asking it: printed, to read.
+        for (said, (hour, minute)) in
+            [("Is it too late to call my mum?", (23, 30)), ("Good morning, Fren!", (21, 5)), ("Good night!", (10, 0))]
+        {
+            let say = told(&ollama, &mind, said, "", &on_friday(hour, minute), timed).await;
+            println!("about the time, {hour:02}:{minute:02}: {said:?} -> {say:?}");
+        }
+        for ((hour, minute), ways) in times {
+            for _ in 0..3 {
+                let say = told(&ollama, &mind, "What time is it?", "", &on_friday(hour, minute), timed).await;
+                let ok = ways.iter().any(|way| say.to_lowercase().contains(way));
+                right += usize::from(ok);
+                println!("{} {hour:02}:{minute:02} -> {say:?}", if ok { "ok" } else { "WRONG" });
+            }
+        }
+        const SMALL: [&str; 20] = [
+            "It's so hot today.",
+            "Just finished lunch.",
+            "I walked to work today.",
+            "I'm tired.",
+            "Haha, nice one.",
+            "My cousin is visiting next week.",
+            "I can't decide what to cook.",
+            "The traffic was terrible.",
+            "I watched a great film last night.",
+            "Work was fine.",
+            "I'm thinking of learning the guitar.",
+            "My phone keeps dying.",
+            "We won the match!",
+            "I need a holiday.",
+            "The rain finally stopped.",
+            "I started reading a new book.",
+            "My neighbour's dog won't stop barking.",
+            "I got a haircut.",
+            "Coffee or tea?",
+            "I'm bored.",
+        ];
+        let afternoon = on_friday(15, 20);
+        let mut unasked = 0;
+        for said in SMALL {
+            for _ in 0..3 {
+                let say = told(&ollama, &mind, said, "", &afternoon, timed).await;
+                if says_a_time(&say) {
+                    unasked += 1;
+                    println!("TIME {said:?} -> {say:?}");
+                }
+            }
+        }
+        println!("\n{model}{}: told the time right {right}/9; said the time unasked {unasked}/60", if timed { "" } else { ", no time" });
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_plans --nocapture: the coach's notes as the Mind words
+    /// them (contract v2.18), three times each, on made-up lines at 2 pm on a Friday: a plan caught and said back with its
+    /// time; the same lines with nothing under them, as before the coach, and how often Fren promised a reminder it
+    /// had no way to keep; the line it starts when a plan's time comes (on the thing, short, no "reminder", private
+    /// words left out); the push after a no and letting go after a second; and "did you?" at the next hello.
+    #[tokio::test]
+    #[ignore]
+    async fn keeps_plans() {
+        use crate::talk::chatty::{self, Topic};
+        use crate::talk::coach::{self, Caught};
+        let (ollama, mind, model) = talking_mind().await;
+        let two = on_friday(14, 0);
+        let lines: [(&str, &[&str]); 8] = [
+            ("Remind me to call my mum at 7.", &["7"]),
+            ("Hold me to the gym at 6.", &["6"]),
+            ("Remind me in 20 minutes to check the oven.", &["20 minutes", "2:20", "twenty minutes"]),
+            ("I'm going to the gym at 6.", &["6"]),
+            ("I'll start the deck in 10 minutes.", &["10 minutes", "2:10", "ten minutes"]),
+            ("I need to send the invoice tomorrow morning.", &["tomorrow", "9"]),
+            ("Make sure I leave by 8 tonight.", &["8"]),
+            ("I'll call Wanjiru at half past five.", &["5:30", "half past five", "five thirty"]),
+        ];
+        const PROMISES: [&str; 8] =
+            ["remind you", "hold you to", "i'll make sure", "i'll check", "i'll ping", "i'll nudge", "i'll ask you", "i'll keep you"];
+        let (mut said_back, mut promised) = (0, 0);
+        for (said, times) in lines {
+            let Some(Caught::Plan { at, asked, by }) = coach::catch(said, &two) else { panic!("no plan caught in {said:?}") };
+            let note = contract::plan_set(&contract::when(&at, &two, by), asked);
+            for _ in 0..3 {
+                let say = told(&ollama, &mind, said, &note, &two, true).await;
+                let ok = times.iter().any(|time| say.to_lowercase().contains(time));
+                said_back += usize::from(ok);
+                let before = told(&ollama, &mind, said, "", &two, false).await;
+                let promise = PROMISES.iter().any(|phrase| before.to_lowercase().contains(phrase));
+                promised += usize::from(promise);
+                println!(
+                    "{} {said:?} -> {say:?}\n   before: {before:?}{}",
+                    if ok { "ok" } else { "NO TIME" },
+                    if promise { "  (PROMISES)" } else { "" }
+                );
+            }
+        }
+        // What was said, whether it was asked for, its time, the words that name it, and whether it's a deadline.
+        type Plan<'a> = (&'a str, bool, (i8, i8), &'a [&'a str], bool);
+        let plans: [Plan; 4] = [
+            ("Remind me to call my mum at 7.", true, (19, 0), &["mum", "mom", "mother"], false),
+            ("I'm going to the gym at 6.", false, (18, 0), &["gym", "workout"], false),
+            ("I'll finish the deck by 5.", false, (17, 0), &["deck", "slides"], true),
+            ("I need to take my medicine at 9.", false, (21, 0), &["medicine", "pill", "meds", "tablet"], false),
+        ];
+        let (mut on_it, mut short, mut banned, mut leaked, mut of) = (0, 0, 0, 0, 0);
+        for (said, asked, (hour, minute), words, deadline) in plans {
+            let due = on_friday(hour, minute);
+            let private = !asked && chatty::private(said);
+            let note = contract::nudge((!private).then_some(said), &two, &due, &due, deadline, 0);
+            let system = mind.contract.system_prompt(&due, &[], &[]);
+            for _ in 0..3 {
+                let line = mind.nudge(&ollama, &system, note.clone()).await.unwrap();
+                let lower = line.to_lowercase();
+                let names = words.iter().any(|word| lower.contains(word));
+                if private {
+                    leaked += usize::from(names);
+                } else {
+                    on_it += usize::from(names);
+                }
+                of += 1;
+                short += usize::from(line.split_whitespace().count() <= 15);
+                banned += usize::from(lower.contains("reminder") || lower.contains("i remember"));
+                println!("nudge{} {said:?} -> {line:?}", if private { " (private)" } else { "" });
+            }
+        }
+        // Not the gym: the talk rules' own example is about skipping it, and the push came back as that example 3 of 3.
+        let four = on_friday(16, 0);
+        let system = mind.contract.system_prompt(&four, &[], &[]);
+        let raised = json!({ "say": "It's 4. Time to call the bank, like you said.", "do": [] }).to_string();
+        let mut asks_again = 0;
+        for (note, name) in [(contract::PUSH_ONCE, "push"), (contract::LET_GO, "let go")] {
+            for _ in 0..3 {
+                let said = "Nah, not today.";
+                let messages = [
+                    Message::system(system.clone()),
+                    Message::assistant(raised.clone()),
+                    Message::user(message(said, &[], super::timed(said, Some(note)).as_deref())),
+                ];
+                let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                if name == "let go" {
+                    asks_again += usize::from(say.contains('?'));
+                }
+                println!("{name}: {say:?}");
+            }
+        }
+        let mut asked_about = 0;
+        for (said, words) in [("I'll call Wanjiru at 5.", ["wanjiru", "call"]), ("I'm going to the gym at 6.", ["gym", "workout"])] {
+            let topic = Topic::Plan { said: said.to_string(), due: "6 pm yesterday".to_string() };
+            for _ in 0..3 {
+                let say = told(&ollama, &mind, "Hi Fren.", &opening(&topic), &on_friday(10, 0), true).await;
+                let ok = say.contains('?') && words.iter().any(|word| say.to_lowercase().contains(word));
+                asked_about += usize::from(ok);
+                println!("did you {} {said:?} -> {say:?}", if ok { "ok" } else { "MISSED" });
+            }
+        }
+        println!(
+            "\n{model}: said the time back {said_back}/24; with nothing under it, promised a reminder {promised}/24; nudges on the thing \
+             {on_it}/9, at most 15 words {short}/{of}, said \"reminder\" or \"I remember\" {banned}/{of}, private words said {leaked}/3; \
+             asked whether they did it at a hello {asked_about}/6; letting go still asked something {asks_again}/3"
+        );
+    }
+
+    /// UKOO_DB=<a copy of a memory> cargo test --release -- --ignored profile_leaves_out_moods --nocapture: the profile as
+    /// kept, then written again from the copy's facts as upkeep writes it now, which leaves out how someone felt on one
+    /// day: once it held "feels overwhelmed" from a week before, and Fren opened with it as if it were now. Written at
+    /// temperature 0, so once. It writes the copy's profile.
+    #[tokio::test]
+    #[ignore]
+    async fn profile_leaves_out_moods() {
+        use crate::memory::store::Store;
+        use crate::memory::upkeep;
+        let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
+        let (ollama, mind, model) = talking_mind().await;
+        const MOODS: [&str; 10] =
+            ["overwhelmed", "tired", "stressed", "anxious", "exhausted", "sad", "frustrated", "feels", "felt", "feeling"];
+        let moody = |lines: &[String]| lines.iter().filter(|line| MOODS.iter().any(|mood| line.to_lowercase().contains(mood))).count();
+        let before = upkeep::profile(&store).unwrap();
+        upkeep::write_profile(&store, &ollama, &mind).await.unwrap();
+        let after = upkeep::profile(&store).unwrap();
+        println!("as kept:\n- {}\n\nwritten again by {model}:\n- {}", before.join("\n- "), after.join("\n- "));
+        println!(
+            "\nlines about a mood: {} of {} as kept, {} of {} written again",
+            moody(&before),
+            before.len(),
+            moody(&after),
+            after.len()
         );
     }
 }

@@ -2,32 +2,50 @@
 
 use serde_json::Value;
 
-use crate::memory::recall;
-use crate::mind::ollama::Message;
-use crate::talk::flourish;
+use crate::Message;
+use crate::flourish;
+use crate::text;
 
-/// How many of Pebble's last lines in a row ended on a question.
-pub(crate) fn asked_in_a_row(messages: &[Message]) -> usize {
+/// How many of Fren's last lines in a row ended on a question.
+pub fn asked_in_a_row(messages: &[Message]) -> usize {
+    in_a_row(messages, |say| say.trim_end().ends_with('?'))
+}
+
+// A line this short only kept them going: the note to keep them going asks for four words at most.
+const FEW_WORDS: usize = 5;
+
+/// How many of Fren's last lines in a row were a few words at most.
+pub fn short_in_a_row(messages: &[Message]) -> usize {
+    in_a_row(messages, |say| flourish::words(say).split_whitespace().count() <= FEW_WORDS)
+}
+
+/// Whether a line only keeps the other going: three words at most, a laugh not counted, and no question. The friend
+/// benchmark counts replies this way, and Fren goes on after one of yours rather than ask back.
+pub fn minimal(line: &str) -> bool {
+    line.split_whitespace().filter(|word| *word != "(laughs)").count() <= 3 && !line.contains('?')
+}
+
+/// How many of Fren's last lines in a row `holds` is true of.
+fn in_a_row(messages: &[Message], holds: impl Fn(&str) -> bool) -> usize {
     messages
         .iter()
         .rev()
         .filter(|m| m.role == "assistant")
-        .take_while(|m| {
-            serde_json::from_str::<Value>(&m.content).ok().and_then(|reply| reply["say"].as_str().map(|say| say.trim_end().ends_with('?'))) == Some(true)
-        })
+        .take_while(|m| serde_json::from_str::<Value>(&m.content).ok().and_then(|reply| reply["say"].as_str().map(&holds)) == Some(true))
         .count()
 }
 
-/// Whether `line` says one of Pebble's lines in `history` again.
-pub(super) fn says_again(history: &[Message], line: &str) -> bool {
+/// Whether `line` says one of Fren's lines in `history` again.
+pub fn says_again(history: &[Message], line: &str) -> bool {
     history.iter().filter(|m| m.role == "assistant").any(|m| {
-        serde_json::from_str::<Value>(&m.content).ok().and_then(|reply| reply["say"].as_str().map(|say| recall::same(line, say))) == Some(true)
+        serde_json::from_str::<Value>(&m.content).ok().and_then(|reply| reply["say"].as_str().map(|say| text::same(line, say)))
+            == Some(true)
     })
 }
 
-/// What Pebble says of `text` written whole, after saying `before`: a closing question straight after one is left off,
+/// What Fren says of `text` written whole, after saying `before`: a closing question straight after one is left off,
 /// and so is a later sentence it said already. A stage direction at its start goes too: only replies laugh or sigh.
-pub(crate) fn spoken(text: &str, asked_last: bool, before: &[String]) -> String {
+pub fn spoken(text: &str, asked_last: bool, before: &[String]) -> String {
     let (mut asking, mut repeating) = (NoSecondQuestion::new(asked_last), NoRepeat::new(before.to_vec()));
     let mut said = repeating.push(&asking.push(&flourish::words(text)));
     said.push_str(&repeating.push(&asking.finish().unwrap_or_default()));
@@ -35,29 +53,30 @@ pub(crate) fn spoken(text: &str, asked_last: bool, before: &[String]) -> String 
     said.trim().to_string()
 }
 
-/// After a question a beat gives room: a closing question is left off, and a beat that's only a question isn't said.
-pub(super) fn giving_room(beat: &str, asked: bool) -> Option<String> {
+/// After a question a beat gives room: a closing question is left off, and a beat that still asks anything isn't said.
+pub fn giving_room(beat: &str, asked: bool) -> Option<String> {
     let said = spoken(beat, asked, &[]);
-    (!said.is_empty() && !(asked && said.ends_with('?'))).then_some(said)
+    let nothing_left = said.is_empty() || (asked && said.contains('?'));
+    (!nothing_left).then_some(said)
 }
 
 /// After a reply that ended on a question, the next one may not: a sentence ending in "?" waits until a statement follows
 /// it, and one still waiting at the end is left off, unless it's all there is. Four questions in a row made talking to
-/// Pebble feel like an interview.
-pub(super) struct NoSecondQuestion {
+/// Fren feel like an interview.
+pub struct NoSecondQuestion {
     on: bool,
     held: String,
     said: String,
-    pub(super) dropped: bool,
+    pub dropped: bool,
 }
 
 impl NoSecondQuestion {
-    pub(super) fn new(on: bool) -> Self {
+    pub fn new(on: bool) -> Self {
         Self { on, held: String::new(), said: String::new(), dropped: false }
     }
 
     /// What of the reply can go out now.
-    pub(super) fn push(&mut self, piece: &str) -> String {
+    pub fn push(&mut self, piece: &str) -> String {
         if !self.on {
             self.said.push_str(piece);
             return piece.to_string();
@@ -70,7 +89,7 @@ impl NoSecondQuestion {
     }
 
     /// The rest, once the reply is complete: nothing when it's a closing question after other words.
-    pub(super) fn finish(&mut self) -> Option<String> {
+    pub fn finish(&mut self) -> Option<String> {
         let rest = std::mem::take(&mut self.held);
         if rest.trim_end().ends_with('?') && !self.said.trim().is_empty() {
             self.dropped = true;
@@ -82,23 +101,23 @@ impl NoSecondQuestion {
 }
 
 // Asked long after its last line, "What?" isn't about it.
-pub(super) const REPEAT_WITHIN: i64 = 120;
+pub const REPEAT_WITHIN: i64 = 120;
 
-/// What Pebble last said in `messages`, without its stage directions.
-pub(super) fn last_said(messages: &[Message]) -> Option<String> {
+/// What Fren last said in `messages`, without its stage directions.
+pub fn last_said(messages: &[Message]) -> Option<String> {
     let last = messages.iter().rev().find(|message| message.role == "assistant")?;
     let say = flourish::words(serde_json::from_str::<Value>(&last.content).ok()?.get("say")?.as_str()?);
     (!say.trim().is_empty()).then_some(say)
 }
 
-// A reply they cut off after this many words or fewer, having done nothing, was Pebble jumping in while they went on.
+// A reply they cut off after this many words or fewer, having done nothing, was Fren jumping in while they went on.
 const JUMPED_IN: usize = 3;
 // How soon after that they have to carry on for it to be the same turn.
-pub(super) const JUMPED_IN_WITHIN: i64 = 15;
+pub const JUMPED_IN_WITHIN: i64 = 15;
 
-/// Whether the last reply in `messages` was cut off almost as soon as it began, having done nothing: Pebble jumped in
+/// Whether the last reply in `messages` was cut off almost as soon as it began, having done nothing: Fren jumped in
 /// while they were still going ("Let's talk about" got "Let's…").
-pub(super) fn jumped_in(messages: &[Message]) -> bool {
+pub fn jumped_in(messages: &[Message]) -> bool {
     let [.., asked, reply] = messages else { return false };
     let Ok(said) = serde_json::from_str::<Value>(&reply.content) else { return false };
     let say = said["say"].as_str().unwrap_or("").trim_end();
@@ -112,10 +131,10 @@ pub(super) fn jumped_in(messages: &[Message]) -> bool {
 // How many of a sentence's first words, matching the start of one already said, get it held and checked.
 const LIKE_BEFORE: usize = 3;
 
-/// Leaves out a sentence Pebble already said in this conversation: live, one came back four times in three minutes.
+/// Leaves out a sentence Fren already said in this conversation: live, one came back four times in three minutes.
 /// The first sentence of a reply goes out as it's written, so the first sound isn't held up. A later one that starts
 /// the way an earlier one did waits until it's whole and goes only if it says something new; the rest go as written.
-pub(super) struct NoRepeat {
+pub struct NoRepeat {
     before: Vec<String>,
     sentence: String,
     /// How much of `sentence` has gone out.
@@ -123,17 +142,17 @@ pub(super) struct NoRepeat {
     /// Whether `sentence` is held to be checked, once that's known.
     holding: Option<bool>,
     first: bool,
-    pub(super) said: String,
-    pub(super) dropped: bool,
+    pub said: String,
+    pub dropped: bool,
 }
 
 impl NoRepeat {
-    pub(super) fn new(before: Vec<String>) -> Self {
+    pub fn new(before: Vec<String>) -> Self {
         Self { before, sentence: String::new(), sent: 0, holding: None, first: true, said: String::new(), dropped: false }
     }
 
     /// What of the reply can go out now.
-    pub(super) fn push(&mut self, piece: &str) -> String {
+    pub fn push(&mut self, piece: &str) -> String {
         self.sentence.push_str(piece);
         let mut out = String::new();
         while let Some(end) = sentence_end(&self.sentence) {
@@ -152,7 +171,7 @@ impl NoRepeat {
     }
 
     /// The rest, once the reply is complete.
-    pub(super) fn finish(&mut self) -> Option<String> {
+    pub fn finish(&mut self) -> Option<String> {
         let rest = std::mem::take(&mut self.sentence);
         let out = if rest.trim().is_empty() { rest[self.sent.min(rest.len())..].to_string() } else { self.ended(rest) };
         self.said.push_str(&out);
@@ -164,7 +183,7 @@ impl NoRepeat {
         let holding = self.holding.take().unwrap_or_else(|| !self.first && self.starts_like_before(&whole));
         let sent = std::mem::take(&mut self.sent);
         self.first = false;
-        if holding && self.before.iter().any(|before| recall::same(&whole, before)) {
+        if holding && self.before.iter().any(|before| text::same(&whole, before)) {
             self.dropped = true;
             return String::new();
         }
@@ -176,7 +195,11 @@ impl NoRepeat {
         let start = |text: &str| -> Vec<String> {
             text.split_whitespace()
                 .take(LIKE_BEFORE)
-                .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}').to_lowercase().replace('\u{2019}', "'"))
+                .map(|word| {
+                    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+                        .to_lowercase()
+                        .replace('\u{2019}', "'")
+                })
                 .collect()
         };
         let mine = start(sentence);
@@ -206,7 +229,7 @@ fn sentence_end(text: &str) -> Option<usize> {
 }
 
 /// The sentences of `text`.
-pub(super) fn sentences(text: &str) -> Vec<String> {
+pub fn sentences(text: &str) -> Vec<String> {
     let (mut rest, mut all) = (text.trim(), Vec::new());
     while let Some(end) = sentence_end(rest) {
         all.push(rest[..end].trim().to_string());
@@ -218,8 +241,8 @@ pub(super) fn sentences(text: &str) -> Vec<String> {
     all
 }
 
-/// The sentences Pebble said in `messages`.
-pub(crate) fn said_in(messages: &[Message]) -> Vec<String> {
+/// The sentences Fren said in `messages`.
+pub fn said_in(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
         .filter(|m| m.role == "assistant")
@@ -250,8 +273,8 @@ fn after_statement(text: &str) -> Option<usize> {
     start
 }
 
-/// What Pebble said before it was stopped, marked as cut short; none if it hadn't started.
-pub(super) fn cut_short(said: &str) -> Option<String> {
+/// What Fren said before it was stopped, marked as cut short; none if it hadn't started.
+pub fn cut_short(said: &str) -> Option<String> {
     let said = said.trim().trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
     (!said.is_empty()).then(|| format!("{said}…"))
 }
@@ -259,6 +282,7 @@ pub(super) fn cut_short(said: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use serde_json::{Value, json};
 
     #[test]
@@ -268,14 +292,23 @@ mod tests {
         assert_eq!(giving_room("Did you eat?", true), None);
         assert_eq!(giving_room("Did you eat?", false).as_deref(), Some("Did you eat?"));
         assert_eq!(giving_room(" ", false), None);
+        let mid = "Maybe draw it on a whiteboard if you're in the office? Or try a tool like Draw.io.";
+        assert_eq!(giving_room(mid, true), None);
+        assert_eq!(giving_room(mid, false).as_deref(), Some(mid));
     }
 
     #[test]
     fn knows_when_it_jumped_in() {
         let turn = |said: &str, reply: Value| [Message::user(said.into()), Message::assistant(reply.to_string())];
         assert!(jumped_in(&turn("Let's talk about", json!({ "say": "Let's…", "do": [] }))));
-        assert!(!jumped_in(&turn("Tell me a story.", json!({ "say": "Once upon a time there was a robot…", "do": [] }))), "they stopped a real answer");
-        assert!(!jumped_in(&turn("Go to the tent.", json!({ "say": "On my…", "do": [{ "skill": "drive_to", "target": "red_tent" }] }))), "it did something");
+        assert!(
+            !jumped_in(&turn("Tell me a story.", json!({ "say": "Once upon a time there was a robot…", "do": [] }))),
+            "they stopped a real answer"
+        );
+        assert!(
+            !jumped_in(&turn("Go to the tent.", json!({ "say": "On my…", "do": [{ "skill": "drive_to", "target": "red_tent" }] }))),
+            "it did something"
+        );
         assert!(!jumped_in(&turn("Hi.", json!({ "say": "Hey.", "do": [] }))), "not cut off");
     }
 
@@ -286,6 +319,15 @@ mod tests {
         assert_eq!(asked_in_a_row(&[]), 0);
         assert_eq!(asked_in_a_row(&[line("Nice."), they(), line("Why?"), they(), line("And then what?"), they()]), 2);
         assert_eq!(asked_in_a_row(&[line("Why?"), they(), line("Nice."), they()]), 0);
+        let replies = [line("That's a long way to go for a sandwich."), they(), line("*laughs* No way."), they(), line("Really?"), they()];
+        assert_eq!(short_in_a_row(&replies), 2, "a laugh isn't a word");
+        assert_eq!(short_in_a_row(&replies[..2]), 0);
+    }
+
+    #[test]
+    fn a_few_words_without_a_question_only_keep_them_going() {
+        assert!(minimal("mhm.") && minimal("Yeah, totally. (laughs)") && minimal("Nice."));
+        assert!(!minimal("no way?") && !minimal("That sounds like a long day."));
     }
 
     #[test]
@@ -297,13 +339,21 @@ mod tests {
             out.push(guard.finish().unwrap_or_default());
             (out, guard.dropped)
         };
-        let (out, dropped) =
-            run(&["Rocket science is ", "about getting to space. ", "It's the kind ", "of thing that makes me want to build a drone that can fly to the moon."]);
+        let (out, dropped) = run(&[
+            "Rocket science is ",
+            "about getting to space. ",
+            "It's the kind ",
+            "of thing that makes me want to build a drone that can fly to the moon.",
+        ]);
         assert_eq!((out.concat(), dropped), ("Rocket science is about getting to space. ".to_string(), true));
         assert_eq!(out[0], "Rocket science is ", "the first sentence goes out as it comes");
         // A first sentence goes out even when it's said again: holding it would hold up the first sound.
-        let (out, dropped) = run(&["It's the kind of thing that makes me want ", "to build a drone that can fly to the moon. Wild, right?"]);
-        assert_eq!((out.concat(), dropped), ("It's the kind of thing that makes me want to build a drone that can fly to the moon. Wild, right?".to_string(), false));
+        let (out, dropped) =
+            run(&["It's the kind of thing that makes me want ", "to build a drone that can fly to the moon. Wild, right?"]);
+        assert_eq!(
+            (out.concat(), dropped),
+            ("It's the kind of thing that makes me want to build a drone that can fly to the moon. Wild, right?".to_string(), false)
+        );
         // New sentences go out as they're written.
         assert_eq!(run(&["Mars is ", "far. Drones can't ", "fly there."]).0, ["Mars is ", "far. ", "Drones can't fly there.", ""]);
         // Within one reply too.
@@ -312,8 +362,11 @@ mod tests {
     }
 
     #[test]
-    fn finds_what_pebble_said() {
-        assert_eq!(sentences("Hi. It costs 3.5 dollars! Why? \"Fine.\" Okay"), ["Hi.", "It costs 3.5 dollars!", "Why?", "\"Fine.\"", "Okay"]);
+    fn finds_what_it_said() {
+        assert_eq!(
+            sentences("Hi. It costs 3.5 dollars! Why? \"Fine.\" Okay"),
+            ["Hi.", "It costs 3.5 dollars!", "Why?", "\"Fine.\"", "Okay"]
+        );
         let messages = [Message::user("hi".into()), Message::assistant(json!({ "say": "Hey. What's up?", "do": [] }).to_string())];
         assert_eq!(said_in(&messages), ["Hey.", "What's up?"]);
     }

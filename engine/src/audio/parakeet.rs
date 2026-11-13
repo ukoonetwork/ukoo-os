@@ -1,6 +1,6 @@
-//! What Pebble hears: NVIDIA's Parakeet TDT 0.6B v2 (English, CC-BY-4.0), run inside the engine through sherpa-onnx.
+//! What Fren hears: NVIDIA's Parakeet TDT 0.6B v2 (English, CC-BY-4.0), run inside the engine through sherpa-onnx.
 //! It goes through sherpa-onnx's C interface rather than its Rust wrapper, because only the C result carries the chance
-//! of each token, which tells Pebble when it may have misheard a word.
+//! of each token, which tells Fren when it may have misheard a word.
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
@@ -31,13 +31,15 @@ impl Parakeet {
             bail!("Parakeet isn't in {}", dir.display());
         }
         let path = |file: &str| CString::new(dir.join(file).to_string_lossy().into_owned()).context("a model path with a NUL in it");
-        let (encoder, decoder, joiner, tokens) = (path("encoder.int8.onnx")?, path("decoder.int8.onnx")?, path("joiner.int8.onnx")?, path("tokens.txt")?);
+        let (encoder, decoder, joiner, tokens) =
+            (path("encoder.int8.onnx")?, path("decoder.int8.onnx")?, path("joiner.int8.onnx")?, path("tokens.txt")?);
         let (provider, kind, method) = (CString::new("cpu")?, CString::new("nemo_transducer")?, CString::new("greedy_search")?);
         // The C library takes a field left zero as not used, so only Parakeet's are set.
         let mut config: sys::OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
         config.feat_config.sample_rate = RATE;
         config.feat_config.feature_dim = 80;
-        config.model_config.transducer = sys::OfflineTransducerModelConfig { encoder: encoder.as_ptr(), decoder: decoder.as_ptr(), joiner: joiner.as_ptr() };
+        config.model_config.transducer =
+            sys::OfflineTransducerModelConfig { encoder: encoder.as_ptr(), decoder: decoder.as_ptr(), joiner: joiner.as_ptr() };
         config.model_config.tokens = tokens.as_ptr();
         config.model_config.num_threads = THREADS;
         config.model_config.provider = provider.as_ptr();

@@ -63,7 +63,13 @@ impl Picture {
         // Centred frames: the edges are mirrored, as numpy's reflect padding does.
         let at = |i: isize| -> f32 {
             let n = samples as isize;
-            let i = if i < 0 { -i } else if i >= n { 2 * (n - 1) - i } else { i };
+            let i = if i < 0 {
+                -i
+            } else if i >= n {
+                2 * (n - 1) - i
+            } else {
+                i
+            };
             wave[i as usize]
         };
         let hann: Vec<f32> = (0..WINDOW).map(|n| 0.5 - 0.5 * (std::f32::consts::TAU * n as f32 / WINDOW as f32).cos()).collect();

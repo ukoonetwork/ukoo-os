@@ -1,36 +1,46 @@
-//! Pebble's first conversation: what to call its owner, whether to keep what's said as sound, its name and "stop" said
+//! Fren's first conversation: what to call its owner, whether to keep what's said as sound, its name and "stop" said
 //! a few times in their voice, and sight. The engine runs it from fixed lines, so it can't go off script; this file only
-//! decides what Pebble says next and what that changes (ONBOARDING.md).
+//! decides what Fren says next and what that changes (ONBOARDING.md).
+
+use ukoo_core::contract::{CALL, NAME};
 
 use crate::talk::chatty;
-use crate::mind::NAME;
 
 /// The setting that keeps how far the first conversation got, so a restart carries on from there.
 pub const PROGRESS: &str = "onboarding";
 /// How many times each word is tried.
 pub const TRIES: usize = 5;
-/// A try of its name is recorded for this long once Pebble's line ends.
+/// A try of its name is recorded for this long once Fren's line ends.
 pub const TRY_SECONDS: f32 = 2.5;
-/// A try of "stop" is recorded from the start of Pebble's counting, long enough to cut it off.
+/// A try of "stop" is recorded from the start of Fren's counting, long enough to cut it off.
 pub const STOP_SECONDS: f32 = 6.0;
 const RATE: f32 = 16_000.0;
-// Misses in a row before Pebble moves on: a name it can't make out, or a try it can't hear.
+// Misses in a row before Fren moves on: a name it can't make out, or a try it can't hear.
 const MOST_MISSES: u8 = 2;
 // Said around a name, not part of it.
 const FILLERS: &[&str] = &["um", "uh", "er", "erm", "hmm", "well", "oh", "so", "hi", "hey", "hello", "just"];
 // What comes before a name: the name starts after the first of these.
 const CUES: &[&[&str]] = &[
-    &["my", "name", "is"], &["my", "name's"], &["name's"], &["call", "me"], &["i'm"], &["im"], &["i", "am"], &["it's"],
-    &["it", "is"], &["this", "is"],
+    &["my", "name", "is"],
+    &["my", "name's"],
+    &["name's"],
+    &["call", "me"],
+    &["i'm"],
+    &["im"],
+    &["i", "am"],
+    &["it's"],
+    &["it", "is"],
+    &["this", "is"],
 ];
 // Words that end a name: "Sam, thanks", "Sam and you?".
 const AFTER_A_NAME: &[&str] = &["and", "but", "thanks", "thank", "please", "by", "the", "a"];
-const YES: &[&str] = &["yes", "yeah", "yep", "yup", "yea", "sure", "ok", "okay", "correct", "right", "exactly", "absolutely", "definitely", "please"];
+const YES: &[&str] =
+    &["yes", "yeah", "yep", "yup", "yea", "sure", "ok", "okay", "correct", "right", "exactly", "absolutely", "definitely", "please"];
 const NO: &[&str] = &["no", "nope", "nah", "not", "don't", "dont", "never", "wrong", "incorrect", "skip", "later"];
 // Said during the tries, these move on to the next part; anything else said then is the try itself.
 const SKIP: &[&str] = &["skip", "later", "enough", "next"];
 
-/// A word Pebble's keyword detector learns.
+/// A word Fren's keyword detector learns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Word {
     Name,
@@ -47,7 +57,7 @@ pub enum Change {
     Learn,
 }
 
-/// What Pebble says, and the word it records a try of: after the line for its name, over it for "stop".
+/// What Fren says, and the word it records a try of: after the line for its name, over it for "stop".
 #[derive(Debug, PartialEq)]
 pub struct Line {
     pub text: String,
@@ -115,7 +125,7 @@ impl FirstMeeting {
         self.step == Step::Done
     }
 
-    /// What Pebble says now.
+    /// What Fren says now.
     pub fn line(&self) -> Line {
         let (text, tries) = match &self.step {
             Step::AskName { misses: 0 } => (format!("Hi, I'm {NAME}. What should I call you?"), None),
@@ -149,7 +159,7 @@ impl FirstMeeting {
     }
 
     /// The person said something: what it changes, or none when it's nothing to the first conversation (a try said
-    /// as a line, or anything after it's done). After any change, Pebble says `line()`.
+    /// as a line, or anything after it's done). After any change, Fren says `line()`.
     pub fn heard(&mut self, said: &str) -> Option<Vec<Change>> {
         self.lead = None;
         let mut changes = Vec::new();
@@ -208,7 +218,7 @@ impl FirstMeeting {
         Some(changes)
     }
 
-    /// A try was recorded, with something said in it or not. After it, Pebble says `line()`.
+    /// A try was recorded, with something said in it or not. After it, Fren says `line()`.
     pub fn tried(&mut self, said_something: bool) -> Vec<Change> {
         self.lead = None;
         let Step::Tries { word, done, misses } = self.step.clone() else {
@@ -254,10 +264,10 @@ impl FirstMeeting {
 
 fn name_try(done: usize, misses: u8) -> String {
     if misses > 0 {
-        return format!("I didn't catch that. Say \"{NAME}\" again.");
+        return format!("I didn't catch that. Say \"{CALL}\" again.");
     }
     match done {
-        0 => format!("You can wake me by saying my name. Say \"{NAME}\"."),
+        0 => format!("You can wake me by saying \"{CALL}\". Say it now."),
         1 => "Again, a little quieter.".to_string(),
         2 => "Once more, from a bit further away.".to_string(),
         3 => "And once more, as if you were calling me from another room.".to_string(),
@@ -277,7 +287,8 @@ fn stop_try(done: usize, misses: u8) -> String {
 
 /// Whether a try has a word in it: something clearly louder than the quiet around it.
 pub fn heard_a_word(sound: &[f32]) -> bool {
-    let mut levels: Vec<f32> = sound.chunks(320).map(|frame| (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt()).collect();
+    let mut levels: Vec<f32> =
+        sound.chunks(320).map(|frame| (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt()).collect();
     if levels.is_empty() {
         return false;
     }
@@ -287,7 +298,7 @@ pub fn heard_a_word(sound: &[f32]) -> bool {
 }
 
 /// The stretch of a "stop" try around where it was heard to end, `at` into the recording: from 1.2 s before to 0.4 s
-/// after, so the rest of Pebble's counting stays out.
+/// after, so the rest of Fren's counting stays out.
 pub fn around(sound: &[f32], at: std::time::Duration) -> Vec<f32> {
     let end = (((at.as_secs_f32() + 0.4) * RATE) as usize).min(sound.len());
     let start = end.saturating_sub((1.6 * RATE) as usize);
@@ -300,7 +311,9 @@ pub fn name_in(said: &str) -> Option<String> {
     let tokens: Vec<&str> = said.split_whitespace().collect();
     let clean = |token: &str| token.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-').to_string();
     let plain: Vec<String> = tokens.iter().map(|token| clean(token).to_lowercase().replace('\u{2019}', "'")).collect();
-    let found = |cue: &[&str]| (0..plain.len()).find(|&at| plain.len() - at >= cue.len() && cue.iter().enumerate().all(|(i, word)| plain[at + i] == *word));
+    let found = |cue: &[&str]| {
+        (0..plain.len()).find(|&at| plain.len() - at >= cue.len() && cue.iter().enumerate().all(|(i, word)| plain[at + i] == *word))
+    };
     let start = match CUES.iter().filter_map(|cue| found(cue).map(|at| at + cue.len())).min() {
         Some(start) => start,
         None if plain.iter().filter(|word| !FILLERS.contains(&word.as_str())).count() > 2 => return None,
@@ -331,11 +344,7 @@ pub fn name_in(said: &str) -> Option<String> {
 pub fn confirms(said: &str) -> Option<bool> {
     let words = chatty::words(said);
     let says = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
-    if says(NO) {
-        Some(false)
-    } else {
-        says(YES).then_some(true)
-    }
+    if says(NO) { Some(false) } else { says(YES).then_some(true) }
 }
 
 #[cfg(test)]
@@ -351,12 +360,12 @@ mod tests {
             ("Call me Sam, thanks.", Some("Sam")),
             ("I'm Wanjiku Kamau.", Some("Wanjiku Kamau")),
             ("Um, it's Otieno", Some("Otieno")),
-            ("Hi Pebble, I'm Sam and you?", Some("Sam")),
+            ("Hi Fren, I'm Sam and you?", Some("Sam")),
             ("My friends call me Baraka.", Some("Baraka")),
             ("No, it's Amara.", Some("Amara")),
             ("No", None),
             ("Yes.", None),
-            ("Hi Pebble.", None),
+            ("Hi Fren.", None),
             ("I don't really want to say", None),
         ];
         for (said, name) in cases {
@@ -391,7 +400,7 @@ mod tests {
     #[test]
     fn a_whole_first_conversation() {
         let mut meeting = FirstMeeting::new(true);
-        assert_eq!(line(&meeting), "Hi, I'm Pebble. What should I call you?");
+        assert_eq!(line(&meeting), "Hi, I'm Fren. What should I call you?");
         assert_eq!(meeting.heard("My name is Channel."), Some(vec![]));
         assert_eq!(line(&meeting), "Channel? Did I get that right?");
         assert_eq!(meeting.heard("No, it's Amara."), Some(vec![]), "a correction is said back again");
@@ -399,7 +408,7 @@ mod tests {
         assert!(line(&meeting).starts_with("Can I keep what you say"));
         assert_eq!(meeting.heard("Sure."), Some(vec![Change::KeepSpeech(true)]));
         assert_eq!(meeting.line().tries, Some(Word::Name));
-        assert_eq!(meeting.heard("Pebble."), None, "a try heard as a line is the try");
+        assert_eq!(meeting.heard("Fren."), None, "a try heard as a line is the try");
         for _ in 0..TRIES {
             assert!(meeting.tried(true).is_empty());
         }

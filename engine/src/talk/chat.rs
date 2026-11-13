@@ -1,7 +1,8 @@
-//! `ukoo chat` and `ukoo talk`: the loop that listens, starts each turn and goes to sleep.
+//! `ukoo chat` and `ukoo talk`: the loop that hears and speaks. It tells `turns` what happened and does what it says.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -10,48 +11,54 @@ use anyhow::{Result, bail};
 use jiff::{Timestamp, Zoned};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
+use ukoo_core::Message;
+use ukoo_core::contract::{self, Abilities, Body};
+use ukoo_core::flourish::Flourishes;
+use ukoo_core::research::Raised;
+use ukoo_core::skills::Switch;
 
 use crate::audio::ears::{self, Ears, Heard};
 use crate::audio::keywords::Learner;
 use crate::audio::mouth::Mouth;
-use crate::audio::speakers::{Speakers, Voices, Whose};
+use crate::audio::speakers::{Speakers, Voices};
+use crate::audio::voices::Voice;
 use crate::body::eyes::{self, Eyes, Look};
 use crate::body::page::{self, FromPage, Page};
 use crate::body::rover::{self, Rover};
 use crate::body::show::Lookups;
+use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
-use crate::memory::speech;
-use crate::mind::ollama::{Client, Message};
-use crate::mind::skills::Switch;
-use crate::mind::{self, Abilities, Body, Mind};
-use crate::talk::beat::{Beat, Step};
-use crate::talk::chatty::{self, Chatty};
-use crate::talk::flourish::Flourishes;
+use crate::mind::ollama::Client;
+use crate::mind::{self, Mind};
+use crate::talk::chatty;
+use crate::talk::coach::{Room, Table};
 use crate::talk::meeting::{Tries, first_meeting, keyword_of, meet, recorded, remember_answer, settle};
 use crate::talk::onboarding::{self, Word};
-use crate::talk::quiet::{Going, keep_going, roll, stopped_chatty, take_beat, upkeep_when_quiet};
+use crate::talk::quiet::{keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
 use crate::talk::reply::{keep_what_was_said, say_line, take_turn};
 use crate::talk::screen::{Screen, Status, clock, watch_face};
+use crate::talk::trace::Trace;
+use crate::talk::turns::{Action, Event, LISTEN_FOR, Turns, When, Words};
 
-// Where the memory keeps how fast Pebble speaks, as a share of Kokoro's normal pace.
+// Where the memory keeps how fast Fren speaks, as a share of Kokoro's normal pace.
 pub(super) const VOICE_SPEED: &str = "voice_speed";
 // The voice models live beside the engine, in ukoo-os/models.
 pub(crate) const MODELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../models");
 
-// After this long with nothing said, only what's meant for Pebble counts: its name, or a reply to its last line. It
-// sleeps only when asked.
-const LISTEN_FOR: Duration = Duration::from_secs(30);
-// Plenty for anything said aloud; a pasted page would crowd the conversation out of the context.
-const MOST_CHARS: usize = 1_000;
 // How often chatty mode looks to see whether its line has been answered.
 const ANSWER_CHECK: Duration = Duration::from_millis(250);
-// How often a try waiting for Pebble's line to end looks again.
+// How often a try waiting for Fren's line to end looks again.
 const TRY_CHECK: Duration = Duration::from_millis(100);
 // How often what the ears caught is taken, and learning looked at.
 const EXAMPLES_EVERY: Duration = Duration::from_secs(2);
 // Nobody talking this long is as quiet as asleep, for learning.
 const LEARN_WHEN_QUIET: i64 = 10 * 60;
+// The coach reads the wall clock at least this often while a plan waits: a Mac's timers stop while it sleeps, so one set
+// for the plan's time would ring late after the lid was shut.
+const COACH_CHECK: Duration = Duration::from_secs(60);
+// How soon it looks again when a plan is due but the room isn't ready for it.
+const COACH_AGAIN: Duration = Duration::from_secs(5);
 
 /// The current conversation as the Mind saw it, after any turns carried over from the one before: each message
 /// as sent, memories included, and each reply exactly as written. Replaying the same bytes lets Ollama reuse the prompt it has already read.
@@ -66,9 +73,13 @@ pub(super) struct Seen {
     pub(super) flourishes: Flourishes,
     /// Where the history the Mind last read starts in `messages`.
     pub(super) read_from: Option<usize>,
+    /// A plan just set, or a reminder asked for with no time yet: what's said next may change it.
+    pub(super) table: Option<Table>,
+    /// The story Fren told last, kept with the next turns.
+    pub(super) reading: Option<Raised>,
 }
 
-/// What someone said to Pebble: typed here, sent from the page, or heard.
+/// What someone said to Fren: typed here, sent from the page, or heard.
 pub(super) struct Said {
     pub(super) text: String,
     typed_here: bool,
@@ -80,17 +91,29 @@ pub(super) struct Said {
 }
 
 impl Said {
-    fn typed(text: String, here: bool) -> Self {
+    pub(super) fn typed(text: String, here: bool) -> Self {
         Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new() }
     }
 }
 
-/// A line Pebble started itself, while it waits for an answer. It's saved only once someone answers, so lines to an
+/// A line Fren started itself, while it waits for an answer. It's saved only once someone answers, so lines to an
 /// empty room leave nothing behind and can't keep a conversation open.
+#[derive(Debug, PartialEq)]
 pub(super) struct Started {
     pub(super) text: String,
     pub(super) at: i64,
-    called: bool,
+    pub(super) called: bool,
+    /// The plan this line brings up, if it's the coach's.
+    pub(super) plan: Option<i64>,
+    /// The line woke Fren, so it goes back to sleep once nobody answers.
+    pub(super) woke: bool,
+}
+
+impl Started {
+    /// The coach's line bringing up `plan`; `woke` if it woke Fren to say it.
+    pub(super) fn plan(text: String, at: i64, plan: i64, woke: bool) -> Self {
+        Self { text, at, called: false, plan: Some(plan), woke }
+    }
 }
 
 /// What a reply asked for, beyond moving a body.
@@ -105,7 +128,7 @@ pub(super) struct Chose {
 #[derive(clap::Args)]
 pub struct Args {
     /// The model that thinks and talks
-    #[arg(long, default_value = mind::MODEL)]
+    #[arg(long, default_value = contract::MODEL)]
     mind: String,
 
     /// The model that describes what the camera sees, when sight is on
@@ -134,35 +157,37 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     };
     let face = page.clone();
     let screen = Screen::new(page, voice);
-    // Pebble is offered the skills of whatever body answers, and none when nothing does.
+    // Fren is offered the skills of whatever body answers, and none when nothing does.
     let (body, rover, mut reports, found) = match Rover::connect(rover::ROSBRIDGE).await {
         Ok(Some((rover, body, reports))) => {
             let found = format!("Body: the simulator's rover ({}; {} places)", body.skills.join(", "), body.places.len());
-            (Body::Rover(body), Some(rover), Some(reports), found)
+            (body.as_body(), Some(rover), Some(reports), found)
         }
         Ok(None) => (Body::Nothing, None, None, "Body: none connected; sim/run.sh starts the simulator's rover".to_string()),
         Err(e) => (Body::Nothing, None, None, format!("Body: none connected ({e:#})")),
     };
     ollama.capabilities(embedder).await?;
-    // Sight is the computer's camera, so it's for Pebble with no body; a body looks with its own.
+    // Sight is the computer's camera, so it's for Fren with no body; a body looks with its own.
     let (eyes, sight) = match (&body, eyes::is_on(store)? || args.photo.is_some()) {
         (_, false) => (None, "off: `ukoo sight on` turns it on".to_string()),
-        (Body::Rover(_), true) => (None, "off while a body is connected".to_string()),
+        (Body::Rover { .. }, true) => (None, "off while a body is connected".to_string()),
         (Body::Nothing, true) => match ollama.capabilities(&args.eyes).await {
-            Ok(_) => (Some(Eyes::new(&args.eyes, args.photo.clone())), format!("the camera, described by {} when Pebble looks", args.eyes)),
+            Ok(_) => (Some(Eyes::new(&args.eyes, args.photo.clone())), format!("the camera, described by {} when Fren looks", args.eyes)),
             Err(e) => (None, format!("off: {e:#}")),
         },
     };
 
     let (conversations, facts) = store.counts()?;
-    screen.line(&format!("{} · Ukoo OS · mind {}", mind::NAME, args.mind));
+    screen.line(&format!("{} · Ukoo OS · mind {}", contract::NAME, args.mind));
     screen.note(&format!("Memory: {} ({conversations} conversations, {facts} facts)", db.display()));
     screen.note(&found);
     screen.note(&format!("Sight: {sight}"));
     screen.note(&serving);
     let mouth = if voice {
-        match Mouth::new(Path::new(MODELS)) {
+        let chosen = Voice::chosen(store)?;
+        match Mouth::new(Path::new(MODELS), chosen) {
             Ok(mouth) => {
+                screen.note(&format!("Voice: {}; `ukoo voice` picks another", chosen.name()));
                 if let Some(speed) = store.setting(VOICE_SPEED)?.and_then(|speed| speed.parse().ok()) {
                     mouth.set_speed(speed);
                     screen.note(&format!("Speaking at {:.1} of Kokoro's pace, as asked before.", mouth.speed()));
@@ -178,7 +203,14 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         None
     };
     let (ears, mut hearing) = match &mouth {
-        Some(mouth) => match Ears::start(Path::new(MODELS), mouth.clone(), Some(&db.with_file_name("keywords").join("detector.onnx")), rover.as_ref().map(Rover::brake)).await {
+        Some(mouth) => match Ears::start(
+            Path::new(MODELS),
+            mouth.clone(),
+            Some(&db.with_file_name("keywords").join("detector.onnx")),
+            rover.as_ref().map(Rover::brake),
+        )
+        .await
+        {
             Ok((ears, hearing)) => {
                 screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone));
                 (Some(ears), Some(hearing))
@@ -208,7 +240,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         watch_face(face, mouth.clone(), screen.replying.clone(), screen.looking.clone(), awake, calling.clone());
     }
     let status = Status {
-        mind: mind.model.clone(),
+        mind: mind.contract.model.clone(),
         body: found.trim_start_matches("Body: ").to_string(),
         voice: match (&mouth, &ears, voice) {
             (Some(_), Some(_), _) => "Kokoro speaks, Parakeet hears".to_string(),
@@ -229,7 +261,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
         status.show(&screen, store)?;
     } else if store.setting(upkeep::PROFILE)?.is_none() && store.counts()?.1 > 0 {
-        screen.note("Writing what Pebble keeps in mind about you…");
+        screen.note("Writing what Fren keeps in mind about you…");
         screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
     }
     let mut quiet_since = Timestamp::now().as_second();
@@ -240,8 +272,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         seen = remembered(store, open.id, &screen)?;
     }
     // Last, since summarizing replaces what Ollama has read: after a restart, rereading a long conversation took 3.6 s.
-    let (system, hi) = (mind.system_prompt(&Zoned::now(), &store.preferences(mind::MOST_PREFERENCES)?, &upkeep::profile(store)?), ["hi".to_string()]);
-    let history = &seen.messages[mind::history_start(&seen.messages)..];
+    let (system, hi) = (
+        mind.contract.system_prompt(&Zoned::now(), &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?),
+        ["hi".to_string()],
+    );
+    let history = &seen.messages[contract::history_start(&seen.messages)..];
     let learning = match &speakers {
         Some(speakers) => {
             let (speakers, pieces) = (speakers.clone(), speech::newest_first(store)?);
@@ -250,461 +285,381 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         None => None,
     };
     tokio::try_join!(mind.warm_up(ollama, &system, history), ollama.embed(embedder, &hi))?;
-    seen.read_from = Some(mind::history_start(&seen.messages));
-    let mut voices = match learning {
-        Some(learning) => match learning.await.ok().flatten() {
-            Some((owner, pieces)) => {
-                screen.note(&format!("Voices: knows yours, from {pieces} pieces of kept speech; anyone else starts with its name."));
-                Voices::new(Some(owner))
+    seen.read_from = Some(contract::history_start(&seen.messages));
+    let voices = match learning {
+        Some(learning) => {
+            match learning.await.ok().flatten() {
+                Some((owner, pieces)) => {
+                    screen.note(&format!("Voices: knows yours, from {pieces} pieces of kept speech; anyone else starts with its name."));
+                    Voices::new(Some(owner))
+                }
+                None => {
+                    screen.note("Voices: doesn't know yours yet, so it answers any voice. It learns yours from kept speech (`ukoo memory speech on`).");
+                    Voices::default()
+                }
             }
-            None => {
-                screen.note("Voices: doesn't know yours yet, so it answers any voice. It learns yours from kept speech (`ukoo memory speech on`).");
-                Voices::default()
-            }
-        },
+        }
         None => Voices::default(),
     };
+    let trace = Trace::start(db, std::env::var_os("UKOO_TRACE").is_some());
+    if let Some(path) = trace.path() {
+        screen.note(&format!("Trace: a line a turn in {}", path.display()));
+    }
     screen.note("Type to talk. /new ends the conversation, /quit leaves.");
     let lookups = Lookups::new()?;
-    let parts = Parts { store, ollama, mind: &mind, rover: rover.as_ref(), eyes: eyes.as_ref(), lookups: &lookups, mouth: mouth.as_deref(), embedder, screen: &screen };
+    let parts = Parts {
+        store,
+        ollama,
+        mind: &mind,
+        rover: rover.as_ref(),
+        eyes: eyes.as_ref(),
+        lookups: &lookups,
+        mouth: mouth.as_deref(),
+        embedder,
+        screen: &screen,
+        trace: &trace,
+    };
 
     if let Some(ears) = &ears {
-        let name = if ears.hears_its_name.load(Ordering::SeqCst) { "say \"Pebble\", " } else { "" };
-        screen.note(&format!("Asleep: {name}press Enter on an empty line, or Talk on the page, to wake Pebble."));
+        let name = if ears.hears_its_name.load(Ordering::SeqCst) { format!("say \"{}\", ", contract::CALL) } else { String::new() };
+        screen.note(&format!("Asleep: {name}press Enter on an empty line, or Talk on the page, to wake {}.", contract::NAME));
     }
     let (mut learner, speech_dir) = (Learner::new(db.with_file_name("keywords")), store.speech().unwrap_or_default());
     let (mut meeting, mut tries) = (first_meeting(store, args.meet, ears.is_some())?, Tries::default());
+    let mut turns = Turns::new(ears.is_some(), args.line_every.map(Duration::from_secs), voices, quiet_since, Instant::now());
     if let Some(steps) = &meeting {
-        wake(&ears, &mouth, &screen);
+        if turns.wake() {
+            woke(&ears, &mouth, &screen);
+        }
         screen.note("The first conversation: a few questions, then its name and \"stop\" said a few times. \"Skip\" moves on.");
         meet(parts, steps, &ears, &mut tries);
     }
-    let (mut listen_until, mut dropped_shown, mut gaps_shown) = (Instant::now() + LISTEN_FOR, 0, (0, 0));
-    // Off after every restart: it's never saved, so a power cut can't bring Pebble back listening.
-    let (mut chatty, mut started): (Option<Chatty>, Option<Started>) = (None, None);
-    // Someone talked over Pebble's last reply, and not to it, so what's heard next isn't an answer to it either.
-    // Without this, each reply to a TV opened the window for the next.
-    let mut talked_over = false;
-    // After a quiet spell Pebble stays awake but takes only what's said to it, as chatty mode does: awake to everything,
-    // it would answer a TV.
-    let mut addressed_only = false;
-    // The line after Pebble's once a quiet spell follows: one more beat, or in chatty mode one that keeps it going.
-    let mut beat: Option<Beat> = None;
-    // In a conversation Pebble gives way once when talked over, the way it does outside chatty mode. Twice running
-    // takes its name, or it would give way to a TV for ever.
-    let mut gave_way = false;
-    // Someone called Pebble: the first voice heard within LISTEN_FOR is theirs, so a guest can talk to it.
-    let mut called: Option<Instant> = None;
+    let (mut dropped_shown, mut gaps_shown) = (0, (0, 0));
+    let mut coach_at = Instant::now();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // One upkeep for a whole quiet spell, kept from pass to pass: made anew on every pass, it was dropped by whichever
+    // branch fired first, the 2 s learning tick among them, so with ears on it only ever finished at startup.
+    let mut upkeep: Option<(i64, Pin<Box<_>>)> = None;
+    screen.prompt();
     loop {
-        screen.prompt();
-        let mut giving_way = false;
-        let line = loop {
-            let pending = store.open_conversation()?.is_some() || !store.unsummarized()?.is_empty();
-            if let Some(ears) = &ears {
-                ears.strict.store(chatty.is_some() && (gave_way || started.is_some()), Ordering::SeqCst);
+        let quiet_since = turns.quiet_since();
+        let pending = store.open_conversation()?.is_some()
+            || !store.unsummarized()?.is_empty()
+            || !store.due_topics(Timestamp::now().as_second())?.is_empty();
+        if !pending || upkeep.as_ref().is_some_and(|(since, _)| *since != quiet_since) {
+            upkeep = None;
+        }
+        if pending && upkeep.is_none() {
+            upkeep = Some((quiet_since, Box::pin(upkeep_when_quiet(store, ollama, &mind, embedder, &lookups, quiet_since))));
+        }
+        // Only while a plan waits, so nothing else is woken for it: each wake cancels upkeep under way.
+        let coach_wake = store.next_plan_at()?.map(|at| {
+            let wait = (at - Timestamp::now().as_second()).clamp(0, COACH_CHECK.as_secs() as i64);
+            coach_at.max(Instant::now() + Duration::from_secs(wait as u64))
+        });
+        sync(&turns, &ears, &calling);
+        // The line just said, kept until the Mind takes it; and whether the prompt is wiped, or left behind already.
+        let (mut line, mut shown): (Option<Said>, bool) = (None, false);
+        let event = tokio::select! {
+            typed = lines.next_line() => match typed? {
+                // Enter has left the prompt behind: nothing to wipe, and a new one to draw.
+                Some(text) => {
+                    shown = true;
+                    let event = Event::Line { text: text.trim().to_string(), meeting: meeting.is_some() };
+                    line = Some(Said::typed(text, true));
+                    Some(event)
+                }
+                None => break,
+            },
+            done = upkept(&mut upkeep), if upkeep.is_some() => {
+                upkeep = None;
+                screen.clear_prompt();
+                let (summarized, read) = match done {
+                    Ok((summarized, read)) => (Ok(summarized), read),
+                    Err(e) => (Err(e), Vec::new()),
+                };
+                screen.upkept(summarized);
+                for line in read {
+                    screen.note(&line);
+                }
+                status.show(&screen, store)?;
+                screen.prompt();
+                // A whole quiet spell before the next try, so a failure can't spin.
+                Some(Event::Upkept)
             }
-            tokio::select! {
-                line = lines.next_line() => break line?.map(|line| Said::typed(line, true)),
-                done = upkeep_when_quiet(store, ollama, &mind, embedder, quiet_since), if pending => {
+            Some(from) = next(&mut from_page) => match from {
+                FromPage::Said(text) => {
                     screen.clear_prompt();
-                    screen.upkept(done);
-                    status.show(&screen, store)?;
-                    // A whole quiet spell before the next try, so a failure can't spin.
-                    quiet_since = Timestamp::now().as_second();
+                    shown = true;
+                    let event = Event::Line { text: text.trim().to_string(), meeting: meeting.is_some() };
+                    line = Some(Said::typed(text, false));
+                    Some(event)
+                }
+                FromPage::Typing => Some(Event::Typing),
+                FromPage::Wake => Some(Event::Called),
+                FromPage::Hush => Some(Event::Hush { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()) }),
+            },
+            Some(heard) = next(&mut hearing) => match heard {
+                Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
+                    screen.clear_prompt();
+                    shown = true;
+                    if let Some(ears) = &ears {
+                        let dropped = ears.dropped.load(Ordering::SeqCst);
+                        if dropped > dropped_shown {
+                            screen.note(&format!("The microphone lost sound {} times: the Mac is too busy, so words can go missing.", dropped - dropped_shown));
+                            dropped_shown = dropped;
+                        }
+                    }
+                    if let Some(mouth) = &mouth {
+                        let (late, skipped) = mouth.gaps();
+                        if (late, skipped) != gaps_shown {
+                            screen.note(&format!("The speaker left gaps: {} late, {} for a busy lock.", late - gaps_shown.0, skipped - gaps_shown.1));
+                            gaps_shown = (late, skipped);
+                        }
+                    }
+                    let (ago, quiet) = (ended.elapsed(), mouth.as_ref().map_or(Duration::ZERO, |mouth| mouth.quiet_for()));
+                    let own_voice = mouth.as_ref().is_some_and(|mouth| ears::repeats(&text, &mouth.saying()));
+                    let voice = match &speakers {
+                        Some(speakers) if turns.knows_owner() => {
+                            let (speakers, heard) = (speakers.clone(), sound.clone());
+                            tokio::task::spawn_blocking(move || speakers.voice(&heard)).await.ok().flatten()
+                        }
+                        _ => None,
+                    };
+                    let (trace, meeting) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some());
+                    let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, trace, meeting });
+                    line = Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure });
+                    Some(event)
+                }
+                Heard::Over => Some(Event::Over),
+                Heard::Failed(e) => {
+                    screen.clear_prompt();
+                    screen.note(&format!("Didn't catch that: {e}"));
+                    screen.prompt();
+                    None
+                }
+                Heard::Called => Some(Event::Called),
+                // The ears have hushed it already, the moment the word was heard.
+                Heard::Stopped { halted } => {
+                    if matches!(tries.recording, Some((Word::Stop, ..))) {
+                        tries.stop_at = Some(Instant::now());
+                    }
+                    Some(Event::Stopped { halted })
+                }
+                Heard::Trace(what) => {
+                    screen.clear_prompt();
+                    screen.note(&what);
+                    screen.prompt();
+                    None
+                }
+            },
+            _ = tokio::time::sleep_until(turns.beat_at().unwrap_or_else(Instant::now).into()), if turns.beat_at().is_some() => Some(Event::BeatDue {
+                quiet: mouth.as_ref().map_or(Duration::MAX, |mouth| mouth.quiet_for()),
+                talking: ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst)),
+            }),
+            _ = tokio::time::sleep_until(turns.listen_at().unwrap_or_else(Instant::now).into()), if turns.listen_at().is_some() => Some(Event::ListenDue {
+                quiet: mouth.as_ref().map_or(LISTEN_FOR, |mouth| mouth.quiet_for()),
+                talking: ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst)),
+            }),
+            _ = tokio::time::sleep(TRY_CHECK), if tries.after_line.is_some() => {
+                if mouth.as_ref().is_none_or(|mouth| !mouth.busy())
+                    && let (Some(word), Some(ears)) = (tries.after_line.take(), &ears)
+                {
+                    tries.recording = Some((word, Instant::now(), ears.record(onboarding::TRY_SECONDS)));
+                }
+                None
+            }
+            Some((word, began, sound)) = recorded(&mut tries.recording) => {
+                screen.clear_prompt();
+                if let Some(steps) = meeting.as_mut() {
+                    // A "stop" counts only where one was heard: the rest is Fren counting.
+                    let (said, sound) = match (word, tries.stop_at.take()) {
+                        (Word::Name, _) => (onboarding::heard_a_word(&sound), sound),
+                        (Word::Stop, Some(at)) => {
+                            let clip = onboarding::around(&sound, at.saturating_duration_since(began));
+                            (onboarding::heard_a_word(&clip), clip)
+                        }
+                        (Word::Stop, None) => (false, sound),
+                    };
+                    if said {
+                        learner.tried(keyword_of(word), &sound)?;
+                    }
+                    let changes = steps.tried(said);
+                    settle(store, &screen, &mut learner, changes)?;
+                    store.set_setting(onboarding::PROGRESS, &steps.progress())?;
+                    meet(parts, steps, &ears, &mut tries);
+                }
+                screen.prompt();
+                None
+            }
+            _ = tokio::time::sleep(EXAMPLES_EVERY), if ears.is_some() => {
+                let caught = ears.as_ref().map(|ears| ears.examples.lock().unwrap().drain(..).collect()).unwrap_or_default();
+                learner.take(caught, speech::is_on(store)?, Instant::now())?;
+                let quiet = !turns.awake() || Timestamp::now().as_second() - quiet_since >= LEARN_WHEN_QUIET;
+                if let Some(note) = learner.start(store, &speech_dir, quiet, Instant::now())? {
+                    screen.clear_prompt();
+                    screen.note(&note);
                     screen.prompt();
                 }
-                Some(from) = next(&mut from_page) => match from {
-                    FromPage::Said(said) => {
+                None
+            }
+            note = learner.finished() => {
+                screen.clear_prompt();
+                screen.note(&note);
+                screen.prompt();
+                None
+            }
+            Some(report) = next(&mut reports) => {
+                screen.clear_prompt();
+                screen.note(&report);
+                screen.prompt();
+                None
+            }
+            _ = tokio::time::sleep_until(coach_wake.unwrap_or_else(Instant::now).into()), if coach_wake.is_some() => {
+                coach_at = Instant::now() + COACH_AGAIN;
+                let room = Room {
+                    quiet: mouth.as_ref().map_or(Duration::MAX, |mouth| mouth.quiet_for()).min(since(quiet_since)),
+                    talking: ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst)),
+                    waiting: turns.awaiting().is_some(),
+                    meeting: meeting.is_some(),
+                };
+                match plan_due(parts, &room).await {
+                    Ok(Some((plan, text))) => Some(Event::PlanReady { plan, text }),
+                    Ok(None) => None,
+                    Err(e) => {
                         screen.clear_prompt();
-                        break Some(Said::typed(said, false));
-                    }
-                    // Someone writing a long reply on the page is still in the conversation.
-                    FromPage::Typing => {
-                        if is_awake(&ears) {
-                            listen_until = listen_until.max(Instant::now() + LISTEN_FOR);
-                        }
-                        beat = beat.take().and_then(|beat| beat.held_up(Instant::now(), chatty.as_ref(), roll()));
-                    }
-                    FromPage::Wake => {
-                        (beat, addressed_only, called) = (None, false, Some(Instant::now()));
-                        screen.clear_prompt();
-                        wake(&ears, &mouth, &screen);
-                        listen_until = Instant::now() + LISTEN_FOR;
+                        screen.note(&format!("Couldn't bring a plan up: {e:#}"));
                         screen.prompt();
+                        None
                     }
-                    FromPage::Hush => {
-                        beat = None;
-                        let talking = mouth.as_ref().is_some_and(|mouth| mouth.busy());
-                        if let Some(mouth) = mouth.as_ref().filter(|_| talking) {
-                            mouth.hush();
-                            keep_what_was_said(store, &mut seen, mouth)?;
-                            screen.clear_prompt();
-                            screen.note("Stopped talking.");
-                            screen.prompt();
-                        }
-                        listen_until = Instant::now() + LISTEN_FOR;
-                        if started.take().is_some() {
-                            calling.store(false, Ordering::SeqCst);
-                        }
-                        if talking && chatty.is_some() {
-                            screen.clear_prompt();
-                            stopped_chatty(&mut chatty, &screen);
-                            screen.prompt();
-                        } else if chatty.is_some() {
-                            beat = Some(Beat::after(Instant::now(), false, chatty.as_ref(), roll()));
-                        }
-                    }
-                },
-                Some(heard) = next(&mut hearing) => match heard {
-                    Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
-                        screen.clear_prompt();
-                        if let Some(ears) = &ears {
-                            let dropped = ears.dropped.load(Ordering::SeqCst);
-                            if dropped > dropped_shown {
-                                screen.note(&format!("The microphone lost sound {} times: the Mac is too busy, so words can go missing.", dropped - dropped_shown));
-                                dropped_shown = dropped;
-                            }
-                        }
+                }
+            }
+            // Typed, nobody hears it end: the wait counts from when the line went up.
+            _ = tokio::time::sleep(ANSWER_CHECK), if turns.awaiting().is_some() => turns
+                .awaiting()
+                .map(|line| Event::AnswerCheck { quiet: mouth.as_ref().map_or_else(|| since(line.at), |mouth| mouth.quiet_for()) }),
+        };
+        let (mut next_event, mut quit) = (event, false);
+        while let Some(event) = next_event.take() {
+            let actions = turns.step(event, &When::now());
+            sync(&turns, &ears, &calling);
+            let interrupted = || {
+                ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst))
+                    || hearing.as_ref().is_some_and(|heard| !heard.is_empty())
+            };
+            for action in actions {
+                if !std::mem::replace(&mut shown, true) {
+                    screen.clear_prompt();
+                }
+                match action {
+                    Action::Note(text) => screen.note(&text),
+                    Action::Woke => woke(&ears, &mouth, &screen),
+                    Action::Slept(why) => slept(&ears, &mouth, &screen, why),
+                    Action::Hush => {
                         if let Some(mouth) = &mouth {
-                            let (late, skipped) = mouth.gaps();
-                            if (late, skipped) != gaps_shown {
-                                screen.note(&format!("The speaker left gaps: {} late, {} for a busy lock.", late - gaps_shown.0, skipped - gaps_shown.1));
-                                gaps_shown = (late, skipped);
-                            }
+                            mouth.hush();
                         }
-                        // With the ears left open, only what's meant for Pebble is a turn, and its own voice never is.
-                        let (ago, quiet) = (ended.elapsed(), mouth.as_ref().map_or(Duration::ZERO, |mouth| mouth.quiet_for()));
-                        let own_voice = mouth.as_ref().is_some_and(|mouth| ears::repeats(&text, &mouth.saying()));
-                        let now = Timestamp::now().as_second();
-                        let voice = match &speakers {
-                            Some(speakers) if voices.knows_owner() => {
-                                let (speakers, heard) = (speakers.clone(), sound.clone());
-                                tokio::task::spawn_blocking(move || speakers.voice(&heard)).await.ok().flatten()
-                            }
-                            _ => None,
-                        };
-                        let piece = chatty::Piece {
-                            began: ago + lasted,
-                            ended: ago,
-                            over,
-                            calls_it: chatty::names_pebble(&text) || called.is_some_and(|at| at.elapsed() <= LISTEN_FOR),
-                            own_voice,
-                            whose: voices.whose(voice.as_deref(), now),
-                        };
-                        if std::env::var_os("UKOO_TRACE").is_some() {
-                            let like = voice.as_deref().and_then(|voice| voices.likeness(voice, now)).map_or("-".to_string(), |like| format!("{like:.2}"));
-                            screen.note(&format!(
-                                "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Pebble quiet {:.1} s, over {over}, talked over {talked_over}, own voice {own_voice}, voice {like} ({:?})",
-                                (ago + lasted).as_secs_f64(),
-                                ago.as_secs_f64(),
-                                quiet.as_secs_f64(),
-                                piece.whose,
-                            ));
+                    }
+                    Action::KeepSaid => {
+                        if let Some(mouth) = &mouth {
+                            keep_what_was_said(store, &mut seen, mouth)?;
                         }
-                        let floor = chatty::Floor { open: chatty.is_none() && !addressed_only, awaited: started.is_some(), talked_over, quiet };
-                        let for_pebble = chatty::for_pebble(&piece, &floor);
-                        // A call stays open until a voice long enough to learn is heard.
-                        if let Some(voice) = voice.as_deref().filter(|_| for_pebble) {
-                            voices.talked(voice, now);
-                            called = None;
-                        }
-                        // Talked over, Pebble stops (the ears may have already) and lets them have the turn.
-                        if let Some(mouth) = mouth.as_ref().filter(|_| for_pebble || ears::asks_for_quiet(&text)) {
+                    }
+                    Action::GiveWay => {
+                        if let Some(mouth) = &mouth {
                             mouth.hush();
                             if keep_what_was_said(store, &mut seen, mouth)? {
                                 screen.note("Stopped: you started talking.");
                             }
                         }
-                        if ears::asks_for_quiet(&text) {
-                            screen.note(&format!("Heard \"{text}\""));
-                            if meeting.take().is_some() {
-                                tries = Tries::default();
-                                screen.note("The first conversation carries on the next time Pebble starts.");
+                    }
+                    Action::EndMeeting => {
+                        if meeting.take().is_some() {
+                            tries = Tries::default();
+                            screen.note("The first conversation carries on the next time Fren starts.");
+                        }
+                    }
+                    Action::Answered => {
+                        learner.answered(speech::is_on(store)?, Instant::now())?;
+                    }
+                    Action::Echo => {
+                        if let Some(said) = &line {
+                            screen.heard(said.text.trim(), said.typed_here);
+                        }
+                    }
+                    Action::Quit => quit = true,
+                    Action::NewConversation => {
+                        match store.open_conversation()? {
+                            Some(open) => {
+                                store.end_conversation(open.id)?;
+                                screen.note("Summarizing…");
+                                screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
+                                status.show(&screen, store)?;
                             }
-                            (chatty, started) = (None, None);
-                            calling.store(false, Ordering::SeqCst);
-                            go_to_sleep(&ears, &mouth, &screen, &format!("Asleep. {}", unheard(&ears)));
-                            screen.prompt();
-                        } else if for_pebble {
-                            screen.note(&format!("Heard in {:.2} s", took.as_secs_f64()));
-                            // A line meant for Pebble: the calls just before it were its name.
-                            learner.answered(speech::is_on(store)?, Instant::now())?;
-                            giving_way = over;
-                            break Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure });
-                        } else {
-                            if !own_voice {
-                                beat = beat.take().and_then(|beat| beat.held_up(Instant::now(), chatty.as_ref(), roll()));
-                                screen.note(&chatty::dropped(quiet, talked_over, piece.whose == Whose::Stranger));
-                            }
-                            screen.prompt();
+                            None => screen.note("There's no conversation going."),
                         }
+                        next_event = Some(Event::Upkept);
                     }
-                    Heard::Over => {
-                        talked_over = true;
-                        beat = beat.take().and_then(|beat| beat.held_up(Instant::now(), chatty.as_ref(), roll()));
-                        screen.clear_prompt();
-                        screen.note("Someone talked over Pebble, not to it: dropped.");
-                        screen.prompt();
-                    }
-                    Heard::Failed(e) => {
-                        screen.clear_prompt();
-                        screen.note(&format!("Didn't catch that: {e}"));
-                        screen.prompt();
-                    }
-                    Heard::Called => {
-                        (beat, addressed_only, called) = (None, false, Some(Instant::now()));
-                        screen.clear_prompt();
-                        wake(&ears, &mouth, &screen);
-                        listen_until = Instant::now() + LISTEN_FOR;
-                        screen.prompt();
-                    }
-                    // The ears have hushed it already, the moment the word was heard.
-                    Heard::Stopped { halted } => {
-                        beat = None;
-                        if matches!(tries.recording, Some((Word::Stop, ..))) {
-                            tries.stop_at = Some(Instant::now());
-                        }
-                        screen.clear_prompt();
-                        if let Some(mouth) = &mouth {
-                            keep_what_was_said(store, &mut seen, mouth)?;
-                        }
-                        screen.note(if halted { "Stopped the rover: you said \"stop\"." } else { "Stopped: you said \"stop\"." });
-                        if started.take().is_some() {
-                            calling.store(false, Ordering::SeqCst);
-                        }
-                        stopped_chatty(&mut chatty, &screen);
-                        listen_until = Instant::now() + LISTEN_FOR;
-                        screen.prompt();
-                    }
-                    Heard::Trace(what) => {
-                        screen.clear_prompt();
-                        screen.note(&what);
-                        screen.prompt();
-                    }
-                },
-                _ = tokio::time::sleep_until(beat.as_ref().map_or_else(Instant::now, |beat| beat.at).into()), if beat.is_some() && is_awake(&ears) && started.is_none() => {
-                    // Chatty mode's line is left unsaid once the mode has ended.
-                    let Some(mut next) = beat.take().filter(|beat| !beat.keeps_going || chatty.is_some()) else { continue };
-                    let quiet = mouth.as_ref().map_or(Duration::MAX, |mouth| mouth.quiet_for());
-                    let talking = ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst));
-                    match next.step(Instant::now(), quiet, talking) {
-                        Step::Wait => beat = Some(next),
-                        // Held up past its moment, asleep or waiting on an answer to a line of its own.
-                        Step::Drop => {}
-                        // Once per quiet spell: the next waits until they've said something.
-                        Step::Go => {
-                            screen.clear_prompt();
-                            let interrupted = || {
-                                ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst)) || hearing.as_ref().is_some_and(|heard| !heard.is_empty())
-                            };
-                            if next.keeps_going {
-                                match keep_going(parts, &mut seen, next.asked, interrupted).await {
-                                    Ok(Going::Said(text)) => {
-                                        say_line(parts, &text, false);
-                                        started = Some(Started { text, at: Timestamp::now().as_second(), called: false });
-                                    }
-                                    // What they said gets its turn, or else a new quiet spell after it.
-                                    Ok(Going::Interrupted) => beat = Some(Beat::after(Instant::now(), next.asked, chatty.as_ref(), roll())),
-                                    Ok(Going::Nothing) => {
-                                        chatty = None;
-                                        screen.note("Nothing left to bring up, so chatty mode is off.");
-                                    }
-                                    Err(e) => {
-                                        chatty = None;
-                                        screen.note(&format!("Couldn't keep the conversation going, so chatty mode is off: {e:#}"));
-                                    }
+                    Action::Meet => {
+                        let done = match (meeting.as_mut(), &line) {
+                            (Some(steps), Some(said)) => {
+                                let (asked, answer) = (steps.line(), said.text.trim());
+                                if asked.tries == Some(Word::Stop) && chatty::says_stop(answer) {
+                                    tries.stop_at = Some(said.start);
                                 }
-                            } else if let Err(e) = take_beat(parts, &mut seen, next.asked, interrupted).await {
-                                screen.note(&format!("No beat: {e:#}"));
+                                if let Some(changes) = steps.heard(answer) {
+                                    if asked.tries.is_none() {
+                                        remember_answer(store, &asked.text, answer)?;
+                                    }
+                                    settle(store, &screen, &mut learner, changes)?;
+                                    store.set_setting(onboarding::PROGRESS, &steps.progress())?;
+                                    meet(parts, steps, &ears, &mut tries);
+                                }
+                                steps.done()
                             }
-                            listen_until = Instant::now() + LISTEN_FOR;
-                            screen.prompt();
-                        }
-                    }
-                }
-                _ = tokio::time::sleep_until(listen_until.into()), if is_awake(&ears) && chatty.is_none() && !addressed_only => {
-                    // The quiet only counts once Pebble itself has stopped talking, and it isn't quiet while someone is.
-                    let quiet = mouth.as_ref().map_or(LISTEN_FOR, |mouth| mouth.quiet_for());
-                    if quiet < LISTEN_FOR {
-                        listen_until = Instant::now() + (LISTEN_FOR - quiet);
-                    } else if ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst)) {
-                        listen_until = Instant::now() + ears::END_OF_SPEECH;
-                    } else {
-                        addressed_only = true;
-                        screen.clear_prompt();
-                        screen.note("Quiet for 30 s: still listening, for its name or a reply to it.");
-                        screen.prompt();
-                    }
-                }
-                _ = tokio::time::sleep(TRY_CHECK), if tries.after_line.is_some() => {
-                    if mouth.as_ref().is_none_or(|mouth| !mouth.busy())
-                        && let (Some(word), Some(ears)) = (tries.after_line.take(), &ears)
-                    {
-                        tries.recording = Some((word, Instant::now(), ears.record(onboarding::TRY_SECONDS)));
-                    }
-                }
-                Some((word, began, sound)) = recorded(&mut tries.recording) => {
-                    screen.clear_prompt();
-                    if let Some(steps) = meeting.as_mut() {
-                        // A "stop" counts only where one was heard: the rest is Pebble counting.
-                        let (said, sound) = match (word, tries.stop_at.take()) {
-                            (Word::Name, _) => (onboarding::heard_a_word(&sound), sound),
-                            (Word::Stop, Some(at)) => {
-                                let clip = onboarding::around(&sound, at.saturating_duration_since(began));
-                                (onboarding::heard_a_word(&clip), clip)
-                            }
-                            (Word::Stop, None) => (false, sound),
+                            _ => false,
                         };
-                        if said {
-                            learner.tried(keyword_of(word), &sound)?;
+                        if done {
+                            meeting = None;
                         }
-                        let changes = steps.tried(said);
-                        settle(store, &screen, &mut learner, changes)?;
-                        store.set_setting(onboarding::PROGRESS, &steps.progress())?;
-                        meet(parts, steps, &ears, &mut tries);
                     }
-                    screen.prompt();
-                }
-                _ = tokio::time::sleep(EXAMPLES_EVERY), if ears.is_some() => {
-                    let caught = ears.as_ref().map(|ears| ears.examples.lock().unwrap().drain(..).collect()).unwrap_or_default();
-                    learner.take(caught, speech::is_on(store)?, Instant::now())?;
-                    let quiet = !is_awake(&ears) || Timestamp::now().as_second() - quiet_since >= LEARN_WHEN_QUIET;
-                    if let Some(note) = learner.start(store, &speech_dir, quiet, Instant::now())? {
-                        screen.clear_prompt();
-                        screen.note(&note);
-                        screen.prompt();
-                    }
-                }
-                note = learner.finished() => {
-                    screen.clear_prompt();
-                    screen.note(&note);
-                    screen.prompt();
-                }
-                Some(report) = next(&mut reports) => {
-                    screen.clear_prompt();
-                    screen.note(&report);
-                    screen.prompt();
-                }
-                _ = tokio::time::sleep(ANSWER_CHECK), if started.is_some() => {
-                    let quiet = mouth.as_ref().map_or(Duration::MAX, |mouth| mouth.quiet_for());
-                    let Some(line) = started.as_mut() else { continue };
-                    let wait = if line.called { chatty::CALL_WAIT } else { chatty::ANSWER_WAIT };
-                    if quiet >= wait {
-                        screen.clear_prompt();
-                        if !line.called && chatty.as_ref().is_some_and(|mode| mode.may_call(&Zoned::now())) {
-                            line.called = true;
-                            calling.store(true, Ordering::SeqCst);
-                            let name = store.setting(chatty::OWNER_NAME)?;
-                            say_line(parts, &chatty::call_out(name.as_deref(), &line.text), true);
-                        } else {
-                            // Nobody's there, or nobody wants to talk: back to answering when it's spoken to.
-                            calling.store(false, Ordering::SeqCst);
-                            (chatty, started, addressed_only) = (None, None, true);
-                            if let Some(mouth) = &mouth {
-                                mouth.soft_tone();
-                            }
-                            screen.note("No answer, so chatty mode is off: Pebble answers its name, or a reply to it.");
+                    Action::TakeTurn { started, chatty } => {
+                        if let Some(said) = line.take() {
+                            let chose = take_turn(parts, &mut seen, &said, started, chatty).await;
+                            next_event =
+                                Some(Event::Replied { said: said.text.trim().to_string(), chose: chose.map_err(|e| format!("{e:#}")) });
                         }
-                        screen.prompt();
+                    }
+                    Action::EndReply => screen.end_reply(),
+                    Action::ShowStatus => status.show(&screen, store)?,
+                    Action::SoftTone => {
+                        if let Some(mouth) = &mouth {
+                            mouth.soft_tone();
+                        }
+                    }
+                    Action::Say(text) => say_line(parts, &text, false),
+                    Action::CallOut(text) => {
+                        let name = store.setting(chatty::OWNER_NAME)?;
+                        say_line(parts, &chatty::call_out(name.as_deref(), &text), true);
+                    }
+                    Action::PlanUnanswered(plan) => screen.note(&plan_unanswered(store, plan)?),
+                    Action::KeepGoing { asked } => {
+                        let went = keep_going(parts, &mut seen, asked, interrupted).await;
+                        next_event = Some(Event::KeptGoing { asked, went: went.map_err(|e| format!("{e:#}")) });
+                    }
+                    Action::TakeBeat { asked } => {
+                        let taken = take_beat(parts, &mut seen, asked, interrupted).await;
+                        next_event = Some(Event::BeatTaken(taken.map_err(|e| format!("{e:#}"))));
                     }
                 }
             }
-        };
-        let Some(line) = line else {
+        }
+        if quit {
             break;
-        };
-        let said = line.text.trim();
-        if said.is_empty() {
-            (beat, addressed_only) = (None, false);
-            wake(&ears, &mouth, &screen);
-            listen_until = Instant::now() + LISTEN_FOR;
-            continue;
         }
-        screen.heard(said, line.typed_here);
-        match said {
-            "/quit" | "/exit" => break,
-            "/new" => match store.open_conversation()? {
-                Some(open) => {
-                    store.end_conversation(open.id)?;
-                    screen.note("Summarizing…");
-                    screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
-                    status.show(&screen, store)?;
-                }
-                None => screen.note("There's no conversation going."),
-            },
-            _ if said.chars().count() > MOST_CHARS => {
-                screen.note(&format!("That's too long for one message: {MOST_CHARS} characters at most."));
-            }
-            // The first conversation takes every answer, and the tries said as lines, until it's done.
-            _ if meeting.is_some() => {
-                let steps = meeting.as_mut().expect("checked above");
-                let asked = steps.line();
-                if asked.tries == Some(Word::Stop) && chatty::says_stop(said) {
-                    tries.stop_at = Some(line.start);
-                }
-                if let Some(changes) = steps.heard(said) {
-                    if asked.tries.is_none() {
-                        remember_answer(store, &asked.text, said)?;
-                    }
-                    settle(store, &screen, &mut learner, changes)?;
-                    store.set_setting(onboarding::PROGRESS, &steps.progress())?;
-                    meet(parts, steps, &ears, &mut tries);
-                    if steps.done() {
-                        meeting = None;
-                    }
-                }
-                listen_until = Instant::now() + LISTEN_FOR;
-            }
-            // Spoken, these never reach here. Typed, they're the same off-switch, not something for the Mind to weigh.
-            _ if chatty.is_some() && ears::asks_for_quiet(said) => {
-                (chatty, started) = (None, None);
-                calling.store(false, Ordering::SeqCst);
-                go_to_sleep(&ears, &mouth, &screen, &format!("Asleep. {}", unheard(&ears)));
-            }
-            _ => {
-                calling.store(false, Ordering::SeqCst);
-                (talked_over, addressed_only) = (false, false);
-                gave_way = giving_way;
-                if let Some(ears) = &ears {
-                    ears.strict.store(chatty.is_some() && gave_way, Ordering::SeqCst);
-                }
-                beat = None;
-                match take_turn(parts, &mut seen, &line, started.take(), chatty.is_some()).await {
-                    Ok(chose) => {
-                        match chose.chatty.or(chatty::asked_for(said)) {
-                            Some(Switch::On) if chatty.is_none() => {
-                                wake(&ears, &mouth, &screen);
-                                chatty = Some(Chatty::new(args.line_every.map(Duration::from_secs)));
-                                screen.note("Chatty mode: staying awake and keeping the conversation going. No answer, a goodbye or \"go to sleep\" ends it.");
-                            }
-                            Some(Switch::Off) if chatty.is_some() => {
-                                chatty = None;
-                                screen.note("Chatty mode off.");
-                            }
-                            _ => {}
-                        }
-                        let goodbye = chatty::is_goodbye(said);
-                        if goodbye && chatty.take().is_some() {
-                            screen.note("Chatty mode off: you said goodbye.");
-                        }
-                        if chose.sleep {
-                            chatty = None;
-                            go_to_sleep(&ears, &mouth, &screen, &format!("Asleep, as asked. {}", unheard(&ears)));
-                        } else if ears.is_some() && !goodbye {
-                            beat = Some(Beat::after(Instant::now(), chose.asked, chatty.as_ref(), roll()));
-                        }
-                    }
-                    Err(e) => {
-                        screen.end_reply();
-                        screen.note(&format!("Something went wrong: {e:#}"));
-                    }
-                }
-                status.show(&screen, store)?;
-                listen_until = Instant::now() + LISTEN_FOR;
-            }
+        if shown {
+            screen.prompt();
         }
-        quiet_since = Timestamp::now().as_second();
     }
     Ok(())
 }
@@ -721,27 +676,36 @@ pub(super) struct Parts<'a> {
     pub(super) mouth: Option<&'a Mouth>,
     pub(super) embedder: &'a str,
     pub(super) screen: &'a Screen,
+    pub(super) trace: &'a Trace,
 }
 
-fn is_awake(ears: &Option<Ears>) -> bool {
-    ears.as_ref().is_some_and(|ears| ears.awake.load(Ordering::SeqCst))
+/// How long ago a time in Unix seconds was.
+fn since(at: i64) -> Duration {
+    Duration::from_secs((Timestamp::now().as_second() - at).max(0) as u64)
 }
 
-/// Starts listening, with a beep so people know it can hear them.
-fn wake(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen) {
-    if let Some(ears) = ears
-        && !ears.awake.swap(true, Ordering::SeqCst)
-    {
-        if let Some(mouth) = mouth {
-            mouth.beep();
-        }
-        screen.note("Listening. Say \"go to sleep\" when you're done.");
+/// Tells the ears and the face where the conversation stands.
+fn sync(turns: &Turns, ears: &Option<Ears>, calling: &AtomicBool) {
+    if let Some(ears) = ears {
+        ears.strict.store(turns.strict(), Ordering::SeqCst);
     }
+    calling.store(turns.calling(), Ordering::SeqCst);
+}
+
+/// The ears open, with a beep so people know it can hear them.
+fn woke(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen) {
+    if let Some(ears) = ears {
+        ears.awake.store(true, Ordering::SeqCst);
+    }
+    if let Some(mouth) = mouth {
+        mouth.beep();
+    }
+    screen.note("Listening. Say \"go to sleep\" when you're done.");
 }
 
 /// A conversation as the Mind's history: its turns, after the last few of the one before when it began within a break.
 pub(super) fn remembered(store: &Store, conversation: i64, screen: &Screen) -> Result<Seen> {
-    let (mut turns, own) = (store.carried_over(conversation, mind::HISTORY_BLOCK)?, store.turns(conversation)?);
+    let (mut turns, own) = (store.carried_over(conversation, contract::HISTORY_BLOCK)?, store.turns(conversation)?);
     if own.is_empty()
         && let Some(first) = turns.first()
     {
@@ -754,27 +718,36 @@ pub(super) fn remembered(store: &Store, conversation: i64, screen: &Screen) -> R
 /// What being asleep means for what it hears.
 fn unheard(ears: &Option<Ears>) -> &'static str {
     match ears {
-        Some(ears) if ears.hears_its_name.load(Ordering::SeqCst) => "Only its name is listened for, and nothing is kept, until you wake Pebble.",
-        _ => "Nothing is heard or kept until you wake Pebble.",
+        Some(ears) if ears.hears_its_name.load(Ordering::SeqCst) => {
+            "Only its name is listened for, and nothing is kept, until you wake Fren."
+        }
+        _ => "Nothing is heard or kept until you wake Fren.",
     }
 }
 
-/// Stops listening, with a soft tone: from here nothing said is transcribed or kept.
-fn go_to_sleep(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: &str) {
-    if let Some(ears) = ears
-        && ears.awake.swap(false, Ordering::SeqCst)
-    {
-        if let Some(mouth) = mouth {
-            mouth.soft_tone();
-        }
-        screen.note(why);
+/// The ears close, with a soft tone: from here nothing said is transcribed or kept.
+fn slept(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: &str) {
+    if let Some(ears) = ears {
+        ears.awake.store(false, Ordering::SeqCst);
     }
+    if let Some(mouth) = mouth {
+        mouth.soft_tone();
+    }
+    screen.note(&format!("{why} {}", unheard(ears)));
 }
 
 /// The next message on a channel that may not exist; never, when it doesn't.
 pub(super) async fn next<T>(channel: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
     match channel {
         Some(channel) => channel.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The quiet spell's upkeep under way; with none, never done.
+async fn upkept<F: Future>(upkeep: &mut Option<(i64, Pin<Box<F>>)>) -> F::Output {
+    match upkeep {
+        Some((_, upkeep)) => upkeep.as_mut().await,
         None => std::future::pending().await,
     }
 }
@@ -786,7 +759,7 @@ pub(crate) fn lock(db: &Path) -> Result<File> {
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => bail!("{} is already running in another chat; close that one first", mind::NAME),
+        Err(TryLockError::WouldBlock) => bail!("{} is already running in another chat; close that one first", contract::NAME),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }

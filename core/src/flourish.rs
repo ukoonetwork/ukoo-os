@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Flourish {
+pub enum Flourish {
     Laugh,
     Sigh,
 }
@@ -18,8 +18,10 @@ const LAUGH_MARK: char = '\u{E001}';
 const SIGH_MARK: char = '\u{E002}';
 // Stage directions, by how their first word begins. Any other word in stars is emphasis.
 const LAUGHS: &[&str] = &["laugh", "chuckl", "giggl", "snicker", "chortl"];
-const GESTURES: &[&str] =
-    &["grin", "smile", "shrug", "nod", "wink", "pause", "lean", "groan", "gasp", "blink", "beep", "whirr", "snort", "scoff", "cough", "clears"];
+const GESTURES: &[&str] = &[
+    "grin", "smile", "shrug", "nod", "wink", "pause", "lean", "groan", "gasp", "blink", "beep", "whirr", "snort", "scoff", "cough",
+    "clears",
+];
 // Longer than this, or more words than this, a span in stars or brackets is words, not a direction.
 const LONGEST: usize = 24;
 const MOST_WORDS: usize = 3;
@@ -28,7 +30,7 @@ const EVERY: usize = 4;
 const APART: Duration = Duration::from_secs(90);
 
 impl Flourish {
-    pub(crate) fn of_mark(c: char) -> Option<Flourish> {
+    pub fn of_mark(c: char) -> Option<Flourish> {
         match c {
             LAUGH_MARK => Some(Flourish::Laugh),
             SIGH_MARK => Some(Flourish::Sigh),
@@ -44,7 +46,7 @@ impl Flourish {
     }
 
     /// How the screen and memory show it.
-    pub(crate) fn shown(self) -> &'static str {
+    pub fn shown(self) -> &'static str {
         match self {
             Flourish::Laugh => "(laughs)",
             Flourish::Sigh => "(sighs)",
@@ -77,13 +79,13 @@ fn direction(inside: &str) -> Direction {
 /// A reply's words as they stream, with its stage directions taken out: a laugh or a sigh that `allow` lets play comes
 /// out as its mark where it was written, and the rest come out as nothing.
 #[derive(Default)]
-pub(crate) struct Directions {
+pub struct Directions {
     held: String,
 }
 
 impl Directions {
     /// The next piece of the reply: what can go on now.
-    pub(crate) fn push(&mut self, piece: &str, allow: &mut impl FnMut(Flourish) -> bool) -> String {
+    pub fn push(&mut self, piece: &str, allow: &mut impl FnMut(Flourish) -> bool) -> String {
         self.held.push_str(piece);
         let mut out = String::new();
         while let Some(at) = self.held.find(['*', '(']) {
@@ -117,7 +119,7 @@ impl Directions {
     }
 
     /// The reply is complete: a laugh or a sigh that never closed is dropped, and anything else held goes on.
-    pub(crate) fn finish(&mut self) -> String {
+    pub fn finish(&mut self) -> String {
         let held = std::mem::take(&mut self.held);
         match direction(held.trim_start_matches(['*', '('])) {
             Direction::Flourish(_) => String::new(),
@@ -127,7 +129,7 @@ impl Directions {
 }
 
 /// `text` without its stage directions, for a line where nothing plays.
-pub(crate) fn words(text: &str) -> String {
+pub fn words(text: &str) -> String {
     let mut directions = Directions::default();
     let mut words = directions.push(text, &mut |_| false);
     words.push_str(&directions.finish());
@@ -136,7 +138,7 @@ pub(crate) fn words(text: &str) -> String {
 
 /// A reply as memory keeps it: "(laughs)" or "(sighs)" where the one that played was written, and no other stage
 /// directions. `say` may hold the Mind's stage directions or the marks of what played.
-pub(crate) fn kept(say: &str, played: Option<Flourish>) -> String {
+pub fn kept(say: &str, played: Option<Flourish>) -> String {
     let written: String = say
         .chars()
         .map(|c| match Flourish::of_mark(c) {
@@ -163,9 +165,9 @@ fn tidy(text: &str) -> String {
     tidy
 }
 
-/// How often a laugh or a sigh may play: in at most one reply in four, and 90 s apart. Lines Pebble starts itself
+/// How often a laugh or a sigh may play: in at most one reply in four, and 90 s apart. Lines Fren starts itself
 /// never ask.
-pub(crate) struct Flourishes {
+pub struct Flourishes {
     replies_since: usize,
     last: Option<Instant>,
 }
@@ -178,12 +180,12 @@ impl Default for Flourishes {
 
 impl Flourishes {
     /// A reply to someone has started.
-    pub(crate) fn reply(&mut self) {
+    pub fn reply(&mut self) {
         self.replies_since += 1;
     }
 
     /// Whether a laugh or a sigh plays now, at `now`; one that does starts the count again.
-    pub(crate) fn allow(&mut self, now: Instant) -> bool {
+    pub fn allow(&mut self, now: Instant) -> bool {
         let rested = self.last.is_none_or(|at| now.saturating_duration_since(at) >= APART);
         if self.replies_since < EVERY || !rested {
             return false;
@@ -214,10 +216,7 @@ mod tests {
     #[test]
     fn finds_a_laugh_or_a_sigh_wherever_it_is() {
         assert_eq!(read(&["*laughs* You did not."]), ("\u{E001} You did not.".into(), vec![Flourish::Laugh]));
-        assert_eq!(
-            read(&["Twice? *laughs* That's legendary."]),
-            ("Twice? \u{E001} That's legendary.".into(), vec![Flourish::Laugh])
-        );
+        assert_eq!(read(&["Twice? *laughs* That's legendary."]), ("Twice? \u{E001} That's legendary.".into(), vec![Flourish::Laugh]));
         assert_eq!(read(&["(sighs) Fine."]), ("\u{E002} Fine.".into(), vec![Flourish::Sigh]));
         assert_eq!(read(&["*Chuckles softly* Sure."]).1, vec![Flourish::Laugh]);
         assert_eq!(read(&["Twi", "ce? *lau", "ghs", "* That's it."]), ("Twice? \u{E001} That's it.".into(), vec![Flourish::Laugh]));

@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pebble</title>
+<title>Fren</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&family=Michroma&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&family=Michroma&family=Kalam:wght@700&display=swap">
+<!-- Draws sketches by hand; without it a sketch is a plain list. -->
+<script async src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
 <style>
   :root {
     color-scheme: dark;
@@ -27,15 +29,7 @@
   }
   button { font: inherit; color: inherit; }
 
-  /* The room: a dark stage with the warm light of Pebble's eyes and chin on the desk under it */
-  .room { position: fixed; inset: 0; pointer-events: none;
-    background:
-      radial-gradient(ellipse 46% 30% at 50% 66%, rgba(255, 178, 92, var(--warm, .11)), transparent 70%),
-      radial-gradient(ellipse 90% 70% at 50% 40%, #121110 0%, transparent 72%);
-    transition: --warm .8s; }
-  body[data-face="asleep"] .room { --warm: .035; }
-  body.offline .room { --warm: 0; }
-  @property --warm { syntax: "<number>"; inherits: true; initial-value: .11; }
+  .room { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse 90% 70% at 50% 40%, #121110 0%, transparent 72%); }
 
   .app {
     position: relative; height: 100dvh; display: grid;
@@ -87,13 +81,19 @@
   .turn small { display: block; font: 9.5px/1.8 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--faint); }
   .turn p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .turn.you p { color: var(--muted); }
-  .turn.pebble small { color: var(--amber); }
+  .turn.ukoo small { color: var(--amber); }
   .empty { color: var(--faint); font-size: 13.5px; }
 
   /* The stage */
   .stage { grid-column: 2; grid-row: 2; position: relative; min-height: 0; display: flex; flex-direction: column; align-items: center; }
-  .figure { position: relative; flex: 1; width: 100%; min-height: 220px; }
-  .figure canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .figure { position: relative; flex: 1; width: 100%; min-height: 220px; display: grid; place-items: center; container-type: size; }
+  .figure::before { content: ""; position: absolute; inset: 0; background: radial-gradient(closest-side, rgba(255, 220, 182, .1), transparent); transition: opacity 1.2s; }
+  body[data-face="asleep"] .figure::before { opacity: .25; }
+  body.offline .figure::before { opacity: 0; }
+  /* Fren's face, drawn by face.js: as on the website, it fades out from its middle so it never ends in a box. */
+  .face { position: relative; width: min(100cqw - 2 * var(--gutter), 100cqh * 360 / 132, 760px); aspect-ratio: 360 / 132;
+    -webkit-mask-image: radial-gradient(closest-side, #000 25%, transparent); mask-image: radial-gradient(closest-side, #000 25%, transparent); }
+  .face canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .readout { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 var(--gutter); text-align: center; }
   #state { display: flex; align-items: center; gap: 12px; font: 400 13px/1 var(--mark); letter-spacing: .3em; text-transform: uppercase; }
   #state::before { content: ""; width: 22px; height: 2px; border-radius: 2px; background: var(--light); box-shadow: 0 0 12px 1px rgba(255, 190, 110, .8); transition: .4s; }
@@ -101,7 +101,7 @@
   body[data-face="listening"] #state::before { animation: breathe 2.6s ease-in-out infinite; }
   #hint { margin: 0; min-height: 1.5em; font-size: 13.5px; color: var(--faint); }
 
-  /* Captions: what was heard, then Pebble's words as they come */
+  /* Captions: what was heard, then Fren's words as they come */
   .captions { width: min(760px, 100%); min-height: 7.5em; padding: 18px var(--gutter) 6px; text-align: center; transition: opacity .8s; }
   .captions.stale { opacity: .38; }
   #heard { margin: 0 0 10px; font-size: 14.5px; color: var(--muted); }
@@ -109,7 +109,7 @@
   #heard::before { content: "You"; font: 9.5px/1 var(--mono); letter-spacing: .24em; text-transform: uppercase; color: var(--faint); margin-right: 10px; vertical-align: 2px; }
   #saying { margin: 0; font: 400 clamp(19px, 2.3vw, 27px)/1.32 var(--text); font-stretch: 96%; letter-spacing: -.01em; text-wrap: balance; }
 
-  /* What Pebble shows: a card over the stage, with the Visor dimmed behind it */
+  /* What Fren shows: a card over the stage, with the face dimmed behind it */
   .card { position: absolute; z-index: 4; top: 2%; left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 2 * var(--gutter)));
     max-height: 76%; display: flex; flex-direction: column; overflow: hidden; background: rgba(13, 12, 11, .95);
     border: 1px solid rgba(242, 239, 233, .14); border-radius: 14px; box-shadow: 0 24px 80px rgba(0, 0, 0, .65), 0 0 46px rgba(255, 190, 110, .07); }
@@ -140,7 +140,27 @@
   .stage .figure { transition: opacity .4s; }
   .stage.showing .figure { opacity: .22; }
 
-  /* The dock: one voice button that follows Pebble, and a line to type into */
+  /* A sketch of the talk: a board drawn in chalk, kept as a chip on the transcript line it came with */
+  .card.wide { width: min(900px, calc(100% - 2 * var(--gutter))); max-height: 86%; }
+  .chalk { background: radial-gradient(ellipse 80% 70% at 50% 45%, #1b1917, #0b0a09 80%); }
+  .card-body.board { display: block; }
+  .card-body.board svg { display: block; width: 100%; height: auto; max-height: calc(86vh - 190px); }
+  .card-body.ideas { display: block; justify-items: start; padding: 16px 22px 20px; }
+  .ideas h3 { margin: 0 0 8px; font: 700 22px/1.3 "Kalam", var(--text); color: var(--amber); }
+  .ideas ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+  .kept { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 10px; padding: 6px 12px 6px 6px; border: 1px solid var(--line);
+    border-radius: 12px; background: rgba(255, 255, 255, .025); text-align: left; cursor: pointer; transition: border-color .2s, background .2s; }
+  .kept:hover, .kept[aria-pressed="true"] { border-color: rgba(240, 180, 106, .5); background: rgba(240, 180, 106, .07); }
+  .kept .thumb { flex: none; width: 88px; height: 44px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+  .kept .thumb svg { display: block; width: 100%; height: 100%; }
+  .kept .thumb path { vector-effect: non-scaling-stroke; stroke-width: 1px; }
+  .kept .thumb text { display: none; }
+  .kept .what { display: grid; min-width: 0; gap: 1px; }
+  .kept small { font: 9px/1.6 var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--amber); }
+  .kept b { font: 500 14px/1.3 var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kept em { font: normal 12px/1.35 var(--text); color: var(--faint); }
+
+  /* The dock: one voice button that follows Fren, and a line to type into */
   .dock { grid-column: 2; grid-row: 3; display: flex; align-items: center; justify-content: center; gap: 12px;
     padding: 8px var(--gutter) calc(var(--gutter) + env(safe-area-inset-bottom)); }
   .voice { position: relative; flex: none; width: 58px; height: 58px; border-radius: 50%; border: 1px solid rgba(240, 180, 106, .5);
@@ -165,27 +185,10 @@
     font: 600 10.5px/1 var(--mono); letter-spacing: .2em; text-transform: uppercase; }
   .send:disabled { opacity: .3; cursor: default; }
 
-  /* Without 3D: the Visor drawn flat, eyes and chin light still following Pebble */
-  .flat { position: absolute; left: 50%; top: 50%; width: min(330px, 62%); aspect-ratio: 150 / 118; transform: translate(-50%, -46%); }
-  body.has3d .flat { display: none; }
-  .flat .shell { position: absolute; inset: 0 0 7% 0; border-radius: 9% / 12%; background: linear-gradient(170deg, #f4ede0, #ddd0b8 60%, #b9ad97);
-    box-shadow: 0 30px 60px rgba(0, 0, 0, .6), inset 0 -10px 24px rgba(60, 45, 20, .18); }
-  .flat .band { position: absolute; left: 0; right: 0; top: 34%; height: 35%; background: linear-gradient(#1b1b1d, #050506 60%); border-radius: 6px;
-    display: flex; align-items: center; justify-content: center; gap: 19%; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
-  .flat .eye { width: 17%; height: 15%; border-radius: 99px; background: #fff3dc; box-shadow: 0 0 12px 3px rgba(255, 190, 110, .8), 0 0 34px 8px rgba(255, 170, 80, .35); transition: opacity .5s, width .3s; }
-  .flat .base { position: absolute; left: 2%; right: 2%; bottom: 0; height: 9%; border-radius: 0 0 8px 8px; background: #111113; display: grid; place-items: center; }
-  .flat .base i { width: 20%; height: 22%; border-radius: 9px; background: var(--light); box-shadow: 0 0 14px 2px rgba(255, 190, 110, .8); }
-  body[data-face="asleep"] .flat .eye { opacity: 0; }
-  body[data-face="asleep"] .flat .base i { opacity: .25; box-shadow: none; }
-  body[data-face="thinking"] .flat .eye { width: 8%; }
-  body[data-face="looking"] .flat .eye { width: 22%; height: 19%; }
-  body[data-face="speaking"] .flat .eye { animation: talk .22s ease-in-out infinite alternate; }
-
   @keyframes breathe { 50% { opacity: .45; } }
   @keyframes ring { from { transform: scale(.92); opacity: 1; } to { transform: scale(1.22); opacity: 0; } }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes call { to { box-shadow: 0 0 0 10px rgba(255, 190, 110, .15); } }
-  @keyframes talk { to { opacity: .7; } }
 
   /* Narrow screens: the rails slide over the stage */
   @media (max-width: 1100px) {
@@ -205,14 +208,14 @@
     .composer { height: 48px; padding-left: 16px; }
     .voice { width: 52px; height: 52px; }
   }
-  @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body class="offline" data-face="asleep">
 <div class="room"></div>
 <div class="app">
   <header class="bar">
-    <div class="label">Ukoo<b>·</b>Pebble</div>
+    <div class="label">Ukoo<b>·</b>Fren</div>
     <div class="tools">
       <span class="link"><i></i><span id="link">connecting</span></span>
       <time id="time">--:--</time>
@@ -249,8 +252,8 @@
   </aside>
 
   <main class="stage">
-    <div class="figure" id="stage" role="img" aria-label="Pebble">
-      <div class="flat" aria-hidden="true"><div class="shell"><div class="band"><i class="eye"></i><i class="eye"></i></div></div><div class="base"><i></i></div></div>
+    <div class="figure" id="stage" role="img" aria-label="Fren">
+      <div class="face" id="field" data-state="asleep" aria-hidden="true"></div>
     </div>
     <section class="card" id="card" hidden aria-live="polite">
       <header><div><h2 id="card-title"></h2><p id="card-caption"></p></div><button id="card-close" aria-label="Close" title="Close (Esc)">×</button></header>
@@ -275,20 +278,19 @@
   </aside>
 
   <footer class="dock">
-    <button class="voice" id="talk" type="button" aria-label="Talk to Pebble" title="Talk (Space)">
+    <button class="voice" id="talk" type="button" aria-label="Talk to Fren" title="Talk (Space)">
       <svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
       <svg class="stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg>
     </button>
     <form class="composer" id="form">
-      <input id="said" autocomplete="off" placeholder="Type to Pebble…" aria-label="Message">
+      <input id="said" autocomplete="off" placeholder="Type to Fren…" aria-label="Message">
       <button class="send" type="submit">Send</button>
     </form>
   </footer>
 </div>
 
 <script>
-  // Shared with the 3D module below: Pebble's state, the pointer and the latest move.
-  const face = window.face = { state: "asleep", mouse: [0, 0], move: null };
+  const face = { state: "asleep" };
   const $ = (id) => document.getElementById(id);
   // A page left open across an upgrade reloads itself when the engine says another number.
   const PROTOCOL = 1;
@@ -296,7 +298,7 @@
   const hints = {
     idle: "Type, or press Talk and speak.",
     listening: "Go ahead. Say \"go to sleep\" when you're done.",
-    thinking: "", looking: "The camera is on for a moment.", speaking: "Esc stops it.", calling: "Pebble wants your attention.",
+    thinking: "", looking: "The camera is on for a moment.", speaking: "Esc stops it.", calling: "Fren wants your attention.",
     asleep: "Nothing is heard or kept until you press Talk.",
   };
   let socket, reply = null, voiced = false, stale;
@@ -305,18 +307,18 @@
     try { value === undefined ? (value = localStorage.getItem(key)) : localStorage.setItem(key, value); } catch { return null; }
     return value;
   }
-  // Wide, the rails sit beside Pebble and are remembered; narrow, one at a time slides over it and starts closed.
+  // Wide, the rails sit beside Fren and are remembered; narrow, one at a time slides over it and starts closed.
   const narrow = matchMedia("(max-width: 1100px)");
   const isOpen = (name) => document.body.classList.contains(`${name}-open`);
   function rail(name, open) {
     if (open && narrow.matches) rail(name === "system" ? "log" : "system", false);
     document.body.classList.toggle(`${name}-open`, open);
     $(`${name}-toggle`).setAttribute("aria-pressed", String(open));
-    if (!narrow.matches) remember(`pebble.${name}`, open ? "1" : "0");
+    if (!narrow.matches) remember(`ukoo.${name}`, open ? "1" : "0");
   }
   function restore() {
-    rail("system", !narrow.matches && remember("pebble.system") === "1");
-    rail("log", !narrow.matches && (remember("pebble.log") ?? "1") === "1");
+    rail("system", !narrow.matches && remember("ukoo.system") === "1");
+    rail("log", !narrow.matches && (remember("ukoo.log") ?? "1") === "1");
   }
   restore();
   narrow.addEventListener("change", restore);
@@ -324,14 +326,17 @@
   $("log-toggle").addEventListener("click", () => rail("log", !isOpen("log")));
   for (const id of ["stage", "captions"]) $(id).addEventListener("click", () => { if (narrow.matches) { rail("system", false); rail("log", false); } });
 
+  // The field has five states: looking is busy like thinking, and calling waits for an answer like listening.
+  const FIELD = { looking: "thinking", calling: "listening" };
   function setState(state) {
     face.state = state;
     document.body.dataset.face = state;
+    $("field").dataset.state = FIELD[state] ?? state;
     $("state").textContent = labels[state] ?? state;
-    $("hint").textContent = (state === "idle" && !voiced) ? "Type below to talk to Pebble." : hints[state] ?? "";
+    $("hint").textContent = (state === "idle" && !voiced) ? "Type below to talk to Fren." : hints[state] ?? "";
     const speaking = state === "speaking";
-    $("talk").setAttribute("aria-label", speaking ? "Stop Pebble talking" : "Talk to Pebble");
-    $("talk").title = speaking ? "Stop (Esc)" : voiced ? "Talk (Space)" : "Voice is off: start Pebble with ukoo talk";
+    $("talk").setAttribute("aria-label", speaking ? "Stop Fren talking" : "Talk to Fren");
+    $("talk").title = speaking ? "Stop (Esc)" : voiced ? "Talk (Space)" : "Voice is off: start Fren with ukoo talk";
     $("talk").disabled = !speaking && !voiced;
     if (state === "asleep") dim();
   }
@@ -346,7 +351,7 @@
     const row = document.createElement("div");
     row.className = `turn ${kind}`;
     const who = document.createElement("small");
-    who.textContent = kind === "you" ? "You" : "Pebble";
+    who.textContent = kind === "you" ? "You" : "Fren";
     const p = document.createElement("p");
     p.textContent = text;
     row.append(who, p);
@@ -367,16 +372,20 @@
     if (near) box.scrollTop = box.scrollHeight;
   }
 
-  // What Pebble shows: a picture, a map of a place, the camp with the rover on it, or a photo from its camera.
+  // What Fren shows: a picture, a map of a place, the camp with the rover on it, or a photo from its camera.
   let camp = null;
   function hideCard(tell) {
     $("card").hidden = true;
     camp = null;
+    pressed(null);
     document.querySelector(".stage").classList.remove("showing");
     if (tell) send({ type: "hide" });
   }
-  function showCard(event) {
+  // `chip` is the transcript chip a sketch is opened again from; a new sketch gets one of its own.
+  function showCard(event, chip) {
     $("card").hidden = false;
+    $("card").classList.toggle("wide", event.kind === "sketch");
+    pressed(null);
     document.querySelector(".stage").classList.add("showing");
     $("card-title").textContent = event.title ?? "";
     $("card-caption").textContent = event.caption ?? "";
@@ -398,7 +407,134 @@
     } else if (event.kind === "places") {
       camp = drawCamp(event);
       body.append(camp.svg);
+    } else if (event.kind === "sketch") {
+      drawSketch(body, event, !chip);
+      pressed(chip ?? keepSketch(event));
     }
+  }
+
+  // A sketch: the Mind gave a topic and short ideas; the page lays them out and draws them by hand, the same each time.
+  const SVG = "http://www.w3.org/2000/svg";
+  const KALAM = "700 29px Kalam";
+  function drawSketch(body, sketch, fresh) {
+    if (!window.rough) {
+      body.classList.add("ideas");
+      const list = document.createElement("ul");
+      list.append(...sketch.ideas.map((idea) => Object.assign(document.createElement("li"), { textContent: idea })));
+      body.append(Object.assign(document.createElement("h3"), { textContent: sketch.topic }), list);
+      return;
+    }
+    body.classList.add("board", "chalk");
+    const svg = body.appendChild(document.createElementNS(SVG, "svg"));
+    document.fonts.load(KALAM).finally(() => {
+      const steps = drawBoard(svg, sketch);
+      if (fresh && !matchMedia("(prefers-reduced-motion: reduce)").matches) drawIn(steps);
+    });
+  }
+
+  // Topic in the middle, ideas split left and right; fixed seeds give the same strokes for the same words.
+  function drawBoard(svg, { topic, ideas }) {
+    const W = 1200, H = 600, ink = "#efe7d8", amber = "#f0b46a";
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const rc = rough.svg(svg);
+    const measure = document.createElement("canvas").getContext("2d");
+    const add = (el) => svg.appendChild(el);
+    const wrap = (text, size, max) => {
+      measure.font = `700 ${size}px Kalam`;
+      const width = (line) => measure.measureText(line).width;
+      const words = text.split(" ");
+      let lines = [];
+      for (const word of words) {
+        const last = lines.at(-1);
+        if (last && width(`${last} ${word}`) <= max) lines[lines.length - 1] = `${last} ${word}`;
+        else lines.push(word);
+      }
+      // Two lines split where they come out most even, as a hand would write them.
+      if (lines.length === 2) {
+        const splits = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(" "), words.slice(i + 1).join(" ")]);
+        lines = splits.reduce((best, pair) => (Math.max(...pair.map(width)) < Math.max(...best.map(width)) ? pair : best));
+      }
+      return { lines, width: Math.max(...lines.map(width)) };
+    };
+    // A halo in the board's colour keeps the topic readable over its scribbled fill.
+    const write = (lines, x, y, size, halo) => {
+      const text = document.createElementNS(SVG, "text");
+      const attributes = { "text-anchor": "middle", "font-family": "Kalam, cursive", "font-weight": 700, "font-size": size, fill: ink };
+      if (halo) Object.assign(attributes, { stroke: halo, "stroke-width": 10, "stroke-linejoin": "round", "paint-order": "stroke" });
+      for (const [name, value] of Object.entries(attributes)) text.setAttribute(name, value);
+      lines.forEach((line, i) => {
+        const span = document.createElementNS(SVG, "tspan");
+        span.setAttribute("x", x);
+        span.setAttribute("y", y + (i - (lines.length - 1) / 2) * size * 1.24 + size * .34);
+        span.textContent = line;
+        text.append(span);
+      });
+      return add(text);
+    };
+    const cx = W / 2, cy = H / 2, rx = 165, ry = 72;
+    const steps = [[
+      add(rc.ellipse(cx, cy, rx * 2, ry * 2, { stroke: amber, strokeWidth: 3, roughness: 1.6, seed: 3, fill: "rgba(240, 180, 106, .5)", fillStyle: "hachure", fillWeight: 1.3, hachureGap: 12, hachureAngle: -38 })),
+      write(wrap(topic, 40, 280).lines, cx, cy, 40, "#191715"),
+    ]];
+    const half = Math.ceil(ideas.length / 2);
+    ideas.forEach((idea, i) => {
+      const left = i < half, row = left ? i : i - half, rows = left ? half : ideas.length - half;
+      // Four rows a side still fit: they close up from 195 to 160 apart.
+      const gap = rows > 1 ? Math.min(195, 480 / (rows - 1)) : 0;
+      const x = left ? 215 : W - 215, y = cy + (row - (rows - 1) / 2) * gap;
+      const { lines, width } = wrap(idea, 29, 240);
+      const w = width + 52, h = lines.length * 36 + 36;
+      const dx = x - cx, dy = y - cy, t = 1.05 / Math.hypot(dx / rx, dy / ry);
+      const sx = cx + dx * t, sy = cy + dy * t, ex = left ? x + w / 2 + 10 : x - w / 2 - 10, bend = (ex - sx) * .5;
+      steps.push([
+        add(rc.path(`M ${sx} ${sy} C ${sx + bend} ${sy}, ${ex - bend} ${y}, ${ex} ${y}`, { stroke: "rgba(239, 231, 216, .5)", strokeWidth: 2, roughness: 1.2, seed: 20 + i })),
+        add(rc.rectangle(x - w / 2, y - h / 2, w, h, { stroke: ink, strokeWidth: 2.2, roughness: 1.5, bowing: 1.3, seed: 40 + i })),
+        write(lines, x, y, 29),
+      ]);
+    });
+    return steps;
+  }
+
+  // Each stroke draws itself in turn, as a marker would, and each idea's words appear once its box is drawn.
+  function drawIn(steps) {
+    let at = 150;
+    for (const el of steps.flat()) {
+      if (el.tagName === "text") {
+        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 280, delay: at, fill: "backwards" });
+        at += 90;
+        continue;
+      }
+      for (const path of el.querySelectorAll("path")) {
+        const length = path.getTotalLength(), ms = Math.min(520, 90 + length * .35);
+        path.style.strokeDasharray = length;
+        path.animate([{ strokeDashoffset: length }, { strokeDashoffset: 0 }], { duration: ms, delay: at, easing: "ease-out", fill: "backwards" });
+        at += ms * .45;
+      }
+    }
+  }
+
+  // The chip on Fren's latest line that opens this sketch again; none before Fren has said anything here.
+  function keepSketch(sketch) {
+    const turn = [...$("log").querySelectorAll(".turn.ukoo")].at(-1);
+    if (!turn) return null;
+    const chip = Object.assign(document.createElement("button"), { type: "button", className: "kept" });
+    const thumb = Object.assign(document.createElement("span"), { className: "thumb chalk" });
+    if (window.rough) {
+      const svg = thumb.appendChild(document.createElementNS(SVG, "svg"));
+      document.fonts.load(KALAM).finally(() => drawBoard(svg, sketch));
+    }
+    const what = Object.assign(document.createElement("span"), { className: "what" });
+    const time = new Date().toTimeString().slice(0, 5);
+    for (const [tag, text] of [["small", `Sketch · ${time}`], ["b", sketch.topic], ["em", `${sketch.ideas.length} ideas`]]) {
+      what.append(Object.assign(document.createElement(tag), { textContent: text }));
+    }
+    chip.append(thumb, what);
+    chip.addEventListener("click", () => showCard(sketch, chip));
+    turn.append(chip);
+    return chip;
+  }
+  function pressed(chip) {
+    for (const each of document.querySelectorAll(".kept")) each.setAttribute("aria-pressed", String(each === chip));
   }
   // OpenStreetMap's 256-pixel tiles around a point, with a pin on it.
   function tiles(lat, lon, zoom, width) {
@@ -464,7 +600,7 @@
         $("saying").textContent = "";
         break;
       case "reply":
-        if (!reply) { reply = addTurn("pebble", ""); freshen(); $("saying").textContent = ""; }
+        if (!reply) { reply = addTurn("ukoo", ""); freshen(); $("saying").textContent = ""; }
         reply.textContent += event.piece;
         $("saying").textContent += event.piece;
         $("log").scrollTop = $("log").scrollHeight;
@@ -501,7 +637,7 @@
       document.body.classList.add("offline");
       $("link").textContent = "offline";
       setState("asleep");
-      $("hint").textContent = "Pebble isn't running. Start it with ukoo talk.";
+      $("hint").textContent = "Fren isn't running. Start it with ukoo talk.";
       setTimeout(connect, 1500);
     };
     socket.onmessage = (e) => show(JSON.parse(e.data));
@@ -516,7 +652,7 @@
       $("said").value = "";
     }
   });
-  // Typing keeps Pebble listening, so it doesn't fall asleep while someone writes a long reply.
+  // Typing keeps Fren listening, so it doesn't fall asleep while someone writes a long reply.
   let typed = 0;
   $("said").addEventListener("input", () => {
     if (Date.now() - typed > 5000) {
@@ -527,7 +663,7 @@
   $("talk").addEventListener("click", () => send({ type: face.state === "speaking" ? "hush" : "wake" }));
   $("card-close").addEventListener("click", () => hideCard(true));
   document.addEventListener("keydown", (e) => {
-    // Esc stops Pebble talking; when it isn't, it closes what's shown.
+    // Esc stops Fren talking; when it isn't, it closes what's shown.
     if (e.key === "Escape") {
       if (face.state !== "speaking" && !$("card").hidden) hideCard(true);
       else send({ type: "hush" });
@@ -536,10 +672,6 @@
     if (e.key === " " && !typing && !e.repeat) { e.preventDefault(); send({ type: face.state === "speaking" ? "hush" : "wake" }); }
     if (e.key === "/" && !typing) { e.preventDefault(); $("said").focus(); }
   });
-  document.addEventListener("pointermove", (e) => {
-    face.mouse = [(e.clientX / innerWidth - .5) * 2, (e.clientY / innerHeight - .5) * 2];
-  });
-  $("stage").addEventListener("dblclick", () => { face.move = { name: "dance", at: performance.now() }; });
 
   (function clock() {
     const now = new Date();
@@ -550,382 +682,108 @@
   connect();
 </script>
 
-<!-- Pebble in 3D: the Visor from the website (ukoo-website/pebble.html), lit by its own eyes. Offline, the flat one stays. -->
-<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+<!-- Fren's face: Horizon, copied from ukoo-website/assets/face.js; keep the two the same. -->
 <script type="module">
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+// The face of Ukoo OS: a field of warm dots, drawn for every .face from its data-state.
+// Idle, soft light drifts. Listening lights the middle row, thinking bends it into a slow wave, speaking pulses
+// along it, and asleep dims the field. The voices are simulated; nothing here listens.
+const COLS = 42, ROWS = 13;
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const face = window.face;
-const stage = document.getElementById('stage');
-const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const DEG = Math.PI / 180, TURN_LIMIT = 150 * DEG;
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const ease = (k, dt) => 1 - Math.exp(-k * dt);
-// The eyes' and chin's light: warm, as in the bone-white render
-const WARM = [255, 190, 112], CORE = '#fff1d8';
-const warm = (a) => `rgba(${WARM.join(',')},${a})`;
-
-// The Visor in metres, from its drawings. The face is on the short end at +Z, and y is height above the desk.
-const W = 0.15, L = 0.22, R = 0.012, WALL = 0.0024;
-const BOTTOM = 0.006, RIM = 0.092, TOP = 0.11, LOW = 0.008, HIGH = 0.01;
-const BASE = { y0: 0.001, y1: 0.009, inset: 0.0035 };
-const VISOR = { y0: 0.05, y1: 0.09, tip: 0.008, side: 0.04, thick: 0.002, back: 0.0003 };
-const EYE = { x: 0.025, y: 0.07, w: 0.027, h: 0.0062 };
-const LENS_Y = 0.084;
-const MICS = [[-0.022, 0.018], [0.022, 0.018], [-0.022, 0.062], [0.022, 0.062]];
-const PANEL = [[0.086, 0.09], [0.206, 0.09], [0.206, 0.014], [0.075, 0.014], [0.06, 0.029], [0.06, 0.064]];
-const GRILLE = { cols: 17, rows: 9, step: 0.0029, d: 0.165, y: 0.056 };
-
-// Two light bars, as on the unit: only how much of each is lit and how bright can change.
-const bar = (w, op) => ({ w, op });
-const BARS = {
-  idle: [bar(1, .85), bar(1, .85)],
-  listening: [bar(1, 1), bar(1, 1)],
-  thinking: [bar(.42, .9), bar(.42, .9)],
-  speaking: [bar(1, 1), bar(1, 1)],
-  calling: [bar(1, 1), bar(1, 1)],
-  asleep: [bar(1, 0), bar(1, 0)],
+const STATES = {
+  idle: { speed: .6, bright: .85, listen: 0, think: 0, speak: 0 },
+  listening: { speed: .8, bright: 1, listen: 1, think: 0, speak: 0 },
+  thinking: { speed: 1.2, bright: .9, listen: 0, think: 1, speak: 0 },
+  speaking: { speed: .8, bright: 1, listen: 0, think: 0, speak: 1 },
+  asleep: { speed: .15, bright: .18, listen: 0, think: 0, speak: 0 },
 };
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-stage.prepend(renderer.domElement);
+const gauss = (d, w) => Math.exp(-(d * d) / (w * w));
+const slow = (t, a, b) => (Math.sin(t * a) * .5 + .5) * (Math.sin(t * b + .6) * .5 + .5);
+// Still faces (reduced motion, and the rendered images) hold the voice at full so the row reads clearly.
+const heard = (t) => still ? 1 : .3 + .7 * slow(t, 1.9, .8);
+const said = (t) => still ? 1 : .25 + .75 * slow(t, 2.3, .7);
 
-const scene = new THREE.Scene();
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
-const softRoom = new RoomEnvironment(renderer);
-softRoom.traverse((o) => { if (o.material && o.material.isMeshBasicMaterial) o.material.color.multiplyScalar(0.3); });
-const visorEnv = pmrem.fromScene(softRoom, 0.04).texture;
-const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.05, 6);
-
-function canvasTex(w, h, draw) {
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
-  draw(c.getContext('2d'), w, h);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
+// How lit (0–1) the dot at (x, y) is, both as shares of the field from its centre; g is the row gap as a share of the width.
+function light(x, y, t, ph, s, g) {
+  const busy = Math.max(s.listen, s.think, s.speak), hh = ROWS * g;
+  const pool = (px, py, sx, sy) => gauss(x - px, sx) * gauss(y - py * hh, sy * hh);
+  let L = (pool(-.14 + .14 * Math.sin(ph * .8), .22 * Math.sin(ph * 1.1), .16, .45) * .9
+    + pool(.16 + .13 * Math.cos(ph * .7), -.05 + .25 * Math.cos(ph * 1.3), .13, .4) * .75) * (1 - busy);
+  const row = (dy) => gauss(dy, g * .27);
+  L += s.listen * row(y) * gauss(x, .44) * (.55 + .45 * heard(t));
+  const wave = g * 2.4 * (.75 + .25 * Math.sin(t * .9)) * Math.sin(x * 6.3 - t * 2) * gauss(x, .38);
+  L += s.think * gauss(y - wave, g * .42) * gauss(x, .46);
+  L += s.speak * row(y) * gauss(x, .46) * (.3 + .7 * said(t) * (Math.sin(Math.abs(x) * 15.8 - t * 3.6) * .5 + .5));
+  return Math.min(1, L) * s.bright;
 }
-const shadowTex = canvasTex(240, 310, (g) => {
-  g.shadowColor = 'rgba(0,0,0,.85)'; g.shadowBlur = 26; g.shadowOffsetX = 1000;
-  g.fillRect(45 - 1000, 45, 150, 220);
-});
-const glowStops = (gr, a) => { gr.addColorStop(0, warm(a)); gr.addColorStop(0.35, warm(a / 3)); gr.addColorStop(1, warm(0)); return gr; };
-const poolTex = canvasTex(256, 128, (g, w, h) => {
-  g.translate(w / 2, 0); g.scale(w / 2, h);
-  g.fillStyle = glowStops(g.createRadialGradient(0, 0, 0, 0, 0, 1), 0.8); g.fillRect(-1, 0, 2, 1);
-});
-const chinTex = canvasTex(256, 64, (g, w, h) => {
-  g.translate(w / 2, h / 2); g.scale(w / 2, h / 2);
-  g.fillStyle = glowStops(g.createRadialGradient(0, 0, 0, 0, 0, 1), 0.9); g.fillRect(-1, -1, 2, 2);
-});
 
-/* The way round the body: a station is a spot on the outline, s metres from the front centre */
-const A = W / 2, B = L / 2, ARC = Math.PI * R / 2;
-const S1 = A - R, S2 = S1 + ARC, S3 = S2 + L - 2 * R, S4 = S3 + ARC, S5 = S4 + A - R;
-const END = S2 + VISOR.side - R, NECK = END - VISOR.tip;
-function station(s) {
-  const q = Math.abs(s), k = s < 0 ? -1 : 1;
-  let x = S1, z = B - R, nx = 1, nz = 0;
-  if (q <= S1) { x = q; nx = 0; nz = 1; }
-  else if (q <= S2) { const t = (q - S1) / R; nx = Math.sin(t); nz = Math.cos(t); }
-  else if (q <= S3) z = B - R - (q - S2);
-  else if (q <= S4) { const t = Math.PI / 2 + (q - S3) / R; z = R - B; nx = Math.sin(t); nz = Math.cos(t); }
-  else { x = S5 - q; z = R - B; nx = 0; nz = -1; }
-  return { s, x: x * k, z, nx: nx * k, nz };
-}
-const marks = [0, NECK, END, S5];
-for (let i = 0; i <= 12; i++) marks.push(S1 + ARC * i / 12, S3 + ARC * i / 12);
-const half = [...new Set(marks)].sort((a, b) => a - b);
-const ring = [...half.slice(1).reverse().map((s) => -s), ...half].map(station);
-const span = ring.filter((st) => Math.abs(st.s) <= END + 1e-9);
-const closing = (st) => Math.max(0, Math.abs(st.s) - NECK);
-const lo = (st) => VISOR.y0 + closing(st), hi = (st) => VISOR.y1 - closing(st);
-const vtx = (st, y, d, nr = 1, ny = 0) => ({
-  p: [st.x + st.nx * (R - d), y, st.z + st.nz * (R - d)],
-  n: [st.nx * nr, ny, st.nz * nr],
-  t: [(st.s + END) / (2 * END), (y - VISOR.y0) / (VISOR.y1 - VISOR.y0)],
-});
-function sheet() {
-  const pos = [], nor = [], uv = [], idx = [];
-  return {
-    quad(...q) {
-      const n = pos.length / 3;
-      for (const v of q) { pos.push(...v.p); nor.push(...v.n); uv.push(...v.t); }
-      idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
-    },
-    done() {
-      const g = new THREE.BufferGeometry();
-      g.setIndex(idx);
-      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      return g;
-    },
+const faces = [];
+function attach(el) {
+  const canvas = document.createElement("canvas");
+  el.append(canvas);
+  el.classList.add("drawn");
+  const face = { el, canvas, ctx: canvas.getContext("2d"), seen: true, mix: { ...STATES[el.dataset.state] || STATES.idle }, phase: 0 };
+  const fit = () => {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = Math.round(el.clientWidth * dpr);
+    canvas.height = Math.round(el.clientHeight * dpr);
+    face.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw(face, performance.now() / 1000);
   };
+  new ResizeObserver(fit).observe(el);
+  new IntersectionObserver(([e]) => { face.seen = e.isIntersecting; if (face.seen) start(); }).observe(el);
+  if (still) new MutationObserver(() => { face.mix = { ...STATES[el.dataset.state] || STATES.idle }; draw(face, 0); }).observe(el, { attributes: true, attributeFilter: ["data-state"] });
+  faces.push(face);
 }
-const fillet = (y, r, a0, a1, inset = 0, n = 10) => Array.from({ length: n + 1 }, (_, i) => {
-  const a = (a0 + (a1 - a0) * i / n) * DEG;
-  return { y: y + r * Math.sin(a), d: inset + r - r * Math.cos(a), nr: Math.cos(a), ny: Math.sin(a) };
-});
-function loft(g, rows) {
-  for (let i = 0; i + 1 < ring.length; i++) for (let j = 0; j + 1 < rows.length; j++) {
-    const a = ring[i], b = ring[i + 1], r = rows[j], q = rows[j + 1];
-    g.quad(vtx(a, r.y, r.d, r.nr, r.ny), vtx(b, r.y, r.d, r.nr, r.ny), vtx(b, q.y, q.d, q.nr, q.ny), vtx(a, q.y, q.d, q.nr, q.ny));
+
+function draw({ el, ctx, mix, phase }, t) {
+  const w = el.clientWidth, h = el.clientHeight, sx = w / COLS, sy = h / ROWS, g = sy / w, u = w / 360;
+  ctx.clearRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "lighter";
+  for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+    const x = (c + .5) * sx, y = (r + .5) * sy, L = light(x / w - .5, (y - h / 2) / w, t, phase, mix, g);
+    ctx.fillStyle = `rgba(255, 236, 212, ${.08 + .92 * L})`;
+    ctx.beginPath();
+    ctx.arc(x, y, (.85 + 2.2 * L) * u, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
-function cap(g, y, d) {
-  const c = { p: [0, y, 0], n: [0, 1, 0], t: [0, 0] };
-  for (let i = 0; i + 1 < ring.length; i++) g.quad(c, vtx(ring[i], y, d, 0, 1), vtx(ring[i + 1], y, d, 0, 1), c);
-}
-function edges(g, a, b, d0, d1, sign) {
-  const up = sign > 0 ? [vtx(a, lo(a), d0, 0, 1), vtx(b, lo(b), d0, 0, 1), vtx(b, lo(b), d1, 0, 1), vtx(a, lo(a), d1, 0, 1)]
-    : [vtx(b, lo(b), d0, 0, -1), vtx(a, lo(a), d0, 0, -1), vtx(a, lo(a), d1, 0, -1), vtx(b, lo(b), d1, 0, -1)];
-  const down = sign > 0 ? [vtx(b, hi(b), d0, 0, -1), vtx(a, hi(a), d0, 0, -1), vtx(a, hi(a), d1, 0, -1), vtx(b, hi(b), d1, 0, -1)]
-    : [vtx(a, hi(a), d0, 0, 1), vtx(b, hi(b), d0, 0, 1), vtx(b, hi(b), d1, 0, 1), vtx(a, hi(a), d1, 0, 1)];
-  g.quad(...up); g.quad(...down);
-}
-function tips(g, d0, d1, sign) {
-  for (const st of [span[0], span[span.length - 1]]) {
-    const n = sign * (st.s > 0 ? 1 : -1), P = (y, d) => ({ ...vtx(st, y, d), n: [0, 0, sign] });
-    const q = [P(lo(st), d0), P(lo(st), d1), P(hi(st), d1), P(hi(st), d0)];
-    g.quad(...(n > 0 ? [q[1], q[0], q[3], q[2]] : q));
+
+// One loop for every face; it runs only while a face is on screen, and not at all for reduced motion.
+let last = 0, running = false;
+function frame(now) {
+  const t = now / 1000, dt = Math.min(.1, t - last || 0), k = 1 - Math.exp(-dt / .25);
+  last = t;
+  let any = false;
+  for (const face of faces) {
+    if (!face.seen) continue;
+    any = true;
+    const goal = STATES[face.el.dataset.state] || STATES.idle;
+    for (const key in goal) face.mix[key] += (goal[key] - face.mix[key]) * k;
+    face.phase += face.mix.speed * dt;
+    draw(face, t);
   }
+  running = any;
+  if (any) requestAnimationFrame(frame);
 }
-function hoodGeo() {
-  const g = sheet();
-  loft(g, [{ y: RIM, d: 0, nr: 1, ny: 0 }, ...fillet(TOP - HIGH, HIGH, 0, 90)]);
-  cap(g, TOP, HIGH);
-  return g.done();
-}
-function tubGeo() {
-  const g = sheet(), wallFrom = BOTTOM + LOW;
-  loft(g, fillet(wallFrom, LOW, -90, 0));
-  loft(g, [{ y: wallFrom, d: WALL, nr: -1, ny: 0 }, { y: BOTTOM, d: LOW, nr: -1, ny: 0 }]);
-  for (let i = 0; i + 1 < ring.length; i++) {
-    const a = ring[i], b = ring[i + 1], open = Math.max(Math.abs(a.s), Math.abs(b.s)) <= END + 1e-9;
-    const wall = (a0, b0, a1, b1) => {
-      g.quad(vtx(a, a0, 0), vtx(b, b0, 0), vtx(b, b1, 0), vtx(a, a1, 0));
-      g.quad(vtx(b, b0, WALL, -1), vtx(a, a0, WALL, -1), vtx(a, a1, WALL, -1), vtx(b, b1, WALL, -1));
-    };
-    if (open) {
-      wall(wallFrom, wallFrom, lo(a), lo(b));
-      wall(hi(a), hi(b), RIM, RIM);
-      edges(g, a, b, 0, WALL, 1);
-    } else wall(wallFrom, wallFrom, RIM, RIM);
-    g.quad(vtx(a, RIM, 0, 0, 1), vtx(b, RIM, 0, 0, 1), vtx(b, RIM, WALL, 0, 1), vtx(a, RIM, WALL, 0, 1));
-  }
-  tips(g, 0, WALL, 1);
-  return g.done();
-}
-function baseGeo() {
-  const g = sheet();
-  loft(g, [...fillet(BASE.y0 + 0.001, 0.001, -90, 0, BASE.inset), ...fillet(BASE.y1 - 0.001, 0.001, 0, 90, BASE.inset)]);
-  cap(g, BASE.y1, BASE.inset + 0.001);
-  return g.done();
-}
-function bandFace(g, d, nr = 1) {
-  for (let i = 0; i + 1 < span.length; i++) {
-    const a = span[i], b = span[i + 1], q = [vtx(a, lo(a), d, nr), vtx(b, lo(b), d, nr), vtx(b, hi(b), d, nr), vtx(a, hi(a), d, nr)];
-    g.quad(...(nr > 0 ? q : [q[1], q[0], q[3], q[2]]));
-  }
-}
-function visorGeo() {
-  const g = sheet(), d0 = VISOR.back, d1 = d0 + VISOR.thick;
-  bandFace(g, d0); bandFace(g, d1, -1);
-  for (let i = 0; i + 1 < span.length; i++) edges(g, span[i], span[i + 1], d0, d1, -1);
-  tips(g, d0, d1, -1);
-  return g.done();
-}
-function panelGeo() {
-  const g = sheet(), x = A + 0.00006, w = 0.0004, pt = (d, y) => ({ p: [x, y, B - d], n: [1, 0, 0], t: [0, 0] });
-  PANEL.forEach(([d0, y0], i) => {
-    const [d1, y1] = PANEL[(i + 1) % PANEL.length], l = Math.hypot(d1 - d0, y1 - y0), ud = (d1 - d0) / l * w, uy = (y1 - y0) / l * w;
-    g.quad(pt(d0 - ud + uy, y0 - uy - ud), pt(d1 + ud + uy, y1 + uy - ud), pt(d1 + ud - uy, y1 + uy + ud), pt(d0 - ud - uy, y0 - uy + ud));
-  });
-  return g.done();
+function start() {
+  if (still || running) return;
+  running = true;
+  last = performance.now() / 1000;
+  requestAnimationFrame(frame);
 }
 
-/* The eyes' canvas, wrapped along the visor */
-const EW = 2048, EK = EW / (2 * END), EH = Math.round((VISOR.y1 - VISOR.y0) * EK);
-const eyeCanvas = document.createElement('canvas'); eyeCanvas.width = EW; eyeCanvas.height = EH;
-const eg = eyeCanvas.getContext('2d');
-const eyeTex = new THREE.CanvasTexture(eyeCanvas); eyeTex.colorSpace = THREE.SRGBColorSpace;
-function drawEyes(list) {
-  eg.clearRect(0, 0, EW, EH);
-  list.forEach((e, i) => {
-    if (e.op < 0.004) return;
-    const halfW = Math.max(0, EYE.w * e.w - EYE.h) / 2 * EK, reach = 0.034 * EK;
-    eg.save();
-    eg.translate(EW / 2 + (i ? EYE.x : -EYE.x) * EK, (VISOR.y1 - EYE.y) * EK);
-    eg.globalAlpha = e.op;
-    eg.save();
-    eg.scale(1.5, 1);
-    const wash = eg.createRadialGradient(0, 0, 0, 0, 0, reach);
-    wash.addColorStop(0, warm(.34)); wash.addColorStop(1, warm(0));
-    eg.fillStyle = wash; eg.fillRect(-reach, -reach, reach * 2, reach * 2);
-    eg.restore();
-    eg.lineCap = 'round'; eg.lineWidth = EYE.h * 0.85 * EK; eg.strokeStyle = CORE; eg.shadowColor = warm(.95);
-    eg.beginPath(); eg.moveTo(-halfW, 0); eg.lineTo(halfW, 0);
-    eg.shadowBlur = 0.012 * EK; eg.stroke();
-    eg.shadowBlur = 0.0045 * EK; eg.stroke(); eg.stroke();
-    eg.restore();
-  });
-  eyeTex.needsUpdate = true;
+// Sets a face's state, and back to what it was after ms if given.
+const timers = new WeakMap();
+export function setState(el, name, ms) {
+  clearTimeout(timers.get(el));
+  const before = el.dataset.state || "idle";
+  el.dataset.state = name;
+  if (ms) timers.set(el, setTimeout(() => { el.dataset.state = before; }, ms));
 }
 
-/* Materials */
-const phys = (o) => new THREE.MeshPhysicalMaterial(o);
-const std = (o) => new THREE.MeshStandardMaterial(o);
-const glowMat = (o) => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, ...o });
-const glowAdd = (o) => glowMat({ blending: THREE.AdditiveBlending, ...o });
-const M = {
-  shell: phys({ color: 0xe3d7c1, roughness: 0.5, clearcoat: 0.15, clearcoatRoughness: 0.4, envMapIntensity: 0.55, side: THREE.DoubleSide }),
-  base: phys({ color: 0x111113, roughness: 0.5, clearcoat: 0.1, clearcoatRoughness: 0.4, specularIntensity: 0.55, envMapIntensity: 0.6 }),
-  visor: phys({ color: 0x060607, roughness: 0.1, clearcoat: 1, clearcoatRoughness: 0.08, envMap: visorEnv, envMapIntensity: 0.15 }),
-  lens: std({ color: 0x1f1f21, roughness: 0.3 }),
-  hole: std({ color: 0x050505, roughness: 0.9, side: THREE.DoubleSide }),
-  eyes: glowAdd({ map: eyeTex }),
-  chin: glowMat({ color: 0xffe2b8 }),
-  chinGlow: glowAdd({ map: chinTex }),
-  pool: glowAdd({ map: poolTex, opacity: 0.6 }),
-  alu: std({ color: 0xa9a8a3, metalness: 1, roughness: 0.42 }),
-};
-const shade = (o) => { o.castShadow = true; o.receiveShadow = true; return o; };
-const at = (o, x, y, z) => { o.position.set(x, y, z); return o; };
-const mesh = (g, m) => shade(new THREE.Mesh(g, m));
-const lying = (o) => { o.rotation.x = -Math.PI / 2; return o; };
-
-/* Studio: a warm key light from the left, as in the render */
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.ShadowMaterial({ opacity: 0.45 }));
-floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
-scene.add(new THREE.HemisphereLight(0xfaf3e8, 0x2a2420, 0.35));
-const key = new THREE.DirectionalLight(0xffe8cf, 2.1);
-key.position.set(-0.35, 1.5, 0.7); key.castShadow = true;
-key.shadow.mapSize.set(1024, 1024); key.shadow.radius = 5;
-Object.assign(key.shadow.camera, { left: -0.4, right: 0.4, top: 0.4, bottom: -0.4, near: 0.5, far: 3 });
-key.shadow.bias = -0.0003; key.shadow.normalBias = 0.004;
-scene.add(key);
-const backLight = new THREE.DirectionalLight(0xf2efe9, 0.3); backLight.position.set(0.9, 0.6, -1.0); scene.add(backLight);
-
-/* The unit: everything turns together on the hidden puck, since there's one servo and no neck */
-const body = new THREE.Group(); scene.add(body);
-const contact = lying(new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.31), new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })));
-contact.position.y = 0.0006; body.add(contact);
-const pool = lying(new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.08), M.pool)); pool.position.set(0, 0.0009, B + 0.036); body.add(pool);
-body.add(mesh(hoodGeo(), M.shell));
-const micDot = new THREE.CircleGeometry(0.0007, 12).rotateX(-Math.PI / 2);
-for (const [x, z] of MICS) body.add(at(new THREE.Mesh(micDot, M.hole), x, TOP + 0.00006, z));
-body.add(mesh(tubGeo(), M.shell));
-const flank = new THREE.Group();
-flank.add(new THREE.Mesh(panelGeo(), M.hole));
-const holes = new THREE.InstancedMesh(new THREE.CircleGeometry(0.00075, 10).rotateY(Math.PI / 2), M.hole, GRILLE.rows * GRILLE.cols);
-for (let r = 0, n = 0; r < GRILLE.rows; r++) for (let c = 0; c < GRILLE.cols; c++, n++) {
-  const d = GRILLE.d + (c - (GRILLE.cols - 1) / 2 + (r % 2 ? 0.25 : -0.25)) * GRILLE.step, y = GRILLE.y + (r - (GRILLE.rows - 1) / 2) * GRILLE.step;
-  holes.setMatrixAt(n, new THREE.Matrix4().makeTranslation(A + 0.00007, y, B - d));
-}
-flank.add(holes);
-const otherFlank = flank.clone(); otherFlank.scale.x = -1;
-body.add(flank, otherFlank);
-body.add(mesh(visorGeo(), M.visor));
-const eyeGeo = sheet(); bandFace(eyeGeo, VISOR.back - 0.0001);
-const eyeGlow = new THREE.Mesh(eyeGeo.done(), M.eyes); eyeGlow.renderOrder = 2; body.add(eyeGlow);
-body.add(at(new THREE.Mesh(new THREE.RingGeometry(0.0024, 0.0031, 48), M.lens), 0, LENS_Y, B - VISOR.back + 0.0001));
-for (const x of [-S1, S1]) body.add(at(new THREE.Mesh(new THREE.PlaneGeometry(0.0003, VISOR.y1 - VISOR.y0), M.lens), x, (VISOR.y0 + VISOR.y1) / 2, B - VISOR.back + 0.0001));
-body.add(mesh(baseGeo(), M.base));
-const chinZ = B - BASE.inset + 0.00015;
-const chinBar = at(new THREE.Mesh(new THREE.PlaneGeometry(0.03, 0.0012), M.chin), 0, 0.0042, chinZ); chinBar.renderOrder = 2; body.add(chinBar);
-const chinGlow = at(new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.02), M.chinGlow), 0, 0.0042, chinZ + 0.0001); chinGlow.renderOrder = 2; body.add(chinGlow);
-
-/* Life: eyes, chin light and the one turn it has */
-const bars = BARS.asleep.map((e) => ({ ...e }));
-let blinkIn = 2.2, blinkAt = -1, barKey = '', turn = 0, moveSeen = null;
-function eyesTick(dt, t, state) {
-  const asleep = state === 'asleep', goal = BARS[state] || BARS.idle, k = ease(asleep ? 3 : 9, dt);
-  bars.forEach((e, i) => { e.w += (goal[i].w - e.w) * k; e.op += (goal[i].op - e.op) * k; });
-  const sig = bars.map((e) => e.w.toFixed(3) + e.op.toFixed(3)).join('|');
-  if (sig !== barKey) { barKey = sig; drawEyes(bars); }
-  if (!reduce && !asleep) {
-    if (blinkAt < 0) { blinkIn -= dt; if (blinkIn < 0) blinkAt = 0; }
-    else { blinkAt += dt; if (blinkAt > 0.18) { blinkAt = -1; blinkIn = 2.5 + Math.random() * 3.5; } }
-  } else blinkAt = -1;
-  const blink = blinkAt >= 0 ? 1 - 0.9 * Math.sin(Math.PI * blinkAt / 0.18) : 1;
-  let pulse = 1;
-  if (!reduce && state === 'speaking') pulse = 0.74 + 0.26 * Math.abs(Math.sin(t * 9.3) * Math.sin(t * 3.1 + 1));
-  if (!reduce && state === 'thinking') pulse = 0.7 + 0.3 * Math.sin(t * 4);
-  if (state === 'calling') pulse = Math.sin(t * 12) > 0 ? 1 : 0.25;
-  M.eyes.opacity = blink * pulse;
-}
-
-function moveTurn(now) {
-  const m = face.move;
-  if (!m || reduce) return 0;
-  const s = (now - m.at) / 1000;
-  const shapes = {
-    dance: [2.2, (s) => 10 * DEG * Math.sin(s * 9)],
-    shake: [0.9, (s) => 14 * DEG * Math.sin(s * 21) * (1 - s / 0.9)],
-    bounce: [0.45, (s) => 4 * DEG * Math.sin(s * 28) * (1 - s / 0.45)],
-    nod: [0.5, (s) => 3 * DEG * Math.sin(s * 25) * (1 - s / 0.5)],
-  };
-  const [length, shape] = shapes[m.name] || [0, () => 0];
-  if (s > length) { face.move = null; return 0; }
-  return shape(s);
-}
-
-const clock = new THREE.Clock();
-const goal = new THREE.Vector3(), target = new THREE.Vector3(0, 0.05, 0);
-function frameCamera(dt) {
-  const narrow = camera.aspect < 0.8 ? 1.75 : camera.aspect < 1.25 ? 1.2 : 1;
-  const a = 0.52 + face.mouse[0] * 0.08, r = 0.66 * narrow, rise = (19 + face.mouse[1] * -3) * DEG;
-  goal.set(Math.sin(a) * Math.cos(rise) * r, target.y + Math.sin(rise) * r, Math.cos(a) * Math.cos(rise) * r);
-  camera.position.lerp(goal, ease(3, dt));
-  camera.lookAt(target);
-}
-
-let shown = false, lastState = 'asleep';
-function tick(now) {
-  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime, state = face.state;
-  if (state === 'listening' && lastState !== 'listening') face.move ??= { name: 'bounce', at: now };
-  lastState = state;
-  // It turns towards whoever is talking to it: the pointer stands in for them
-  const asleep = state === 'asleep', still = reduce || asleep;
-  let turnTo = asleep ? 0 : face.mouse[0] * 0.38;
-  if (!still) turnTo += 0.05 * Math.sin(t * 0.4);
-  if (state === 'thinking' && !still) turnTo += 6 * DEG;
-  turnTo += moveTurn(now);
-  const maxStep = (asleep ? 0.5 : 2.6) * dt;
-  turn += clamp((clamp(turnTo, -TURN_LIMIT, TURN_LIMIT) - turn) * ease(5, dt), -maxStep, maxStep);
-  body.rotation.y = turn;
-
-  eyesTick(dt, t, state);
-  // The chin light breathes while it listens and nearly goes out in standby
-  const breath = 0.5 + 0.5 * Math.sin(t * 2.4);
-  const chin = asleep ? (reduce ? 0.2 : 0.16 + 0.08 * Math.sin(t * 0.8)) : state === 'listening' && !reduce ? 0.72 + 0.28 * breath : 0.85;
-  M.chin.opacity = Math.min(1, 0.25 + chin);
-  M.chinGlow.opacity = chin * 0.8;
-  M.pool.opacity = chin * 0.42;
-
-  frameCamera(dt);
-  renderer.render(scene, camera);
-  if (!shown) { shown = true; document.body.classList.add('has3d'); }
-  requestAnimationFrame(tick);
-}
-
-function resize() {
-  const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / Math.max(h, 1); camera.updateProjectionMatrix();
-}
-new ResizeObserver(resize).observe(stage);
-resize();
-frameCamera(1e3);
-requestAnimationFrame(tick);
+document.querySelectorAll(".face").forEach(attach);
 </script>
 </body>
 </html>
