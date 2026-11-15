@@ -30,6 +30,8 @@ sherpa-onnx-sys = { version = "=1.13.8", default-features = false, features = ["
 # Runs the end-of-turn model on the ONNX Runtime that sherpa-onnx ships (1.28, API 28), loaded when Fren starts.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-28"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# Fingerprints for what `ukoo setup` downloads (INSTALL.md): RustCrypto's, from the makers of chacha20poly1305.
+sha2 = "0.10.9"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "io-std", "io-util", "process", "signal", "sync"] }
 tokio-tungstenite = "0.30"
 sonora = "0.2.0"

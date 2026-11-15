@@ -13,16 +13,16 @@ const HOP: usize = 160;
 const BINS: usize = WINDOW / 2 + 1;
 pub const MELS: usize = 80;
 
-/// The model at `path`, on one thread of the ONNX Runtime under `models`.
-pub fn session(models: &Path, path: &Path) -> Result<Session> {
+// The copy macOS loaded beside sherpa-onnx when ukoo started, wherever the program's rpath found it.
+const RUNTIME: &str = "@rpath/libonnxruntime.dylib";
+
+/// The model at `path`, on one thread of the ONNX Runtime sherpa-onnx ships.
+pub fn session(path: &Path) -> Result<Session> {
     static STARTED: Mutex<Option<Environment>> = Mutex::new(None);
     let mut started = STARTED.lock().unwrap();
     if started.is_none() {
-        let runtime = models.join("sherpa-onnx/sherpa-onnx-v1.13.8-osx-arm64-shared/lib/libonnxruntime.dylib");
-        let environment = ort::init_from(&runtime)
-            .map_err(|e| anyhow!("ONNX Runtime didn't load from {}: {e}", runtime.display()))?
-            .with_name("ukoo")
-            .build()?;
+        let environment =
+            ort::init_from(RUNTIME).map_err(|e| anyhow!("ONNX Runtime didn't load from {RUNTIME}: {e}"))?.with_name("ukoo").build()?;
         *started = Some(environment);
     }
     let environment = started.as_ref().context("ONNX Runtime didn't start")?;

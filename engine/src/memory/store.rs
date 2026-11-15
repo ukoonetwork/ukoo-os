@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::memory::aloud;
 use crate::memory::plans;
 use crate::memory::vault::{self, Files, MemoryKey, Sealer};
 
@@ -709,15 +710,22 @@ impl Store {
             .optional()?)
     }
 
-    /// Deletes it for good: a conversation with its turns, sound and facts, a fact with the versions it replaced, and the
-    /// profile when any fact goes. None if there was nothing to delete, otherwise how many facts went.
+    /// Deletes it for good: a conversation with its turns, sound and facts, a fact with the versions it replaced, the
+    /// profile when any fact goes, and the paused reading when any conversation goes. None if there was nothing to
+    /// delete, otherwise how many facts went.
     pub fn forget(&self, id: MemoryId) -> Result<Option<usize>> {
         let (found, facts) = self.atomically(|| {
             let (found, facts) = match id {
                 MemoryId::Conversation(id) => {
                     // Its facts quote what was said in it; the schema's ON DELETE would only unlink them.
                     let facts = self.conn.execute("DELETE FROM facts WHERE conversation_id = ?1", [id])?;
-                    (self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0, facts)
+                    self.forget_topics_of(id)?;
+                    let found = self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0;
+                    // Any forgetting takes a paused reading: it's often kept before its conversation starts.
+                    if found {
+                        aloud::forget(self)?;
+                    }
+                    (found, facts)
                 }
                 // The versions it replaced go with it: they say the same thing, older.
                 MemoryId::Fact(id) => {

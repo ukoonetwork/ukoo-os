@@ -76,9 +76,17 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Bytes from macOS's random generator, the one its own keys come from.
+#[cfg(target_os = "macos")]
 fn random(bytes: &mut [u8]) {
     // SAFETY: arc4random_buf fills exactly the `bytes.len()` bytes it's given, and can't fail.
     unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) }
+}
+
+/// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU (ENGINEERING.md, Testing).
+#[cfg(not(target_os = "macos"))]
+fn random(bytes: &mut [u8]) {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(bytes)).expect("Linux's /dev/urandom answers");
 }
 
 const HEADER: [u8; 5] = *b"UKOO\x01";
@@ -485,9 +493,21 @@ fn remove_file(path: &Path) -> Result<()> {
 }
 
 pub fn remove_folder(path: &Path) -> Result<()> {
+    open_up(path);
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         done => done.with_context(|| format!("deleting {}", path.display())),
+    }
+}
+
+/// Gives every folder under `path` back to its owner to enter: an older build left keyword folders 0600, and a folder
+/// that can't be entered can't be emptied. Forgetting doesn't open the memory, so it can't count on start-up's repair.
+fn open_up(path: &Path) {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).ok();
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            open_up(&entry.path());
+        }
     }
 }
 
@@ -680,6 +700,10 @@ mod tests {
             fs::create_dir_all(folder.join(name)).unwrap();
         }
         fs::write(folder.join("keywords/call.wav"), b"RIFF").unwrap();
+        // As an older build left it: a folder that can't be entered.
+        fs::create_dir_all(folder.join("keywords/heard/stop")).unwrap();
+        fs::write(folder.join("keywords/heard/stop/1.wav"), b"RIFF").unwrap();
+        set_mode(&folder.join("keywords/heard"), 0o600).unwrap();
         forget_everything(&db, Some(&keys)).unwrap();
         assert!(keys.get().unwrap().is_none(), "the key went");
         let left: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

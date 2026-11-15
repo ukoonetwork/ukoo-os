@@ -10,9 +10,11 @@ mod memory;
 mod mind;
 #[cfg(test)]
 mod record;
+mod setup;
 mod talk;
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -33,7 +35,7 @@ struct Cli {
     ollama: String,
 
     /// Embedding model for memory search
-    #[arg(long, global = true, default_value = "embeddinggemma")]
+    #[arg(long, global = true, default_value = EMBEDDER)]
     embedder: String,
 
     #[command(subcommand)]
@@ -53,21 +55,43 @@ enum Command {
     Sight { change: Option<body::eyes::Change> },
     /// Pick Fren's voice for the next `ukoo talk` and hear it, or list the voices
     Voice { voice: Option<audio::voices::Voice> },
+    /// Pick how Fren talks from the next `ukoo talk` or `ukoo chat`: default, or nigerian (on trial); or list them
+    Culture {
+        #[arg(value_parser = mind::culture::parse)]
+        culture: Option<ukoo_core::culture::Culture>,
+    },
     /// The news Fren follows for you and what it read; follow or drop a topic, or read now
     Research {
         #[command(subcommand)]
         change: Option<memory::research::Command>,
     },
+    /// Download and check what Fren needs on this Mac, or say that it's all here
+    Setup(setup::Args),
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// The model that writes memory's vectors.
+pub(crate) const EMBEDDER: &str = "embeddinggemma";
+
+fn main() -> Result<()> {
+    let launch = Instant::now();
     let cli = Cli::parse();
+    let runtime = tokio::runtime::Runtime::new()?;
+    let done = runtime.block_on(run(cli, launch));
+    // A second for tasks to stop, not for ever: the thread reading typed lines ends only on Enter, so an error hid and ukoo hung.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    done
+}
+
+async fn run(cli: Cli, launch: Instant) -> Result<()> {
     let db = cli.db;
     let ollama = Client::new(&cli.ollama)?;
     // Memory commands open it themselves: forgetting everything has to work on a memory that can't be opened.
     if let Command::Memory(command) = cli.command {
         return memory::cli::run(&ollama, &cli.embedder, &db, command).await;
+    }
+    // Setup needs no memory: it runs before there is one.
+    if let Command::Setup(args) = cli.command {
+        return setup::run(&ollama, args).await;
     }
     let store = vault::open(&db)?;
     if matches!(cli.command, Command::Chat(_) | Command::Talk(_)) {
@@ -79,19 +103,34 @@ async fn main() -> Result<()> {
         }
     }
     match cli.command {
-        Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, false).await,
-        Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, true).await,
-        Command::Memory(_) => unreachable!("memory commands returned above"),
+        Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, false, launch).await,
+        Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, true, launch).await,
+        Command::Memory(_) | Command::Setup(_) => unreachable!("memory and setup returned above"),
         Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
+        Command::Culture { culture } => mind::culture::command(&store, culture),
         Command::Research { change } => memory::research::command(&store, &ollama, change).await,
     }
 }
 
+/// Where Ukoo OS lives on this computer: the program, its libraries, models, training tools and memory (INSTALL.md).
+pub(crate) fn ukoo_folder() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".ukoo")
+}
+
 /// Named after no one, so neither an update of Ukoo OS nor a new name moves what it remembers (RELEASES.md).
 pub(crate) fn memory_folder() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join(".ukoo").join("memory")
+    ukoo_folder().join("memory")
+}
+
+/// The voice models `ukoo setup` downloads; a link to `ukoo-os/models` on a computer that builds Ukoo OS.
+pub(crate) fn models_folder() -> PathBuf {
+    ukoo_folder().join("models")
+}
+
+/// The keyword detector's training tools and Kokoro's examples; a link to `ukoo-os/learn` where Ukoo OS is built.
+pub(crate) fn learn_folder() -> PathBuf {
+    ukoo_folder().join("learn")
 }
 
 pub(crate) fn default_db() -> PathBuf {

@@ -10,9 +10,23 @@ Ukoo OS: the AI OS, one codebase for every device it runs on and every body it d
 | `sim/` | The virtual camp: ROS 2, Gazebo and Nav2 in Docker, where the rover drives. |
 | `bench/` | The Day-0 benchmarks that chose the models and the skill contract. |
 | `learn/` | Trains Fren's keyword detector, in Python. |
-| `models/` | Downloaded model files. Not in git. |
+| `models/` | Downloaded model files. Not in git. `~/.ukoo/models` links here on a Mac that builds Ukoo OS. |
 
 The Rust crates (`engine`, `core`, `protocol`, `bench`) are one Cargo workspace: from here, `cargo build --release` builds them all into `target/`, and `./check.sh` checks their layout and lints and tests them all.
+
+## Installing on a new Mac
+
+On a Mac with an Apple chip and macOS 14 or later, in Terminal.app, from the unpacked bundle:
+
+```bash
+sh ukoo-os-fiti-<version>-mac-arm64/install.sh
+```
+
+It puts the program in `~/.ukoo`, adds `~/.ukoo/bin` to the PATH in `~/.zprofile`, and runs `ukoo setup`. That lists every download it still needs with its size and source, asks once, then gets and checks each one: the voice models, Ollama and its three models, the training tools for "Hey Fren", Kokoro's examples (made on the Mac) and ffmpeg when there's none. Then `ukoo talk` starts, and with an empty memory Fren begins its first conversation. `ukoo setup` run again gets only what's missing or changed, and says so when everything is there. The design, every download with its fingerprint and licence, and what's left before a bundle goes to anyone else are in [INSTALL.md](INSTALL.md); the licences are in [NOTICES.md](NOTICES.md).
+
+- `./pack.sh` makes the bundle here: `target/bundle/ukoo-os-fiti-<version>-mac-arm64.tar.gz`, with the program, sherpa-onnx's two libraries, the training script and the installer. The build goes through `heavy.sh`.
+- Everything lives in `~/.ukoo`: `bin/`, `lib/`, `models/`, `learn/` and the memory, `memory/`. To remove Ukoo OS but keep the memory, delete the first four and the PATH line in `~/.zprofile`; `ukoo memory forget everything` deletes the memory.
+- On a Mac that builds Ukoo OS, `~/.ukoo/models` and `~/.ukoo/learn` are links to this folder's `models/` and `learn/`, so the program, the tests and `ukoo setup` find what's here: `ln -s "$PWD/models" ~/.ukoo/models` and `ln -s "$PWD/learn" ~/.ukoo/learn`, once.
 
 ## Names
 

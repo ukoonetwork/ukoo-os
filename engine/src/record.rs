@@ -1,11 +1,13 @@
 //! What a live eval saves, and how a run compares with the one last accepted: the lines whose answer changed, and each
-//! skill's misses and wrong moves. Results stay in `~/.ukoo/memory/evals/results`, out of git.
+//! skill's misses and wrong moves. Results stay in `~/.ukoo/memory/evals/results`, out of git. A run not finished yet
+//! is kept there too, so running the eval again goes on from where it stopped.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use jiff::{Timestamp, Zoned};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ukoo_core::contract;
@@ -38,19 +40,58 @@ pub struct Results {
     pub contract: String,
     pub commit: String,
     pub at: String,
+    /// What the eval was run with besides the Mind (its notes, the time), so a stopped run goes on only in a run like it.
+    #[serde(default)]
+    pub settings: String,
     pub lines: Vec<Line>,
 }
 
 impl Results {
-    pub fn new(eval: &str, mind: &str) -> Self {
+    pub fn new(eval: &str, mind: &str, settings: &str) -> Self {
         Results {
             eval: eval.to_string(),
             mind: mind.to_string(),
             contract: contract::VERSION.to_string(),
             commit: commit(),
             at: Zoned::now().to_string(),
+            settings: settings.to_string(),
             lines: Vec::new(),
         }
+    }
+
+    /// A run of `eval`: the one left unfinished if it had the same Mind, contract and settings, and a new one if not.
+    pub fn start(eval: &str, mind: &str, settings: &str) -> Self {
+        if let Some(mut kept) = Results::unfinished_like(eval, mind, settings) {
+            println!(
+                "going on from the run started {} ({} lines done); delete {} to start over",
+                kept.at.get(..16).unwrap_or(&kept.at),
+                kept.lines.len(),
+                unfinished_file(eval).display()
+            );
+            let now = commit();
+            if kept.commit != now {
+                kept.commit = format!("{}, then {now}", kept.commit);
+            }
+            return kept;
+        }
+        if let Some(other) = unfinished::<Results>(eval) {
+            println!("starting over: the unfinished run had {}, contract {}, {}", other.mind, other.contract, other.settings);
+        }
+        Results::new(eval, mind, settings)
+    }
+
+    /// The unfinished run of `eval`, if it had this Mind, today's contract and these settings.
+    pub fn unfinished_like(eval: &str, mind: &str, settings: &str) -> Option<Results> {
+        unfinished::<Results>(eval).filter(|kept| kept.like(mind, settings))
+    }
+
+    fn like(&self, mind: &str, settings: &str) -> bool {
+        (self.mind.as_str(), self.contract.as_str(), self.settings.as_str()) == (mind, contract::VERSION, settings)
+    }
+
+    /// Keeps the run as far as it has got (`keep`).
+    pub fn keep(&self) {
+        keep(&self.eval, self);
     }
 
     pub fn right(&self) -> (usize, usize) {
@@ -60,6 +101,7 @@ impl Results {
     /// Saves the run, and makes it the accepted one with UKOO_ACCEPT=on; then says how it compares.
     pub fn save_and_compare(&self) -> String {
         let saved = save(&self.eval, &serde_json::to_string_pretty(self).unwrap());
+        finished(&self.eval);
         let mut report = format!("saved to {}\n", saved.file.display());
         match saved.before.and_then(|text| serde_json::from_str::<Results>(&text).ok()) {
             Some(before) => report.push_str(&compare(&before, self)),
@@ -123,8 +165,36 @@ fn results_dir() -> PathBuf {
     crate::memory_folder().join("evals/results")
 }
 
-/// The commit the engine was built from, marked when the tree had changes.
+fn unfinished_file(eval: &str) -> PathBuf {
+    results_dir().join(format!("{eval}-partial.json"))
+}
+
+/// The run of `eval` kept by `keep` and not finished, if there is one.
+pub fn unfinished<T: DeserializeOwned>(eval: &str) -> Option<T> {
+    serde_json::from_str(&std::fs::read_to_string(unfinished_file(eval)).ok()?).ok()
+}
+
+/// Keeps a run of `eval` as far as it has got, so running it again goes on from here. Written beside it and moved into
+/// place, so a run stopped mid-write still has the last whole one.
+pub fn keep<T: Serialize>(eval: &str, run: &T) {
+    std::fs::create_dir_all(results_dir()).unwrap();
+    let file = unfinished_file(eval);
+    let writing = file.with_extension("json.writing");
+    std::fs::write(&writing, serde_json::to_string_pretty(run).unwrap()).unwrap();
+    std::fs::rename(&writing, &file).unwrap();
+}
+
+/// Forgets the unfinished run of `eval`, once it's saved whole.
+pub fn finished(eval: &str) {
+    let _ = std::fs::remove_file(unfinished_file(eval));
+}
+
+/// The commit the engine was built from, marked when the tree had changes. On a rented GPU, which gets the code without
+/// git, `pod.sh` says it in UKOO_COMMIT.
 pub fn commit() -> String {
+    if let Ok(commit) = std::env::var("UKOO_COMMIT") {
+        return commit;
+    }
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -212,6 +282,7 @@ mod tests {
             contract: "v".into(),
             commit: "c".into(),
             at: "2026-11-12T10:00".into(),
+            settings: String::new(),
             lines,
         };
         let before = results(vec![
@@ -230,6 +301,23 @@ mod tests {
         assert!(report.contains("new \"Hi.\": 1/1"));
         assert_eq!(by_skill(&now).get("look"), Some(&(0, 1)), "chosen where nothing was wanted");
         assert_eq!(by_skill(&before).get("show"), Some(&(1, 0)), "missed where it was wanted");
+    }
+
+    #[test]
+    fn a_stopped_run_goes_on_only_as_one_like_it() {
+        let kept = |contract: &str| Results {
+            eval: "e".into(),
+            mind: "qwen3:14b".into(),
+            contract: contract.into(),
+            commit: "c".into(),
+            at: "t".into(),
+            settings: "chatty note off".into(),
+            lines: Vec::new(),
+        };
+        assert!(kept(contract::VERSION).like("qwen3:14b", "chatty note off"));
+        assert!(!kept(contract::VERSION).like("qwen3:8b", "chatty note off"));
+        assert!(!kept(contract::VERSION).like("qwen3:14b", "chatty note on"));
+        assert!(!kept("v1.0").like("qwen3:14b", "chatty note off"), "an older contract");
     }
 
     #[test]

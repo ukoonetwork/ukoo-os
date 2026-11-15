@@ -19,7 +19,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn load(models: &Path) -> Result<Turn> {
-        let session = onnx::session(models, &models.join("turn/smart-turn-v3.2-cpu.onnx")).context("the end-of-turn model didn't load")?;
+        let session = onnx::session(&models.join("turn/smart-turn-v3.2-cpu.onnx")).context("the end-of-turn model didn't load")?;
         Ok(Turn { session, picture: Picture::new() })
     }
 
@@ -45,7 +45,7 @@ mod tests {
     #[test]
     #[ignore]
     fn hears_turns_end() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         // In Fren, sherpa-onnx has started ONNX Runtime by the time this loads.
         let _detector = sherpa_onnx::VoiceActivityDetector::create(&crate::audio::ears::detector(&models), 30.0).unwrap();
         let mut turn = Turn::load(&models).unwrap();

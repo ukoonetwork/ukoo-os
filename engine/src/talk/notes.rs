@@ -1,0 +1,347 @@
+//! What goes to the Mind with someone's words: the memories recalled for them, and the engine's notes under them. An
+//! opening, a lookup, research mode, the coach, chatty mode, the time, the music and a fresh look each decide their own.
+
+use anyhow::Result;
+use jiff::Zoned;
+use ukoo_core::contract;
+use ukoo_core::lookup;
+use ukoo_core::music;
+use ukoo_core::research::Raised;
+
+use crate::body::eyes;
+use crate::memory::plans::{NewPlan, State};
+use crate::memory::{recall, research};
+use crate::mind;
+use crate::talk::aloud::Riding;
+use crate::talk::chat::{Parts, Seen};
+use crate::talk::chatty;
+use crate::talk::coach::{self, Answer, Caught, Correction, Table};
+use crate::talk::lookup::{look_up, read_on};
+use crate::talk::quiet::opening_topic;
+
+/// What they said this turn, as the notes under their words need it.
+pub(super) struct Words<'a> {
+    pub(super) said: &'a str,
+    /// The words speech recognition wasn't sure of.
+    pub(super) unsure: &'a [String],
+    pub(super) now: &'a Zoned,
+    pub(super) conversation: i64,
+    /// This turn begins the conversation.
+    pub(super) opens: bool,
+    /// The plan Fren's line asked them about, when this answers it.
+    pub(super) nudged: Option<i64>,
+    pub(super) chatty: bool,
+}
+
+/// What goes to the Mind with their words.
+pub(super) struct Under {
+    pub(super) recall: recall::Recall,
+    pub(super) notes: Vec<String>,
+    /// They asked to follow a topic, so a reply saying it will keep them posted is true.
+    pub(super) follows: bool,
+    /// The unfinished reading an opening offered to go on with.
+    pub(super) offered: Option<String>,
+    /// They asked to look something up: the note on what was found, which the reply answers from.
+    pub(super) looked_up: Option<String>,
+}
+
+/// The memories recalled for their words and the engine's notes under them. An opening, a lookup, research mode, the
+/// coach and chatty mode each decide their own; what Fren tells or looks up stays with the next turns in `seen.reading`.
+pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: Words<'_>) -> Result<Under> {
+    let Parts { store, ollama, mind, lookups, room, embedder, screen, .. } = parts;
+    let Words { said, unsure, now, conversation, opens, nudged, chatty } = words;
+    let at = now.timestamp().as_second();
+    let in_history = contract::remembered_in(&seen.messages[contract::history_start(&seen.messages)..]);
+    let request = recall::Request { current: Some(conversation), in_history: &in_history, ..recall::Request::new(said) };
+    let recall = recall::recall(store, ollama, embedder, &request, now).await?;
+    if !recall.lines.is_empty() {
+        screen.note(&format!("remembered: {}", recall.lines.join(" | ")));
+    }
+    let fresh = seen
+        .look
+        .as_ref()
+        .filter(|look| look.at.elapsed() < eyes::FRESH_FOR)
+        .map(|look| contract::camera_note(&look.note, look.at.elapsed()));
+    // A new conversation begun with only a hello opens on something of Fren's own, the way a friend picks up where you
+    // left off. Words of their own stay theirs: told to follow those instead, the Mind tacked its topic on 6 times in 18.
+    // A rule for today sets the day apart: a topic from memory, or a fixed question, could break it.
+    let opening =
+        opens && chatty::is_hello(said) && store.last_conversation(Some(conversation))?.is_some() && !store.rules_for_today(at)?;
+    let topic = if opening { opening_topic(store, now)? } else { None };
+    if let Some(topic) = topic.as_ref().filter(|_| std::env::var_os("UKOO_TRACE").is_some()) {
+        screen.note(&format!("trace: opening on \"{}\"", topic.text()));
+    }
+    // What Whisper wasn't sure of: the Mind checks a word that matters, the way a person says "Sorry, Wanjeku?".
+    if !unsure.is_empty() {
+        screen.note(&format!("unsure of: {}", unsure.join(", ")));
+    }
+    let unclear = contract::unsure(said, unsure);
+    let coached = coached(parts, seen, nudged, said, now, conversation)?;
+    // Asked to look something up, Fren looks now: the Mind can't go online, so the note says what was found. With a body,
+    // "look up" is a move.
+    let looking = (topic.is_none() && matches!(mind.contract.body, contract::Body::Nothing)).then(|| lookup::asked(said)).flatten();
+    // A topic to follow or drop, or "anything new?", is the engine's to catch: the Mind has no skill for it.
+    let heard = if topic.is_some() || looking.is_some() { None } else { research::heard(store, said, seen.reading.as_ref(), at)? };
+    if let Some(done) = heard.as_ref().and_then(|heard| heard.done.as_deref()) {
+        screen.note(done);
+    }
+    let looked = match looking {
+        Some(asked) => Some(look_up(store, lookups, screen, asked, conversation).await?),
+        None => None,
+    };
+    let looked_up = looked.as_ref().map(|looked| looked.note.clone());
+    // Asked for more, Fren says more: told only "longer when asked", the 4B said its short answer again. Just after a
+    // lookup or a story it told, it reads on in the page the lookup or story came from.
+    let more = topic.is_none() && heard.is_none() && looked.is_none() && contract::wants_more(said);
+    let reading_on = match seen.reading.as_ref().filter(|raised| more && raised.just_told()) {
+        Some(raised) => Some(read_on(lookups, screen, raised).await),
+        None => None,
+    };
+    // A story Fren told stays with the next turns, so "tell me more" gets the note instead of a guess. What was read on
+    // takes its place, since it says there's no more to know.
+    let riding =
+        if topic.is_none() && heard.is_none() && looked.is_none() { seen.reading.as_mut().and_then(Raised::this_turn) } else { None };
+    let riding = riding.filter(|_| !matches!(reading_on, Some(Ok(_))));
+    let more_note = (more && reading_on.is_none()).then(|| contract::MORE_NOTE.to_string());
+    // What was just read aloud stays with the next turns while the reading is paused, so "what does that word mean?"
+    // gets the text.
+    let read = seen.aloud.as_mut().and_then(Riding::this_turn);
+    // When to ask back, or only keep them going, is the engine's call: left to the talk rules, it asked far less often
+    // than the reference speaker and never only kept them going. An opening, a check of a word, a plan said back or what a lookup found
+    // is enough already, and so is an ask for more.
+    let note = (topic.is_none() && unclear.is_none() && heard.is_none() && looked.is_none() && coached.is_none() && !more)
+        .then(|| chatty::note(chatty, &seen.messages, said))
+        .flatten();
+    let time = contract::about_time(said).then(|| contract::time_note(now));
+    // Asked about the music, Fren says what it hears: the sound model reads the room's last 10 s, and only then.
+    let music_note = match room.filter(|_| music::about(said)) {
+        Some(room) => match room.music_note(&crate::models_folder()).await {
+            Ok(note) => Some(note),
+            Err(e) => {
+                screen.note(&format!("Couldn't listen to the music: {e:#}"));
+                None
+            }
+        },
+        None => None,
+    };
+    if let Some(note) = music_note.as_ref().filter(|_| std::env::var_os("UKOO_TRACE").is_some()) {
+        screen.note(&format!("trace: {note}"));
+    }
+    let notes: Vec<String> = [
+        time,
+        music_note,
+        fresh,
+        topic.as_ref().map(mind::opening),
+        unclear,
+        heard.as_ref().map(|heard| heard.note.clone()),
+        looked.as_ref().map(|looked| looked.note.clone()),
+        riding,
+        reading_on.map(|read| read.unwrap_or_else(|shut| shut)),
+        read,
+        coached,
+        more_note,
+        note.map(str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let follows = heard.as_ref().is_some_and(|heard| heard.follows);
+    if let Some(chatty::Topic::Reading(reading)) = &topic {
+        seen.reading = Some(Raised::new(reading));
+    }
+    let offered = match &topic {
+        Some(chatty::Topic::Unfinished(saved)) => Some(saved.title.clone()),
+        _ => None,
+    };
+    if let Some(raised) = heard.and_then(|heard| heard.raised) {
+        seen.reading = Some(raised);
+    }
+    if let Some(found) = looked.and_then(|looked| looked.riding) {
+        seen.reading = Some(found);
+    }
+    Ok(Under { recall, notes, follows, offered, looked_up })
+}
+
+/// What the coach makes of their words: an answer to a plan Fren just brought up, a change to one just set, the time
+/// for a reminder asked without one, or a new plan. The note tells the Mind what was decided, so it says so.
+fn coached(parts: Parts<'_>, seen: &mut Seen, nudged: Option<i64>, said: &str, now: &Zoned, conversation: i64) -> Result<Option<String>> {
+    let Parts { store, screen, .. } = parts;
+    let at = now.timestamp().as_second();
+    let when = |time: &Zoned, deadline: bool| contract::when(time, now, deadline);
+    if let Some(plan) = nudged.map(|id| store.plan(id)).transpose()?.flatten() {
+        let note = match coach::answer(said, now) {
+            Answer::Done => {
+                store.close_plan(plan.id, State::Done, at)?;
+                screen.note(&format!("Plan p{}: done.", plan.id));
+                None
+            }
+            Answer::Later(time) => {
+                store.move_plan(plan.id, time.timestamp().as_second())?;
+                screen.note(&format!("Plan p{}: put off, now {}.", plan.id, when(&time, plan.deadline)));
+                Some(contract::plan_moved(&when(&time, plan.deadline)))
+            }
+            Answer::No if plan.pushed => {
+                store.close_plan(plan.id, State::Dropped, at)?;
+                screen.note(&format!("Plan p{}: dropped after a second no.", plan.id));
+                Some(contract::LET_GO.to_string())
+            }
+            Answer::No => {
+                store.pushed(plan.id)?;
+                Some(contract::PUSH_ONCE.to_string())
+            }
+            Answer::Drop => {
+                store.close_plan(plan.id, State::Dropped, at)?;
+                screen.note(&format!("Plan p{}: dropped.", plan.id));
+                Some(contract::PLAN_DROPPED.to_string())
+            }
+            Answer::Other => None,
+        };
+        // Brought up and answered, it's no longer the plan just set.
+        seen.table = None;
+        return Ok(note);
+    }
+    let settled = |id: Option<i64>| -> Result<bool> {
+        Ok(id.map(|id| store.plan(id)).transpose()?.flatten().is_some_and(|plan| !matches!(plan.state, State::Waiting | State::Raised)))
+    };
+    if let Some(table) = seen.table.take().filter(|table| table.still_on(at))
+        && !settled(table.plan)?
+    {
+        match (table.plan, coach::correction(said, now)) {
+            (Some(id), Some(Correction::Move(time))) => {
+                store.move_plan(id, time.timestamp().as_second())?;
+                screen.note(&format!("Plan p{id}: now {}.", when(&time, false)));
+                seen.table = Some(Table { since: at, ..table });
+                return Ok(Some(contract::plan_moved(&when(&time, false))));
+            }
+            (Some(id), Some(Correction::Drop)) => {
+                store.forget_plan(id)?;
+                screen.note(&format!("Plan p{id}: forgotten."));
+                return Ok(Some(contract::PLAN_DROPPED.to_string()));
+            }
+            // The time for a reminder they asked for without one.
+            (None, Some(Correction::Move(time))) => {
+                let plan = NewPlan {
+                    conversation,
+                    said: &table.said,
+                    asked: true,
+                    due_at: time.timestamp().as_second(),
+                    deadline: false,
+                    now: at,
+                };
+                let id = store.add_plan(&plan)?;
+                screen.note(&format!("Plan p{id}: {}, as asked.", when(&time, false)));
+                seen.table = Some(Table { plan: Some(id), said: table.said, since: at });
+                return Ok(Some(contract::plan_set(&when(&time, false), true)));
+            }
+            (None, Some(Correction::Drop)) => return Ok(None),
+            (_, None) => seen.table = Some(table),
+        }
+    }
+    Ok(match coach::catch(said, now) {
+        Some(Caught::Plan { at: time, asked, by }) => {
+            let id = store.add_plan(&NewPlan { conversation, said, asked, due_at: time.timestamp().as_second(), deadline: by, now: at })?;
+            let how = if asked { "as asked" } else { "said in passing" };
+            screen.note(&format!("Plan p{id}: {}, {how}. \"No, 7\" moves it and \"forget that\" drops it.", when(&time, by)));
+            seen.table = Some(Table { plan: Some(id), said: said.to_string(), since: at });
+            Some(contract::plan_set(&when(&time, by), asked))
+        }
+        Some(Caught::NoTime { repeats }) => {
+            seen.table = Some(Table { plan: None, said: said.to_string(), since: at });
+            Some(if repeats { contract::ONCE_ONLY } else { contract::ASK_WHEN }.to_string())
+        }
+        None => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use jiff::Zoned;
+    use ukoo_core::Message;
+    use ukoo_core::contract::{self, Abilities, Body, MODEL, message};
+    use ukoo_core::text;
+
+    use crate::mind::Mind;
+    use crate::mind::ollama::Client;
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored goes_deeper_when_asked --nocapture: asked for more just after
+    /// a short answer, each line three times without the note and three times with it, as Fren sends it now (contract
+    /// v2.29): how long the replies are, and how many say again a sentence of the answer before. once "I need
+    /// more details about that." got the 4B's short answer again.
+    #[tokio::test]
+    #[ignore]
+    async fn goes_deeper_when_asked() {
+        let quantum = (
+            "Can you talk to me about quantum computers?",
+            "Quantum computers use qubits, which can be both 0 and 1 at the same time, unlike regular computers. This allows \
+             them to process vast amounts of data simultaneously.",
+        );
+        let drones = (
+            "How do drones stay in the air?",
+            "Spinning rotors push air down, and the air pushes the drone up. Change one rotor's speed and it tilts and moves.",
+        );
+        let holes = (
+            "What's a black hole?",
+            "A place where gravity is so strong that nothing, not even light, gets out. They form when huge stars collapse.",
+        );
+        let asks = [
+            (quantum, "I need more details about that."),
+            (quantum, "You don't have to be brief. Explain it in depth, I'm listening."),
+            (drones, "Tell me more, go deeper."),
+            (holes, "Explain that properly, take your time."),
+        ];
+        for said in ["Just finished lunch.", "I'm tired.", "Haha, nice one."] {
+            assert!(!contract::wants_more(said), "small talk gets no note: {said}");
+        }
+        let ollama = Client::for_evals();
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        let (mut words, mut again) = ([Vec::new(), Vec::new()], [0, 0]);
+        for ((asked, answered), said) in asks {
+            assert!(contract::wants_more(said), "{said}");
+            let history = [
+                Message::system(system.clone()),
+                Message::user(message(asked, &[], None)),
+                Message::assistant(serde_json::json!({ "say": answered, "do": [] }).to_string()),
+            ];
+            for (i, note) in [None, Some(contract::MORE_NOTE)].into_iter().enumerate() {
+                let mut counts = Vec::new();
+                for _ in 0..3 {
+                    let mut messages = history.to_vec();
+                    messages.push(Message::user(message(said, &[], note)));
+                    let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                    let repeats = says_again(&say, answered);
+                    again[i] += usize::from(repeats);
+                    counts.push(say.split_whitespace().count());
+                    println!(
+                        "  {said:?}{}: {} words{} | {say}",
+                        ["", " + note"][i],
+                        counts.last().unwrap(),
+                        ["", ", says again"][usize::from(repeats)]
+                    );
+                }
+                words[i].extend(counts);
+            }
+        }
+        for (i, name) in ["without the note", "with the note"].into_iter().enumerate() {
+            words[i].sort_unstable();
+            println!(
+                "{model} {name}: {} words a reply (median), {} of {} say again a sentence of the answer before",
+                words[i][words[i].len() / 2],
+                again[i],
+                words[i].len()
+            );
+        }
+    }
+
+    /// Whether a reply says again a sentence of the answer before it.
+    fn says_again(say: &str, before: &str) -> bool {
+        let sentences = |text: &str| -> Vec<String> {
+            text.split_inclusive(['.', '!', '?']).map(str::trim).filter(|sentence| !sentence.is_empty()).map(str::to_string).collect()
+        };
+        let before = sentences(before);
+        sentences(say).iter().any(|sentence| before.iter().any(|earlier| text::same(sentence, earlier)))
+    }
+}

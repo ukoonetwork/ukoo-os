@@ -1,4 +1,5 @@
-//! Whether two pieces of text say the same thing, for memories and for what Fren has already said.
+//! Whether two pieces of text say the same thing, for memories and for what Fren has already said, and the phrases that
+//! ask something of it, found in what's said.
 
 use std::collections::HashSet;
 
@@ -64,6 +65,120 @@ pub fn adds_nothing(piece: &str, given: &str) -> bool {
     };
     let piece = words(piece);
     !piece.is_empty() && piece.is_subset(&words(given))
+}
+
+/// A word as said: as written, in lower case, and whether a comma, a full stop or the like came straight after it.
+pub struct Word {
+    pub text: String,
+    pub lower: String,
+    pub ends_clause: bool,
+}
+
+/// What's said as words, without the punctuation around each.
+pub fn words(text: &str) -> Vec<Word> {
+    text.split_whitespace()
+        .filter_map(|chunk| {
+            let word = chunk.trim_matches(|c: char| !c.is_alphanumeric());
+            let ends_clause = chunk.trim_end_matches(['"', '\'', ')', '\u{201d}']).ends_with([',', '.', ';', ':', '!', '?']);
+            (!word.is_empty()).then(|| Word { text: word.to_string(), lower: word.to_lowercase().replace('\u{2019}', "'"), ends_clause })
+        })
+        .collect()
+}
+
+/// The words in lower case with a space before and after each, for finding a phrase as whole words.
+fn spaced(words: &[Word]) -> String {
+    format!(" {} ", words.iter().map(|word| word.lower.as_str()).collect::<Vec<_>>().join(" "))
+}
+
+/// A phrase as written, and as speech recognition also writes it: "there's" and "what's" spelled out, or without the
+/// apostrophe.
+fn forms(phrase: &str) -> Vec<String> {
+    let mut forms = vec![phrase.to_string()];
+    for form in
+        [phrase.replace("there's", "there is").replace("what's", "what is"), phrase.replace("there's", "theres").replace("what's", "whats")]
+    {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+/// Whether the words hold one of `phrases`, in any of its forms, as whole words.
+pub fn holds_any(words: &[Word], phrases: &[&str]) -> bool {
+    let spaced = spaced(words);
+    phrases.iter().flat_map(|phrase| forms(phrase)).any(|phrase| spaced.contains(&format!(" {phrase} ")))
+}
+
+/// The words after the earliest of `phrases` (the longest of those starting there), up to the end of the clause, a word
+/// in `ends`, or `most` words. None when no phrase is there; empty when the phrase ends its clause: "Look it up."
+pub fn after(words: &[Word], phrases: &[&str], ends: &[&str], most: usize) -> Option<String> {
+    let (_, next) = phrase_at(words, phrases)?;
+    Some(topic_from(words, next, ends, most))
+}
+
+/// Like `after`, for a phrase said as a request: at the start of what's said or of a clause, or straight after one of
+/// `leads` ("can you", "please"). "Find out when the bus comes" asks; "I'll find out tomorrow" doesn't.
+pub fn asked_after(words: &[Word], phrases: &[&str], leads: &[&str], ends: &[&str], most: usize) -> Option<String> {
+    let (first, next) = phrase_at(words, phrases)?;
+    let asks = first == 0 || words[first - 1].ends_clause || leads.contains(&words[first - 1].lower.as_str());
+    asks.then(|| topic_from(words, next, ends, most))
+}
+
+/// Where the earliest of `phrases` is in the words, the longest of those starting there ("stop following the news on",
+/// not "stop following"): the index of its first word, and of the word after it.
+fn phrase_at(words: &[Word], phrases: &[&str]) -> Option<(usize, usize)> {
+    let spaced = spaced(words);
+    let (at, phrase) = phrases
+        .iter()
+        .flat_map(|phrase| forms(phrase))
+        .filter_map(|phrase| spaced.find(&format!(" {phrase} ")).map(|at| (at, phrase)))
+        .min_by_key(|(at, phrase)| (*at, std::cmp::Reverse(phrase.len())))?;
+    // The spaced text holds one space before each word, so counting them gives where the phrase starts and ends.
+    let first = spaced[..at + 1].matches(' ').count() - 1;
+    let next = spaced[..at + 1 + phrase.len()].matches(' ').count();
+    Some((first, next))
+}
+
+/// The words from `next` up to the end of the clause, a word in `ends`, or `most` words: none when the phrase before
+/// them ended its clause.
+fn topic_from(words: &[Word], next: usize, ends: &[&str], most: usize) -> String {
+    if words[next - 1].ends_clause {
+        return String::new();
+    }
+    let mut topic: Vec<&str> = Vec::new();
+    for word in &words[next.min(words.len())..] {
+        if ends.contains(&word.lower.as_str()) || topic.len() == most {
+            break;
+        }
+        topic.push(&word.text);
+        if word.ends_clause {
+            break;
+        }
+    }
+    topic.join(" ")
+}
+
+/// The first `most` bytes of `text`, cut where a character starts.
+pub fn cut(text: &str, most: usize) -> String {
+    let mut end = most.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// Whether `said` holds one of `phrases` as whole words, whatever the case and punctuation: "the time", not "overtime".
+pub fn says_any(said: &str, phrases: &[&str]) -> bool {
+    let words: Vec<String> = said
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    let lower = format!(" {} ", words.join(" "));
+    phrases.iter().any(|phrase| lower.contains(&format!(" {phrase} ")))
 }
 
 #[cfg(test)]

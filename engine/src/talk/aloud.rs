@@ -1,0 +1,643 @@
+//! Reading a page aloud with someone, who can stop it anywhere to talk and have it go on: the page's words cut into the
+//! pieces Fren's voice says, where a stop leaves the reading, what's said about it that the engine catches, and the lines
+//! and notes around it (contract v2.23). Fetching, the voice and memory are the chat loop's; whose turn it is stays with
+//! `Turns`.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use ukoo_core::research;
+
+use crate::audio::clauses::{Clauses, speakable};
+use crate::talk::chatty::words;
+
+/// The most of a page that's read aloud: a long read, with room to spare.
+pub const MOST_CHARS: usize = 200_000;
+/// Where memory keeps the latest unfinished reading, among its settings.
+pub const SAVED: &str = "reading_aloud";
+pub const COULDNT_OPEN: &str = "I couldn't open that page.";
+pub const NO_WORDS: &str = "I couldn't get the words off that page.";
+pub const NO_VOICE: &str = "I can only read aloud with my voice on.";
+/// Said before reading a page from the top again, when the place it stopped is gone from it.
+pub const CHANGED: &str = "That page has changed since, so I'll start it from the top.";
+pub const THE_END: &str = "That's the end of it.";
+// The voice gets its next piece once less than this waits to be heard: it never runs dry, and a stop drops little.
+const AHEAD: Duration = Duration::from_secs(4);
+// The words kept of the sentence a reading stopped in, to find the place again in the page fetched anew.
+const ANCHOR_WORDS: usize = 10;
+// How many of their turns the reading's note goes with while it's paused.
+const RIDES_FOR: u8 = 3;
+// A title longer than this is "the article" when Fren offers to go back to it.
+const TITLE_WORDS: usize = 8;
+
+/// What a reading is started from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// A page they gave.
+    Link(String),
+    /// The page of the story Fren just told.
+    Told,
+    /// The unfinished reading memory keeps.
+    Saved,
+}
+
+/// Why nothing is read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unread {
+    /// No story was just told, or no reading is kept: the words were the Mind's to answer after all.
+    Nothing,
+    /// The page couldn't be read, and Fren says this.
+    Failed(&'static str),
+}
+
+/// A reading as the floor sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aloud {
+    pub title: String,
+    pub step: Step,
+    /// The words are in hand; otherwise only memory has the place, and the page is fetched again to go on.
+    pub loaded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Reading,
+    /// Stopped for them to talk; `offered` once Fren has asked to go back, which it does once a stop.
+    Paused {
+        offered: bool,
+    },
+    /// Fren just asked to go back: what they say next answers it.
+    Asked,
+}
+
+/// A page's words, its title first, cut into the pieces Fren's voice says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text {
+    pub link: String,
+    pub title: String,
+    pieces: Vec<String>,
+    /// Whether each piece begins a sentence.
+    starts: Vec<bool>,
+}
+
+/// A page's words as a text to read, or what Fren says when there are none worth reading.
+pub fn text_of(link: &str, html: &str) -> Result<Text, &'static str> {
+    let words = research::article_text(html, MOST_CHARS);
+    if words.len() < research::ENOUGH_TEXT {
+        return Err(NO_WORDS);
+    }
+    Ok(Text::new(link, research::page_title(html).as_deref(), &words))
+}
+
+impl Text {
+    pub fn new(link: &str, title: Option<&str>, words: &str) -> Self {
+        let title = title.map(str::trim).filter(|title| !title.is_empty());
+        let heading = title.map_or(String::new(), |title| if ends_sentence(title) { format!("{title} ") } else { format!("{title}. ") });
+        let mut clauses = Clauses::default();
+        let mut pieces = clauses.push(&format!("{heading}{words}"));
+        pieces.extend(clauses.finish());
+        let pieces: Vec<String> = pieces.iter().map(|piece| speakable(piece)).filter(|piece| !piece.is_empty()).collect();
+        let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
+        Self { link: link.to_string(), title: title.map_or_else(|| site(link), str::to_string), pieces, starts }
+    }
+
+    pub fn len(&self) -> usize {
+        self.pieces.len()
+    }
+
+    /// The first piece of the sentence `piece` is in.
+    fn sentence_of(&self, piece: usize) -> usize {
+        (0..=piece.min(self.len().saturating_sub(1))).rev().find(|&i| self.starts[i]).unwrap_or(0)
+    }
+
+    /// The first words from `piece` on, to find it again.
+    fn anchor(&self, piece: usize) -> String {
+        let mut kept = Vec::new();
+        for piece in self.pieces.iter().skip(piece) {
+            kept.extend(words(piece));
+            if kept.len() >= ANCHOR_WORDS {
+                break;
+            }
+        }
+        kept.truncate(ANCHOR_WORDS);
+        kept.join(" ")
+    }
+
+    /// The sentence that starts with `anchor`'s words.
+    fn find(&self, anchor: &str) -> Option<usize> {
+        (!anchor.is_empty()).then(|| (0..self.len()).filter(|&i| self.starts[i]).find(|&i| self.anchor(i) == anchor)).flatten()
+    }
+
+    /// What was just read when a stop came in `piece`: the sentence before and the one it came in, up to that piece.
+    fn just_read(&self, piece: usize) -> String {
+        let piece = piece.min(self.len().saturating_sub(1));
+        let from = self.sentence_of(self.sentence_of(piece).saturating_sub(1));
+        self.pieces[from..=piece].join(" ")
+    }
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end_matches(['"', '\'', ')', ']', '\u{201d}', '\u{2019}']).ends_with(['.', '!', '?', '\u{2026}'])
+}
+
+/// A text being read aloud: where it goes on from after a stop, and what the voice has been handed since it last started.
+#[derive(Debug)]
+pub struct Reader {
+    pub text: Text,
+    /// The first piece of the sentence the last stop came in.
+    place: usize,
+    /// Where the voice last started, and the next piece to hand it.
+    from: usize,
+    next: usize,
+    /// A line to say before the first piece, and whether the voice has it.
+    lead: Option<(String, bool)>,
+}
+
+impl Reader {
+    /// Ready to read from the start of the sentence `place` is in, saying `lead` first.
+    pub fn new(text: Text, place: usize, lead: Option<&str>) -> Self {
+        let place = text.sentence_of(place);
+        Self { text, place, from: place, next: place, lead: lead.map(|lead| (lead.to_string(), false)) }
+    }
+
+    /// Starts the voice again at the place: what it had been handed was dropped with the stop.
+    pub fn go_on(&mut self) {
+        (self.from, self.next) = (self.place, self.place);
+    }
+
+    /// The next piece for the voice, once what waits to be heard runs low and nothing is still being made.
+    pub fn next_piece(&mut self, waiting: Duration, making: usize) -> Option<String> {
+        if making > 0 || waiting >= AHEAD {
+            return None;
+        }
+        if let Some((lead, given)) = self.lead.as_mut().filter(|(_, given)| !given) {
+            *given = true;
+            return Some(lead.clone());
+        }
+        let piece = self.text.pieces.get(self.next)?.clone();
+        self.next += 1;
+        Some(piece)
+    }
+
+    /// Everything has been handed to the voice.
+    pub fn all_given(&self) -> bool {
+        self.lead.as_ref().is_none_or(|(_, given)| *given) && self.next >= self.text.len()
+    }
+
+    /// Stopped, with `said` what the voice had started saying of what it was handed since it last started, or none
+    /// when it had said all of it: the reading goes on from the start of the sentence the stop came in. Returns the
+    /// piece it came in.
+    pub fn stopped(&mut self, said: Option<&str>) -> usize {
+        let lead = self.lead.take();
+        let started = match said {
+            None => self.next - self.from,
+            Some(mut said) => {
+                if let Some((lead, true)) = &lead {
+                    said = said.strip_prefix(lead.as_str()).unwrap_or(said).trim_start();
+                }
+                // Counted in words: the voice joins what it started with spaces, and says each part of a dashed piece
+                // on its own with a bip between, so a piece it started may be only partly there.
+                let said = words(said).len();
+                let (mut heard, mut started) = (0, 0);
+                for piece in &self.text.pieces[self.from..self.next] {
+                    if heard >= said {
+                        break;
+                    }
+                    (heard, started) = (heard + words(piece).len(), started + 1);
+                }
+                started
+            }
+        };
+        let stopped_in = (self.from + started).saturating_sub(1).max(self.from);
+        self.place = self.text.sentence_of(stopped_in);
+        self.next = self.place;
+        stopped_in
+    }
+
+    /// What memory keeps of it at `at`, in seconds: where it goes on, never its words.
+    pub fn saved(&self, at: i64) -> Saved {
+        Saved {
+            link: self.text.link.clone(),
+            title: self.text.title.clone(),
+            place: self.place,
+            anchor: self.text.anchor(self.place),
+            at,
+            offered: false,
+        }
+    }
+
+    /// The note that goes with their next turns, after a stop in `piece`.
+    pub fn riding(&self, piece: usize) -> Riding {
+        Riding { note: paused(&self.text.title, &site(&self.text.link), &self.text.just_read(piece)), turns: RIDES_FOR }
+    }
+}
+
+/// What memory keeps of an unfinished reading: where it goes on, never its words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub link: String,
+    pub title: String,
+    /// The piece it goes on from, and that sentence's first words, to find it in the page fetched anew.
+    pub place: usize,
+    pub anchor: String,
+    /// When it last stopped, in seconds.
+    pub at: i64,
+    /// Fren has offered to go on with it at a hello: once is enough.
+    pub offered: bool,
+}
+
+impl Saved {
+    /// Where to go on in the page as it reads now; none when the sentence it stopped in is gone from it.
+    pub fn place_in(&self, text: &Text) -> Option<usize> {
+        text.find(&self.anchor)
+    }
+}
+
+/// What was just read, going with their next few turns while the reading is paused, so a question about a word or a
+/// line gets the text, not a guess.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Riding {
+    note: String,
+    turns: u8,
+}
+
+impl Riding {
+    pub fn this_turn(&mut self) -> Option<String> {
+        (self.turns > 0).then(|| {
+            self.turns -= 1;
+            self.note.clone()
+        })
+    }
+}
+
+/// Fren's question once the talk about a stop goes quiet: going back is theirs to choose.
+pub fn offer(title: &str) -> String {
+    if title.split_whitespace().count() <= TITLE_WORDS { format!("Back to \"{title}\"?") } else { "Back to the article?".to_string() }
+}
+
+/// The note under what they say while a reading is paused. Contract v2.23.
+fn paused(title: &str, site: &str, just_read: &str) -> String {
+    format!(
+        "(You're reading \"{title}\" ({site}) aloud to them, and they stopped you to talk. The last you read: \"{just_read}\" \
+         If they ask about a word, a line or what it means, answer from this, in your own words. You haven't read past it, \
+         so don't guess what comes next, and don't offer to carry on reading: they'll say when.)"
+    )
+}
+
+/// What goes under a hello that starts a conversation, when there's a reading to go on with: `start` and `hello` are
+/// the opening's own words (`mind::opening`). Contract v2.23.
+pub fn opening(saved: &Saved, start: &str, hello: &str) -> String {
+    format!(
+        "{start} Last time you were reading \"{}\" ({}) aloud to them, and they stopped partway. {hello} ask whether \
+         they'd like you to carry on with it, in a few words. Don't say \"I remember\".)",
+        saved.title,
+        site(&saved.link)
+    )
+}
+
+/// The site a link is on, as people say it: "bbc.com" for "https://www.bbc.com/news/…".
+fn site(link: &str) -> String {
+    let host = link.split("://").nth(1).unwrap_or(link).split(['/', '?', '#']).next().unwrap_or_default();
+    host.trim_start_matches("www.").to_string()
+}
+
+// Said before "read": "Fren, could you please read me this".
+const BEFORE_READ: &[&str] =
+    &["fren", "friend", "hey", "hi", "ok", "okay", "please", "can", "could", "would", "will", "you", "now", "so", "and"];
+// Around what "read" points at: "read it to me", "read that out for us".
+const AROUND_POINTING: &[&str] = &["me", "us", "out", "aloud", "to", "for", "please", "fren", "friend", "now"];
+// What "read me that" points at: the story Fren just told.
+const POINTING: &[&str] = &[
+    "that",
+    "it",
+    "this",
+    "that one",
+    "this one",
+    "the article",
+    "that article",
+    "the story",
+    "that story",
+    "the whole thing",
+    "the whole article",
+    "the whole story",
+];
+// Each asks, all on its own, to go on with a reading that's paused. "What happens next?" means it too: asked it, the
+// Mind talked around the last line instead (reads_aloud_with_them, 14 Nov).
+const GO_ON: &[&str] = &[
+    "go on",
+    "carry on",
+    "continue",
+    "keep going",
+    "go ahead",
+    "resume",
+    "where were we",
+    "where was i",
+    "back to it",
+    "let's carry on",
+    "let's continue",
+    "let's keep going",
+    "let's go on",
+    "let's go back",
+    "go back to it",
+    "carry on with it",
+    "go on with it",
+    "continue with it",
+    "finish it",
+    "what happens next",
+    "what happened next",
+    "what comes next",
+    "what's next",
+    "then what",
+    "and then",
+    "and then what",
+];
+// These name the reading, so they also reach one kept from another day.
+const BACK_TO_READING: &[&str] = &[
+    "keep reading",
+    "read on",
+    "carry on reading",
+    "continue reading",
+    "go on reading",
+    "back to reading",
+    "back to the reading",
+    "back to the article",
+    "back to the story",
+    "back to the book",
+    "go back to the article",
+    "go back to reading",
+    "carry on with the article",
+    "carry on with the reading",
+    "continue the article",
+    "finish the article",
+    "finish reading it",
+    "finish reading",
+    "where did we stop reading",
+    "pick up the reading",
+];
+const STOP_READING: &[&str] = &[
+    "stop reading",
+    "stop reading it",
+    "stop reading that",
+    "stop the reading",
+    "no more reading",
+    "enough reading",
+    "that's enough reading",
+    "done reading",
+    "i'm done reading",
+    "we're done reading",
+    "let's stop reading",
+    "forget the article",
+    "forget the reading",
+];
+const YES: &[&str] = &[
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "sure",
+    "ok",
+    "okay",
+    "alright",
+    "please",
+    "yes please",
+    "sure thing",
+    "why not",
+    "go for it",
+    "do it",
+    "let's do it",
+    "let's",
+    "absolutely",
+    "definitely",
+    "of course",
+    "mm hmm",
+    "uh huh",
+];
+// Words around such a request that don't change it: "Okay Fren, carry on please".
+const BESIDE: &[&str] = &[
+    "fren", "friend", "ok", "okay", "alright", "right", "yes", "yeah", "sure", "please", "now", "then", "so", "um", "uh", "oh", "cool",
+    "great",
+];
+
+/// Whether the words, all of them, are one of `phrases`, with only words that don't change it around them.
+fn whole(text: &str, phrases: &[&str]) -> bool {
+    let all = words(text);
+    let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !BESIDE.contains(word)).collect();
+    phrases.contains(&all.join(" ").as_str()) || (!core.is_empty() && phrases.contains(&core.join(" ").as_str()))
+}
+
+/// What the words ask to have read, if they ask to: a link given after "read", or "read me that" for the story Fren just told.
+pub fn asked_to_read(text: &str) -> Option<Source> {
+    let all = words(text);
+    let read = all.iter().position(|word| !BEFORE_READ.contains(&word.as_str()))?;
+    if all[read] != "read" {
+        return None;
+    }
+    let link = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| "<>()[]\"',.!?;\u{201c}\u{201d}".contains(c)))
+        .find(|word| word.starts_with("https://") || word.starts_with("http://"));
+    if let Some(link) = link {
+        return Some(Source::Link(link.to_string()));
+    }
+    let rest: Vec<&str> = all[read + 1..].iter().map(String::as_str).filter(|word| !AROUND_POINTING.contains(word)).collect();
+    POINTING.contains(&rest.join(" ").as_str()).then_some(Source::Told)
+}
+
+/// Whether the words ask to go on with a reading: any way of saying so while one is paused (`paused`), only words that
+/// name the reading otherwise.
+pub fn goes_on(text: &str, paused: bool) -> bool {
+    whole(text, BACK_TO_READING) || (paused && whole(text, GO_ON))
+}
+
+pub fn stops_reading(text: &str) -> bool {
+    whole(text, STOP_READING)
+}
+
+/// Whether the words, all of them, say yes.
+pub fn says_yes(text: &str) -> bool {
+    let all = words(text);
+    let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !matches!(*word, "fren" | "friend" | "oh" | "um" | "uh")).collect();
+    YES.contains(&core.join(" ").as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINK: &str = "https://www.example.com/news/batteries?ref=home";
+    const WORDS: &str = "Batteries got cheap. Prices fell by 90% in a decade, and nobody saw it coming. \
+                         Dr. Ann Wanjiru, who studies them, says the drop isn't over! What comes next?";
+
+    fn text() -> Text {
+        Text::new(LINK, Some("Why batteries got cheap"), WORDS)
+    }
+
+    #[test]
+    fn reads_the_title_then_the_words_a_clause_at_a_time() {
+        let text = text();
+        assert_eq!(
+            text.pieces,
+            [
+                "Why batteries got cheap.",
+                "Batteries got cheap.",
+                "Prices fell by 90% in a decade,",
+                "and nobody saw it coming.",
+                "Dr. Ann Wanjiru, who studies them,",
+                "says the drop isn't over!",
+                "What comes next?",
+            ]
+        );
+        assert_eq!(text.starts, [true, true, true, false, true, false, true], "\"Dr.\" alone doesn't end a sentence");
+        let untitled = Text::new(LINK, None, WORDS);
+        assert_eq!(untitled.title, "example.com", "no title: the site stands in, and nothing extra is read");
+        assert_eq!(untitled.pieces[0], "Batteries got cheap.");
+    }
+
+    #[test]
+    fn hands_the_voice_a_piece_only_as_it_runs_low() {
+        let mut reader = Reader::new(text(), 0, None);
+        assert_eq!(reader.next_piece(Duration::ZERO, 1).as_deref(), None, "one is still being made");
+        assert_eq!(reader.next_piece(AHEAD, 0).as_deref(), None, "enough waits to be heard");
+        assert_eq!(reader.next_piece(Duration::from_secs(1), 0).as_deref(), Some("Why batteries got cheap."));
+        for _ in 1..text().len() {
+            assert!(!reader.all_given());
+            assert!(reader.next_piece(Duration::ZERO, 0).is_some());
+        }
+        assert!(reader.all_given() && reader.next_piece(Duration::ZERO, 0).is_none());
+    }
+
+    #[test]
+    fn a_stop_goes_back_to_the_start_of_its_sentence() {
+        let mut reader = Reader::new(text(), 0, None);
+        for _ in 0..4 {
+            reader.next_piece(Duration::ZERO, 0);
+        }
+        let said = "Why batteries got cheap. Batteries got cheap. Prices fell by 90% in a decade,";
+        assert_eq!(reader.stopped(Some(said)), 2, "the stop came in the third piece");
+        assert_eq!(reader.place, 2);
+        reader.go_on();
+        assert_eq!(reader.next_piece(Duration::ZERO, 0).as_deref(), Some("Prices fell by 90% in a decade,"));
+        reader.next_piece(Duration::ZERO, 0);
+        let said = "Prices fell by 90% in a decade, and nobody saw it coming.";
+        assert_eq!(reader.stopped(Some(said)), 3, "mid-sentence, so back to where the sentence began");
+        assert_eq!(reader.place, 2);
+        reader.go_on();
+        reader.next_piece(Duration::ZERO, 0);
+        assert_eq!(reader.stopped(Some("")), 2, "stopped before a word was said");
+        assert_eq!(reader.place, 2);
+        reader.go_on();
+        (0..3).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+        assert_eq!(reader.stopped(None), 4, "the voice had said all three pieces it was handed");
+        assert_eq!(reader.place, 4);
+    }
+
+    #[test]
+    fn a_line_said_first_isnt_counted_as_the_reading() {
+        let mut reader = Reader::new(text(), 0, Some(CHANGED));
+        assert_eq!(reader.next_piece(Duration::ZERO, 0).as_deref(), Some(CHANGED));
+        reader.next_piece(Duration::ZERO, 0);
+        reader.next_piece(Duration::ZERO, 0);
+        assert_eq!(reader.stopped(Some(&format!("{CHANGED} Why batteries got cheap. Batteries got cheap."))), 1);
+        reader.go_on();
+        assert_eq!(reader.next_piece(Duration::ZERO, 0).as_deref(), Some("Batteries got cheap."), "said once");
+    }
+
+    #[test]
+    fn a_dashed_piece_counts_as_the_voice_says_it() {
+        let dashed = || Text::new(LINK, None, "It began. The grid\u{2014}built for coal\u{2014}is slow to change. Nobody minds.");
+        let mut reader = Reader::new(dashed(), 0, None);
+        (0..3).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+        // The voice says the words on either side of each dash on their own, with a bip between.
+        assert_eq!(reader.stopped(Some("It began. The grid built for coal is slow to change. Nobody minds.")), 2);
+        let mut reader = Reader::new(dashed(), 0, None);
+        (0..3).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+        assert_eq!(reader.stopped(Some("It began. The grid built for coal")), 1, "partway through the dashed piece");
+        assert_eq!(reader.place, 1);
+    }
+
+    #[test]
+    fn finds_its_place_in_a_page_that_moved() {
+        let mut reader = Reader::new(text(), 0, None);
+        (0..6).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+        let said = "Why batteries got cheap. Batteries got cheap. Prices fell by 90% in a decade, and nobody saw it coming. \
+                    Dr. Ann Wanjiru, who studies them,";
+        assert_eq!(reader.stopped(Some(said)), 4);
+        let saved = reader.saved(100);
+        assert_eq!((saved.place, saved.anchor.as_str()), (4, "dr ann wanjiru who studies them says the drop isn't"));
+        let moved = Text::new(LINK, Some("Why batteries got cheap"), &format!("An update came first. {WORDS}"));
+        assert_eq!(saved.place_in(&moved), Some(5), "a sentence was added above it");
+        let gone = Text::new(LINK, Some("Why batteries got cheap"), "Batteries got cheap. Then the story was rewritten.");
+        assert_eq!(saved.place_in(&gone), None);
+        let kept: Saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(kept, saved);
+    }
+
+    #[test]
+    fn what_was_just_read_goes_with_their_next_turns() {
+        let text = text();
+        assert_eq!(text.just_read(3), "Batteries got cheap. Prices fell by 90% in a decade, and nobody saw it coming.");
+        assert_eq!(text.just_read(2), "Batteries got cheap. Prices fell by 90% in a decade,", "only up to where it stopped");
+        assert_eq!(text.just_read(0), "Why batteries got cheap.");
+        let mut riding = Reader::new(text, 0, None).riding(2);
+        let note = riding.this_turn().unwrap();
+        assert!(note.contains("\"Why batteries got cheap\" (example.com)"), "{note}");
+        assert!(note.contains("The last you read: \"Batteries got cheap. Prices fell by 90% in a decade,\""), "{note}");
+        assert!(riding.this_turn().is_some() && riding.this_turn().is_some() && riding.this_turn().is_none(), "three turns");
+    }
+
+    #[test]
+    fn catches_what_asks_for_a_reading() {
+        let link = Some(Source::Link("https://example.com/a".to_string()));
+        assert_eq!(asked_to_read("read https://example.com/a"), link);
+        assert_eq!(asked_to_read("Fren, can you read me this? <https://example.com/a>."), link);
+        assert_eq!(asked_to_read("Please read this one out: https://example.com/a"), link);
+        for told in ["Read me that.", "read it to me please", "Could you read me the whole article?", "Okay, read that one out."] {
+            assert_eq!(asked_to_read(told), Some(Source::Told), "{told}");
+        }
+        for not in ["I read https://example.com/a yesterday", "read me a story", "Read", "What did you read?", "Can you read?"] {
+            assert_eq!(asked_to_read(not), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn catches_going_on_stopping_and_yes() {
+        for go in [
+            "Carry on.",
+            "Okay Fren, go on please",
+            "Where were we?",
+            "Right, back to it.",
+            "continue",
+            "So what happens next?",
+            "And then?",
+        ] {
+            assert!(goes_on(go, true), "{go}");
+            assert!(!goes_on(go, false), "{go} could be about anything with no reading paused");
+        }
+        for named in ["Carry on reading.", "Back to the article, Fren.", "Keep reading", "finish the article please"] {
+            assert!(goes_on(named, false), "{named}");
+        }
+        for not in ["Go on, what did he mean?", "carry on with your day", "Where were we going?", "What's the next bit about?"] {
+            assert!(!goes_on(not, true), "{not}");
+        }
+        assert!(stops_reading("Okay, stop reading.") && stops_reading("that's enough reading"));
+        assert!(!stops_reading("stop") && !stops_reading("Stop reading my mind!"), "a bare stop only pauses");
+        for yes in ["Yes.", "yeah", "Sure, Fren.", "Yes please!", "Mm-hmm"] {
+            assert!(says_yes(yes), "{yes}");
+        }
+        for not in ["No.", "Not now.", "Yes, but first tell me what that word means.", "Sure it was?"] {
+            assert!(!says_yes(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn offers_by_title_when_its_short() {
+        assert_eq!(offer("Why batteries got cheap"), "Back to \"Why batteries got cheap\"?");
+        assert_eq!(offer("Why batteries and solar panels got so cheap so fast"), "Back to the article?");
+    }
+
+    #[test]
+    fn names_the_site_as_people_do() {
+        assert_eq!(site(LINK), "example.com");
+        assert_eq!(site("http://blog.example.org"), "blog.example.org");
+    }
+}

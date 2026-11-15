@@ -18,6 +18,9 @@ pub struct Client {
     /// In tests, a Mind whose replies are written beforehand.
     #[cfg(test)]
     script: Option<std::sync::Arc<std::sync::Mutex<Script>>>,
+    /// In live evals, what keeps them from filling the Mac (`guard`).
+    #[cfg(test)]
+    guard: Option<std::sync::Arc<super::guard::Guard>>,
 }
 
 /// A Mind for tests: it writes the replies given, in order, and keeps every request it was sent.
@@ -85,6 +88,27 @@ struct ChunkMessage {
     content: String,
 }
 
+/// The Minds Ollama lists as loaded (`/api/ps`) or installed (`/api/tags`).
+#[derive(Deserialize)]
+struct Models {
+    models: Vec<Model>,
+}
+
+#[derive(Deserialize)]
+struct Model {
+    name: String,
+    size: u64,
+}
+
+/// Whether two names are the same Mind: Ollama adds ":latest" to a name without a tag.
+pub fn same(a: &str, b: &str) -> bool {
+    tagged(a) == tagged(b)
+}
+
+pub fn tagged(name: &str) -> String {
+    if name.contains(':') { name.to_string() } else { format!("{name}:latest") }
+}
+
 impl Client {
     pub fn new(base: &str) -> Result<Self> {
         Ok(Self {
@@ -93,7 +117,41 @@ impl Client {
             base: base.trim_end_matches('/').to_string(),
             #[cfg(test)]
             script: None,
+            #[cfg(test)]
+            guard: None,
         })
+    }
+
+    /// The client a live eval uses: this Mac's Ollama, through a guard that waits its turn and pauses when memory runs
+    /// low (`guard`).
+    #[cfg(test)]
+    pub fn for_evals() -> Client {
+        let mut client = Client::new("http://localhost:11434").unwrap();
+        client.guard = Some(std::sync::Arc::default());
+        client
+    }
+
+    /// The Minds Ollama has loaded, with their sizes in bytes.
+    pub async fn loaded(&self) -> Result<Vec<(String, u64)>> {
+        let running: Models = self.http.get(self.url("/api/ps")).send().await?.json().await?;
+        Ok(running.models.into_iter().map(|model| (model.name, model.size)).collect())
+    }
+
+    /// How big `model` is on disk, in bytes; none if it isn't installed.
+    #[cfg(test)]
+    pub async fn on_disk(&self, model: &str) -> Result<Option<u64>> {
+        let installed: Models = self.http.get(self.url("/api/tags")).send().await?.json().await?;
+        Ok(installed.models.into_iter().find(|m| same(&m.name, model)).map(|m| m.size))
+    }
+
+    /// Has Ollama drop `model` from memory now.
+    pub async fn unload(&self, model: &str) -> Result<()> {
+        let resp = self.http.post(self.url("/api/generate")).json(&json!({ "model": model, "keep_alive": 0 })).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            bail!("Ollama returned {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
     }
 
     /// A client that never reaches Ollama: chat writes `replies` in order, and embeddings are all one vector.
@@ -110,6 +168,65 @@ impl Client {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    /// Ollama's version, which also says it's running.
+    pub async fn version(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: String,
+        }
+        let resp = self.http.get(self.url("/api/version")).send().await.with_context(|| format!("no Ollama at {}", self.base))?;
+        Ok(resp.error_for_status()?.json::<Version>().await?.version)
+    }
+
+    /// The models installed, each with its digest: the fingerprint of its manifest, which names its files.
+    pub async fn installed(&self) -> Result<Vec<(String, String)>> {
+        #[derive(Deserialize)]
+        struct Installed {
+            models: Vec<Model>,
+        }
+        #[derive(Deserialize)]
+        struct Model {
+            name: String,
+            digest: String,
+        }
+        let installed: Installed = self.http.get(self.url("/api/tags")).send().await?.error_for_status()?.json().await?;
+        Ok(installed.models.into_iter().map(|model| (model.name, model.digest)).collect())
+    }
+
+    /// Downloads `model` from ollama.com, telling `progress` what it's doing and the bytes done of each file. Ollama checks
+    /// each file and carries on a stopped pull where it stopped.
+    pub async fn pull(&self, model: &str, mut progress: impl FnMut(&str, u64, u64)) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Step {
+            #[serde(default)]
+            status: String,
+            #[serde(default)]
+            total: u64,
+            #[serde(default)]
+            completed: u64,
+            error: Option<String>,
+        }
+        let mut resp = self.http.post(self.url("/api/pull")).json(&json!({ "model": model })).send().await?.error_for_status()?;
+        let mut pending = Vec::new();
+        let mut last = String::new();
+        while let Some(bytes) = resp.chunk().await? {
+            pending.extend_from_slice(&bytes);
+            while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let step: Step = serde_json::from_slice(&line).context("unexpected line from Ollama")?;
+                if let Some(error) = step.error {
+                    bail!("Ollama couldn't pull {model}: {error}");
+                }
+                progress(&step.status, step.completed, step.total);
+                last = step.status;
+            }
+        }
+        if last != "success" {
+            bail!("the pull of {model} stopped before it finished");
+        }
+        Ok(())
     }
 
     /// What the model can do, such as "thinking"; fails with a hint when it isn't installed.
@@ -142,6 +259,10 @@ impl Client {
         if self.script.is_some() {
             return Ok(inputs.iter().map(|_| vec![1.0, 0.0]).collect());
         }
+        #[cfg(test)]
+        if let Some(guard) = &self.guard {
+            guard.before(self, model).await;
+        }
         #[derive(Deserialize)]
         struct Embedded {
             embeddings: Vec<Vec<f32>>,
@@ -171,6 +292,10 @@ impl Client {
                 on_text(&text);
             }
             return Ok(Generated { text, prompt_tokens: None, prefill: None, total: Duration::ZERO });
+        }
+        #[cfg(test)]
+        if let Some(guard) = &self.guard {
+            guard.before(self, model).await;
         }
         let request = ChatRequest {
             model,

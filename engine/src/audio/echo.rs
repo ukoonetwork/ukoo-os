@@ -110,7 +110,7 @@ mod tests {
     #[test]
     #[ignore]
     fn cancels_its_own_voice() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let mouth = Mouth::new(&models, Voice::default()).unwrap();
         let played = mouth.played();
         let (mic_in, mic) = mpsc::channel();

@@ -8,6 +8,7 @@ use jiff::Zoned;
 use ukoo_core::contract;
 use zeroize::Zeroizing;
 
+use crate::memory::aloud;
 use crate::memory::recall::{self, MOST, Request};
 use crate::memory::speech;
 use crate::memory::store::{MemoryId, Store};
@@ -283,9 +284,9 @@ fn call_me(store: &Store, name: Option<String>) -> Result<()> {
 }
 
 fn forget(store: &Store, id: MemoryId) -> Result<()> {
-    let (turns, learned_in) = match id {
-        MemoryId::Conversation(n) => (store.conversation(n)?.map_or(0, |c| c.turns), None),
-        MemoryId::Fact(n) => (0, store.fact(n)?.and_then(|f| f.conversation)),
+    let (turns, learned_in, reading) = match id {
+        MemoryId::Conversation(n) => (store.conversation(n)?.map_or(0, |c| c.turns), None, aloud::saved(store)?.is_some()),
+        MemoryId::Fact(n) => (0, store.fact(n)?.and_then(|f| f.conversation), false),
     };
     let Some(facts) = store.forget(id)? else {
         bail!("there's no {id}");
@@ -300,6 +301,9 @@ fn forget(store: &Store, id: MemoryId) -> Result<()> {
     }
     if facts > 0 {
         println!("What Fren keeps in mind about you went too; it's written again from what's left when Fren next starts.");
+    }
+    if reading {
+        println!("The reading Fren had paused went too: any forgotten conversation takes it.");
     }
     if let Some(c) = learned_in
         && store.conversation(c)?.is_some()
@@ -422,10 +426,11 @@ fn confirmed(prompt: &str, word: &str) -> Result<bool> {
     Ok(answer.trim().eq_ignore_ascii_case(word))
 }
 
-// From macOS's <readpassphrase.h>, which the libc crate doesn't have.
+// From macOS's <readpassphrase.h>, which the libc crate doesn't have. On Linux, libbsd has it with the same flags.
 const RPP_ECHO_OFF: libc::c_int = 0x00;
 const RPP_STDIN: libc::c_int = 0x20;
 
+#[cfg_attr(target_os = "linux", link(name = "bsd"))]
 unsafe extern "C" {
     fn readpassphrase(prompt: *const libc::c_char, buffer: *mut libc::c_char, size: libc::size_t, flags: libc::c_int) -> *mut libc::c_char;
 }

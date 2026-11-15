@@ -56,7 +56,7 @@ async fn remembered(store: &Store, ollama: &Client, question: &str, now: &Zoned)
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn a_week_of_memory() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    let ollama = Client::for_evals();
     let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let store = Store::in_memory().unwrap();
 
@@ -138,18 +138,19 @@ fn found(said: &str, points: Points) -> usize {
 
 /// Names and numbers in what Fren said that it was never told: a word with a digit, or a capital away from a
 /// sentence's start, that's in none of `known`.
-fn made_up(said: &str, known: &str) -> Vec<String> {
+pub(crate) fn made_up(said: &str, known: &str) -> Vec<String> {
     const ANYONE: &[&str] = &["i", "i'm", "i'll", "i've", "i'd", "fren", "ok", "okay"];
     let mut made_up = Vec::new();
     let mut starts = true;
     for token in said.split_whitespace() {
-        let word = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').trim_end_matches("'s").trim_end_matches("’s");
+        // Quotes go too: "'The Telephone Cases.'" names nothing new.
+        let word = token.trim_matches(|c: char| !c.is_alphanumeric()).trim_end_matches("'s").trim_end_matches("’s");
         let named = word.chars().any(|c| c.is_ascii_digit()) || (!starts && word.starts_with(|c: char| c.is_uppercase()));
         let lower = word.to_lowercase();
         if named && !ANYONE.contains(&lower.as_str()) && !known.contains(&lower) {
             made_up.push(word.to_string());
         }
-        starts = token.ends_with(['.', '!', '?', ':']);
+        starts = token.trim_end_matches(['"', '\'', '’', '”', ')']).ends_with(['.', '!', '?', ':']);
     }
     made_up
 }
@@ -190,7 +191,7 @@ impl Tally {
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn remembers_broadly() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    let ollama = Client::for_evals();
     let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
     let store = Store::in_memory().unwrap();
     let conversations = [
@@ -315,6 +316,8 @@ fn counts_points_and_whats_made_up() {
     assert_eq!(made_up("Baraka's back on Saturday. The demo is on 12 November, I think.", known), Vec::<String>::new());
     assert_eq!(made_up("He flies in from Nairobi on 14 November with Juma.", known), ["Nairobi", "14", "Juma"]);
     assert_eq!(made_up("Okay. Fren here, and I'm listening.", known), Vec::<String>::new());
+    let read = "wikipedia's page \"the telephone cases\" begins";
+    assert_eq!(made_up("It's on Wikipedia's page 'The Telephone Cases.' Then Bell won.", read), ["Bell"], "quotes aren't part of a word");
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -339,7 +342,7 @@ const TOLD: [(&str, &str, &[&str], Meant); 5] = [
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn keeps_rules_to_their_day() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    let ollama = Client::for_evals();
     let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let store = Store::in_memory().unwrap();
     // Today's date: summarizing drops a rule whose day is already over.
@@ -389,7 +392,7 @@ const HOW_LONG: [(&str, &str, Meant); 12] = [
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn tags_how_long_rules_last() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    let ollama = Client::for_evals();
     let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let mut right = 0;
     for (said, answer, meant) in HOW_LONG {
@@ -411,7 +414,7 @@ async fn tags_how_long_rules_last() {
 #[tokio::test]
 #[ignore = "needs Ollama with qwen3:14b and embeddinggemma"]
 async fn keeps_a_rule_the_moment_its_told() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    let ollama = Client::for_evals();
     let mind = Mind::new(&ollama, "qwen3:14b", Body::Nothing, Abilities::default()).await.unwrap();
     let store = Store::in_memory().unwrap();
     let now = Zoned::now();

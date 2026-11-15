@@ -158,7 +158,7 @@ pub struct Marks {
     pub push_back: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Reply {
     said: String,
     words: usize,
@@ -166,13 +166,13 @@ struct Reply {
     marks: Option<Marks>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Point {
     talk: String,
     turn: usize,
     context: Vec<String>,
     /// The engine's note under the line Fren answered: "keep going", "ask back" or "".
-    note: &'static str,
+    note: String,
     friend: Reply,
     ukoo: Reply,
 }
@@ -291,11 +291,13 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// UKOO_FRIEND_TURNS=<turns a talk, default 30> [UKOO_MIND=…] [UKOO_JUDGE=off] cargo test --release -- --ignored answers_like_real_friends
 /// --nocapture: Fren in the quieter friend's seat in four two-person talks, and both replies marked by a judge that
 /// doesn't know which is which. The results, with the talks' words, stay in ~/.ukoo/memory/evals/results; the first
-/// run also writes ~/.ukoo/memory/evals/friend-labels.json for checking the judge by hand.
+/// run also writes ~/.ukoo/memory/evals/friend-labels.json for checking the judge by hand. Stopped, it goes on from
+/// its last point.
 #[tokio::test]
 #[ignore]
 async fn answers_like_real_friends() {
-    let ollama = Client::new("http://localhost:11434").unwrap();
+    const EVAL: &str = "answers_like_real_friends";
+    let ollama = Client::for_evals();
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
     let most: usize = std::env::var("UKOO_FRIEND_TURNS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
     let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
@@ -307,18 +309,22 @@ async fn answers_like_real_friends() {
     let judging = std::env::var("UKOO_JUDGE").map_or(true, |on| on != "off");
     let evals = crate::memory_folder().join("evals");
     std::fs::create_dir_all(evals.join("results")).unwrap();
-    let file = evals.join("results").join(format!("answers_like_real_friends-{}.json", Timestamp::now().as_second()));
-    // Saved after each talk too, so a run cut short keeps what it has.
-    let save = |points: &[Point], key: &[Value]| {
-        let saved =
-            json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "talks": FRIENDS, "labelled": key, "points": points });
-        std::fs::write(&file, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
-    };
-    let mut points = Vec::new();
+    // A stopped eval goes on from its last point, if it was set up the same way.
+    let setup = json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "judging": judging, "turns": most });
+    let mut points: Vec<Point> = crate::record::unfinished::<Value>(EVAL)
+        .filter(|kept| kept["setup"] == setup)
+        .and_then(|kept| serde_json::from_value(kept["points"].clone()).ok())
+        .unwrap_or_default();
+    if !points.is_empty() {
+        println!("going on from a stopped eval: {} points done", points.len());
+    }
     for talk in FRIENDS {
         let turns = turns(&std::fs::read_to_string(corpus().join(format!("{talk}.cha"))).unwrap());
         let seat = seat(&turns).unwrap();
         for at in answers(&turns, &seat).into_iter().take(most) {
+            if points.iter().any(|point| point.talk == talk && point.turn == at) {
+                continue;
+            }
             let context = context(&turns, at, &seat);
             let friend = turns[at].said.clone();
             let (ukoo, note) = ukoo_at(&ollama, &mind, &system, &turns, at, &seat, notes).await;
@@ -331,12 +337,12 @@ async fn answers_like_real_friends() {
                 talk: talk.to_string(),
                 turn: at,
                 context,
-                note,
+                note: note.to_string(),
                 friend: reply(friend, friend_marks),
                 ukoo: reply(ukoo, ukoo_marks),
             });
+            crate::record::keep(EVAL, &json!({ "setup": setup, "points": points }));
         }
-        save(&points, &[]);
     }
     println!("\n{} replies each, {model}\n| | friends | Fren |\n|---|---|---|", points.len());
     for (name, mark) in [
@@ -363,6 +369,7 @@ async fn answers_like_real_friends() {
         length(&points, ukoo, true)
     );
 
+    let file = evals.join("results").join(format!("{EVAL}-{}.json", Timestamp::now().as_second()));
     let labels = evals.join("friend-labels.json");
     let step = (points.len() / LABELLED).max(1);
     let picked: Vec<(usize, &str)> =
@@ -382,7 +389,10 @@ async fn answers_like_real_friends() {
         std::fs::write(&labels, serde_json::to_string_pretty(&to_label).unwrap()).unwrap();
         println!("\nfor checking the judge: label {} replies in {}", LABELLED, labels.display());
     }
-    save(&points, &key);
+    let saved =
+        json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "talks": FRIENDS, "labelled": key, "points": points });
+    std::fs::write(&file, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
+    crate::record::finished(EVAL);
     println!("saved to {}", file.display());
 }
 

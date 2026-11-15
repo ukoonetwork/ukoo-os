@@ -20,6 +20,8 @@ use crate::memory::upkeep::Summarized;
 /// What the page's status panel shows.
 pub(super) struct Status {
     pub(super) mind: String,
+    /// The installed models the page offers to switch the Mind to.
+    pub(super) minds: Vec<String>,
     pub(super) body: String,
     pub(super) voice: String,
     pub(super) voiced: bool,
@@ -34,6 +36,7 @@ impl Status {
             body: self.body.clone(),
             voice: self.voice.clone(),
             voiced: self.voiced,
+            minds: self.minds.clone(),
         });
         Ok(())
     }
@@ -92,6 +95,8 @@ pub(super) struct Screen {
     pub(super) shown: Arc<AtomicU64>,
     voiced: bool,
     spoke: Cell<bool>,
+    /// While Fren starts, the terminal's last line is redrawn (`draw_starting`), so a line printed wipes it first.
+    starting: Cell<bool>,
 }
 
 impl Screen {
@@ -105,6 +110,7 @@ impl Screen {
             shown: Arc::new(AtomicU64::new(0)),
             voiced,
             spoke: Cell::new(false),
+            starting: Cell::new(false),
         }
     }
 
@@ -122,13 +128,13 @@ impl Screen {
     }
 
     pub(super) fn line(&self, text: &str) {
-        println!("{text}");
+        println!("{}{text}", self.wipe());
     }
 
     pub(super) fn note(&self, text: &str) {
         let pad = " ".repeat(speaker_label(Speaker::Person).len() + 3);
         if self.color {
-            println!("\x1b[2m{pad}{text}\x1b[0m");
+            println!("{}\x1b[2m{pad}{text}\x1b[0m", self.wipe());
         } else {
             println!("{pad}{text}");
         }
@@ -154,6 +160,20 @@ impl Screen {
                 Err(e) => self.note(&format!("Memory upkeep failed: {e:#}")),
             }
         }
+    }
+
+    /// Whether the terminal can redraw a line: not when it's piped to a file.
+    pub(super) fn redraws(&self) -> bool {
+        self.color
+    }
+
+    /// While Fren starts, so lines printed wipe the starting line first.
+    pub(super) fn starting(&self, on: bool) {
+        self.starting.set(on && self.color);
+    }
+
+    fn wipe(&self) -> &'static str {
+        if self.starting.get() { "\r\x1b[2K" } else { "" }
     }
 
     pub(super) fn prompt(&self) {
@@ -218,6 +238,13 @@ impl Screen {
         self.to_page(ToClient::ReplyEnd);
         self.state(Face::Idle);
     }
+}
+
+/// Draws the starting line over the terminal's last line, as a note looks.
+pub(super) fn draw_starting(text: &str) {
+    let pad = " ".repeat(speaker_label(Speaker::Person).len() + 3);
+    print!("\r\x1b[2K\x1b[2m{pad}{text}\x1b[0m");
+    std::io::stdout().flush().ok();
 }
 
 /// "you" or the robot's name, padded to the same width so the lines line up.

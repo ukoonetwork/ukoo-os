@@ -27,8 +27,8 @@ pub(super) fn effects(actions: Vec<Skill>, sees: bool) -> Effects {
             Skill::Pace { speed } => effects.pace.push(*speed),
             Skill::Rule { rule, lasts } if !rule.trim().is_empty() => effects.rules.push((rule.trim().to_string(), *lasts)),
             Skill::Rule { .. } => {}
-            // Done already: answered from what was seen, or put on the face page.
-            Skill::Look { .. } | Skill::Show { .. } | Skill::Sketch { .. } => {}
+            // Done already: answered from what was seen or found, or put on the face page.
+            Skill::Look { .. } | Skill::Show { .. } | Skill::Sketch { .. } | Skill::Lookup { .. } => {}
             Skill::DriveTo { .. } | Skill::Drive { .. } | Skill::Turn { .. } | Skill::Stop {} | Skill::Scan {} => {}
         }
         if moves(&skill, sees) {

@@ -1,4 +1,4 @@
-//! One turn: recall, the Mind's reply as it's spoken, its checks, and the skills it carries out.
+//! One turn: what goes with their words (`notes`), the Mind's reply as it's spoken, its checks, and the skills it carries out.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -9,28 +9,27 @@ use serde_json::{Value, json};
 use ukoo_core::Message;
 use ukoo_core::contract;
 use ukoo_core::flourish::{self, Directions, Flourish, Flourishes};
+use ukoo_core::lookup;
 use ukoo_core::manners::{
     JUMPED_IN_WITHIN, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said, said_in, sentences,
 };
-use ukoo_core::research::{Raised, promises_news};
+use ukoo_core::research::promises_news;
 use ukoo_core::skills::{ShowKind, Skill, Switch, THE_CAMP, asks_a_question, asks_for_a_sketch, moves, nowhere, tidy_sketch};
 use ukoo_protocol::{Card, Shows, ToClient};
 
 use crate::audio::clauses::Clauses;
 use crate::audio::mouth::Mouth;
-use crate::body::eyes;
 use crate::body::guardian::{self, Claim};
 use crate::body::page;
-use crate::memory::plans::{NewPlan, State};
+use crate::memory::speech;
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Ruled};
-use crate::memory::{recall, research, speech};
-use crate::mind::{self, Reply};
+use crate::mind::Reply;
 use crate::talk::act::{self, Effects};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, remembered};
 use crate::talk::chatty;
-use crate::talk::coach::{self, Answer, Caught, Correction, Table};
-use crate::talk::quiet::opening_topic;
+use crate::talk::lookup::{Looked, answer_note, look_up, promises_a_lookup};
+use crate::talk::notes::{Under, Words, under_their_words};
 use crate::talk::screen::{Screen, clock};
 
 // What Fren says when it said it would do something and, asked again, still wouldn't.
@@ -38,7 +37,7 @@ const NOT_DOING: &str = "Actually, I'm not doing that.";
 
 /// One exchange: `said` is what the person said, and `line` the line Fren started that this answers, if any.
 pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, line: Option<Started>, chatty: bool) -> Result<Chose> {
-    let Parts { store, ollama, mind, rover, eyes, mouth, embedder, screen, trace, .. } = parts;
+    let Parts { store, ollama, mind, rover, eyes, lookups, mouth, embedder, screen, trace, .. } = parts;
     let (start, sound, unsure, said) = (said.start, said.sound.as_deref(), &said.unsure, said.text.trim());
     let nudged = line.as_ref().and_then(|line| line.plan);
     let now = Zoned::now();
@@ -55,7 +54,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     };
     // After a restart the history is rebuilt from memory: a reread once, then reused again.
     if seen.conversation != Some(conversation) {
+        // A paused reading isn't the conversation's: "read" with a link starts none, so its first question often does.
+        let aloud = seen.aloud.take();
         *seen = remembered(store, conversation, screen)?;
+        seen.aloud = aloud;
     }
     // Turns carried over from a talk under 2 hours ago mean it's still going: only a real break gets an opening.
     let opens = opens && seen.messages.is_empty();
@@ -95,72 +97,14 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     let whole = earlier.map(|earlier| format!("{earlier} {said}"));
     let said = whole.as_deref().unwrap_or(said);
 
-    let in_history = contract::remembered_in(&seen.messages[contract::history_start(&seen.messages)..]);
-    let request = recall::Request { current: Some(conversation), in_history: &in_history, ..recall::Request::new(said) };
-    let recall = recall::recall(store, ollama, embedder, &request, &now).await?;
-    if !recall.lines.is_empty() {
-        screen.note(&format!("remembered: {}", recall.lines.join(" | ")));
-    }
-    let fresh = seen
-        .look
-        .as_ref()
-        .filter(|look| look.at.elapsed() < eyes::FRESH_FOR)
-        .map(|look| contract::camera_note(&look.note, look.at.elapsed()));
-    // A new conversation begun with only a hello opens on something of Fren's own, the way a friend picks up where you
-    // left off. Words of their own stay theirs: told to follow those instead, the Mind tacked its topic on 6 times in 18.
-    // A rule for today sets the day apart: a topic from memory, or a fixed question, could break it.
-    let opening =
-        opens && chatty::is_hello(said) && store.last_conversation(Some(conversation))?.is_some() && !store.rules_for_today(at)?;
-    let topic = if opening { opening_topic(store, &now)? } else { None };
-    if let Some(topic) = topic.as_ref().filter(|_| std::env::var_os("UKOO_TRACE").is_some()) {
-        screen.note(&format!("trace: opening on \"{}\"", topic.text()));
-    }
-    // What Whisper wasn't sure of: the Mind checks a word that matters, the way a person says "Sorry, Wanjeku?".
-    if !unsure.is_empty() {
-        screen.note(&format!("unsure of: {}", unsure.join(", ")));
-    }
-    let unclear = contract::unsure(said, unsure);
-    let coached = coached(parts, seen, nudged, said, &now, conversation)?;
+    let words = Words { said, unsure, now: &now, conversation, opens, nudged, chatty };
+    let Under { recall, notes, follows, offered, looked_up } = under_their_words(parts, seen, words).await?;
     let asked_last = asked_in_a_row(&seen.messages) > 0;
-    // When to ask back, or only keep them going, is the engine's call: left to the talk rules, it asked far less often
-    // than the reference speaker and never only kept them going. An opening, a check of a word or a plan said back is enough already.
-    // A topic to follow or drop, or "anything new?", is the engine's to catch: the Mind has no skill for it.
-    let heard = if topic.is_some() { None } else { research::heard(store, said, seen.reading.as_ref(), at)? };
-    if let Some(done) = heard.as_ref().and_then(|heard| heard.done.as_deref()) {
-        screen.note(done);
-    }
-    // A story Fren told stays with the next turns, so "tell me more" gets the note instead of a guess.
-    let riding = if topic.is_none() && heard.is_none() { seen.reading.as_mut().and_then(Raised::this_turn) } else { None };
-    let note = (topic.is_none() && unclear.is_none() && heard.is_none() && coached.is_none())
-        .then(|| chatty::note(chatty, &seen.messages, said))
-        .flatten();
-    let time = contract::about_time(said).then(|| contract::time_note(&now));
-    let notes: Vec<String> = [
-        time,
-        fresh,
-        topic.as_ref().map(mind::opening),
-        unclear,
-        heard.as_ref().map(|heard| heard.note.clone()),
-        riding,
-        coached,
-        note.map(str::to_string),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let follows = heard.as_ref().is_some_and(|heard| heard.follows);
-    if let Some(chatty::Topic::Reading(reading)) = &topic {
-        seen.reading = Some(Raised::new(reading));
-    }
-    if let Some(raised) = heard.and_then(|heard| heard.raised) {
-        seen.reading = Some(raised);
-    }
     let asked = Message::user(contract::message(said, &recall.lines, (!notes.is_empty()).then(|| notes.join("\n")).as_deref()));
     let kept = Message::user(contract::message(said, &recall.lines, None));
     let mut messages =
         vec![Message::system(mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?))];
     let from = contract::history_start(&seen.messages);
-    seen.read_from = Some(from);
     messages.extend_from_slice(&seen.messages[from..]);
     messages.push(asked);
 
@@ -183,7 +127,55 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         screen.note("Fren said it would keep you posted, but nothing was set to follow: say \"keep me posted on …\", or `ukoo research follow <topic>`.");
     }
 
-    let mut changed = keep_its_word(parts, &messages, &mut reply, start).await?;
+    let mut changed = keep_its_word(parts, &messages, &mut reply, start, looked_up.is_some()).await?;
+    // After a lookup the answer is what was found: the camera's look, a picture nobody asked for, a rule, and another
+    // lookup, go.
+    if looked_up.is_some() {
+        let chose = reply.actions.len();
+        reply.actions.retain(|skill| lookup::keeps(skill, said));
+        changed |= reply.actions.len() != chose;
+    }
+    // Looked up already, it says it'll look again: asked once more, with what was found and that it has looked.
+    if let Some(note) = looked_up.as_deref().filter(|_| promises_a_lookup(&reply.say)) {
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        let again = contract::after_looking_up(&lookup::looked_already(note));
+        if !answer_again(parts, seen, &mut messages, &mut reply, again, (guarded, start), |skill| lookup::keeps(skill, said)).await? {
+            return talked_over(parts, seen, conversation, kept, &reply.actions);
+        }
+    }
+
+    // Chose to look something up: the engine looks, and the Mind answers again from what was found.
+    let subject = reply.actions.iter().find_map(|skill| match skill {
+        Skill::Lookup { query } => Some(query.clone()),
+        _ => None,
+    });
+    if let Some(subject) = subject {
+        let mut first = true;
+        reply.actions.retain(|skill| match skill {
+            Skill::Lookup { .. } => std::mem::take(&mut first),
+            skill => lookup::keeps(skill, said),
+        });
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        let fetched = match lookup::chosen(&subject, said) {
+            Some(asked) => look_up(store, lookups, screen, asked, conversation).await?,
+            None => Looked::not(lookup::kept_home(&subject)),
+        };
+        let found = answer_note(&reply.say, &fetched);
+        if let Some(riding) = fetched.riding {
+            seen.reading = Some(riding);
+        }
+        match found {
+            Some(found) => {
+                let found = contract::after_looking_up(&found);
+                if !answer_again(parts, seen, &mut messages, &mut reply, found, (guarded, start), |skill| lookup::keeps(skill, said))
+                    .await?
+                {
+                    return talked_over(parts, seen, conversation, kept, &reply.actions);
+                }
+            }
+            None => screen.note("It had answered already, and the lookup found nothing to add."),
+        }
+    }
 
     // Asked to look, it takes a photo and answers again from what it saw.
     let mut looked = None;
@@ -208,24 +200,12 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
                 None
             }
         };
-        messages.push(Message::assistant(reply.raw.clone()));
-        messages.push(Message::user(contract::after_looking(look.as_ref().map(|look| look.note.as_str()))));
-        screen.ukoo();
-        let mut answering = NoSecondQuestion::new(guarded);
-        let mut answer_repeating = NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat());
-        let Some((mut answer, answer_played)) =
-            speak(parts, &messages, start, &mut answering, &mut answer_repeating, &mut seen.flourishes).await?
-        else {
-            return talked_over(parts, seen, conversation, kept, &reply.actions);
-        };
-        screen.end_reply();
-        as_spoken(&mut answer, &answering, &answer_repeating, answer_played, screen);
-        reply.say = format!("{} {}", reply.say.trim(), answer.say.trim()).trim().to_string();
+        let saw = contract::after_looking(look.as_ref().map(|look| look.note.as_str()));
         // One look a turn: another would see the same.
-        reply.actions.extend(answer.actions.into_iter().filter(|skill| !matches!(skill, Skill::Look { .. })));
-        reply.problem = reply.problem.or(answer.problem);
-        reply.done = answer.done;
-        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        let keeps = |skill: &Skill| !matches!(skill, Skill::Look { .. });
+        if !answer_again(parts, seen, &mut messages, &mut reply, saw, (guarded, start), keeps).await? {
+            return talked_over(parts, seen, conversation, kept, &reply.actions);
+        }
         looked = look;
     }
 
@@ -349,98 +329,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         }
     }
     read_ahead(parts, seen, &now)?;
-    Ok(Chose { sleep, chatty, asked: question })
-}
-
-/// What the coach makes of their words: an answer to a plan Fren just brought up, a change to one just set, the time
-/// for a reminder asked without one, or a new plan. The note tells the Mind what was decided, so it says so.
-fn coached(parts: Parts<'_>, seen: &mut Seen, nudged: Option<i64>, said: &str, now: &Zoned, conversation: i64) -> Result<Option<String>> {
-    let Parts { store, screen, .. } = parts;
-    let at = now.timestamp().as_second();
-    let when = |time: &Zoned, deadline: bool| contract::when(time, now, deadline);
-    if let Some(plan) = nudged.map(|id| store.plan(id)).transpose()?.flatten() {
-        let note = match coach::answer(said, now) {
-            Answer::Done => {
-                store.close_plan(plan.id, State::Done, at)?;
-                screen.note(&format!("Plan p{}: done.", plan.id));
-                None
-            }
-            Answer::Later(time) => {
-                store.move_plan(plan.id, time.timestamp().as_second())?;
-                screen.note(&format!("Plan p{}: put off, now {}.", plan.id, when(&time, plan.deadline)));
-                Some(contract::plan_moved(&when(&time, plan.deadline)))
-            }
-            Answer::No if plan.pushed => {
-                store.close_plan(plan.id, State::Dropped, at)?;
-                screen.note(&format!("Plan p{}: dropped after a second no.", plan.id));
-                Some(contract::LET_GO.to_string())
-            }
-            Answer::No => {
-                store.pushed(plan.id)?;
-                Some(contract::PUSH_ONCE.to_string())
-            }
-            Answer::Drop => {
-                store.close_plan(plan.id, State::Dropped, at)?;
-                screen.note(&format!("Plan p{}: dropped.", plan.id));
-                Some(contract::PLAN_DROPPED.to_string())
-            }
-            Answer::Other => None,
-        };
-        // Brought up and answered, it's no longer the plan just set.
-        seen.table = None;
-        return Ok(note);
-    }
-    let settled = |id: Option<i64>| -> Result<bool> {
-        Ok(id.map(|id| store.plan(id)).transpose()?.flatten().is_some_and(|plan| !matches!(plan.state, State::Waiting | State::Raised)))
-    };
-    if let Some(table) = seen.table.take().filter(|table| table.still_on(at))
-        && !settled(table.plan)?
-    {
-        match (table.plan, coach::correction(said, now)) {
-            (Some(id), Some(Correction::Move(time))) => {
-                store.move_plan(id, time.timestamp().as_second())?;
-                screen.note(&format!("Plan p{id}: now {}.", when(&time, false)));
-                seen.table = Some(Table { since: at, ..table });
-                return Ok(Some(contract::plan_moved(&when(&time, false))));
-            }
-            (Some(id), Some(Correction::Drop)) => {
-                store.forget_plan(id)?;
-                screen.note(&format!("Plan p{id}: forgotten."));
-                return Ok(Some(contract::PLAN_DROPPED.to_string()));
-            }
-            // The time for a reminder they asked for without one.
-            (None, Some(Correction::Move(time))) => {
-                let plan = NewPlan {
-                    conversation,
-                    said: &table.said,
-                    asked: true,
-                    due_at: time.timestamp().as_second(),
-                    deadline: false,
-                    now: at,
-                };
-                let id = store.add_plan(&plan)?;
-                screen.note(&format!("Plan p{id}: {}, as asked.", when(&time, false)));
-                seen.table = Some(Table { plan: Some(id), said: table.said, since: at });
-                return Ok(Some(contract::plan_set(&when(&time, false), true)));
-            }
-            (None, Some(Correction::Drop)) => return Ok(None),
-            (_, None) => seen.table = Some(table),
-        }
-    }
-    Ok(match coach::catch(said, now) {
-        Some(Caught::Plan { at: time, asked, by }) => {
-            let id = store.add_plan(&NewPlan { conversation, said, asked, due_at: time.timestamp().as_second(), deadline: by, now: at })?;
-            let how = if asked { "as asked" } else { "said in passing" };
-            screen.note(&format!("Plan p{id}: {}, {how}. \"No, 7\" moves it and \"forget that\" drops it.", when(&time, by)));
-            seen.table = Some(Table { plan: Some(id), said: said.to_string(), since: at });
-            Some(contract::plan_set(&when(&time, by), asked))
-        }
-        Some(Caught::NoTime { repeats }) => {
-            seen.table = Some(Table { plan: None, said: said.to_string(), since: at });
-            Some(if repeats { contract::ONCE_ONLY } else { contract::ASK_WHEN }.to_string())
-        }
-        None => None,
-    })
+    Ok(Chose { sleep, chatty, asked: question, offered })
 }
 
 /// Streams a reply to the screen and the voice as it's written; none when someone talks over it. A laugh or a sigh it
@@ -555,7 +444,7 @@ pub(super) async fn show(parts: Parts<'_>, kind: ShowKind, query: Option<&str>) 
         })
     };
     if query.is_some_and(asks_a_question) && kind != ShowKind::Camera {
-        return Err("I can only show pictures and maps, not look things up.".into());
+        return Err("I can only show pictures and maps.".into());
     }
     if kind == ShowKind::Map && rover.is_none() && query.is_some_and(nowhere) {
         return Err("I don't know where we are, so I can't put us on a map.".into());
@@ -599,14 +488,50 @@ pub(super) async fn show(parts: Parts<'_>, kind: ShowKind, query: Option<&str>) 
     Ok(what)
 }
 
+/// What a look saw or a lookup found goes to the Mind under its first reply, and its answer is spoken after it: the reply
+/// takes the answer's words, and the answer's skills that `keeps` lets through. False when they started talking.
+async fn answer_again(
+    parts: Parts<'_>,
+    seen: &mut Seen,
+    messages: &mut Vec<Message>,
+    reply: &mut Reply,
+    found: String,
+    (guarded, start): (bool, Instant),
+    keeps: impl Fn(&Skill) -> bool,
+) -> Result<bool> {
+    let screen = parts.screen;
+    messages.push(Message::assistant(reply.raw.clone()));
+    messages.push(Message::user(found));
+    screen.ukoo();
+    let mut asking = NoSecondQuestion::new(guarded);
+    let mut repeating = NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat());
+    let Some((mut answer, played)) = speak(parts, messages, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+        return Ok(false);
+    };
+    screen.end_reply();
+    as_spoken(&mut answer, &asking, &repeating, played, screen);
+    reply.say = format!("{} {}", reply.say.trim(), answer.say.trim()).trim().to_string();
+    reply.actions.extend(answer.actions.into_iter().filter(|skill| keeps(skill)));
+    reply.problem = reply.problem.take().or(answer.problem);
+    reply.done = answer.done;
+    reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+    Ok(true)
+}
+
 /// Said it would, and didn't: asked once more, so what it said happens, or it says it won't. Saying it's stopping is
 /// enough, since stopping is always safe. Whether the reply changed.
-async fn keep_its_word(parts: Parts<'_>, messages: &[Message], reply: &mut Reply, start: Instant) -> Result<bool> {
+async fn keep_its_word(parts: Parts<'_>, messages: &[Message], reply: &mut Reply, start: Instant, looked_up: bool) -> Result<bool> {
     let Parts { ollama, mind, rover, eyes, screen, .. } = parts;
-    let checked: Vec<Claim> = [(Claim::Moving, rover.is_some()), (Claim::Stopping, rover.is_some()), (Claim::Looking, eyes.is_some())]
-        .into_iter()
-        .filter_map(|(claim, on)| on.then_some(claim))
-        .collect();
+    let looks_up = reply.actions.iter().any(|skill| Claim::LookingUp.kept_by(skill));
+    // After a lookup, "let me look" is about what was looked up, not the camera.
+    let looks = eyes.is_some() && !looked_up && !looks_up;
+    // Once the engine has looked it up, "let me look that up" asks for nothing more.
+    let online = mind.contract.offered().contains(&"lookup") && !looked_up;
+    let checked: Vec<Claim> =
+        [(Claim::Moving, rover.is_some()), (Claim::Stopping, rover.is_some()), (Claim::Looking, looks), (Claim::LookingUp, online)]
+            .into_iter()
+            .filter_map(|(claim, on)| on.then_some(claim))
+            .collect();
     match guardian::unkept(&reply.say, &reply.actions, &mind.contract.places(), &checked) {
         Some(Claim::Stopping) => reply.actions.push(Skill::Stop {}),
         Some(claim) => {
@@ -614,8 +539,9 @@ async fn keep_its_word(parts: Parts<'_>, messages: &[Message], reply: &mut Reply
             let mut again = messages.to_vec();
             again.push(Message::assistant(reply.raw.clone()));
             again.push(Message::user(contract::unkept(claim.doing())));
-            let kept: Vec<Skill> =
-                mind.reply(ollama, &again, start, |_| {}).await?.actions.into_iter().filter(|skill| claim.kept_by(skill)).collect();
+            // "Let me look" can mean the internet as well as the camera.
+            let keeps = |skill: &Skill| claim.kept_by(skill) || (claim == Claim::Looking && online && Claim::LookingUp.kept_by(skill));
+            let kept: Vec<Skill> = mind.reply(ollama, &again, start, |_| {}).await?.actions.into_iter().filter(keeps).collect();
             if kept.is_empty() {
                 say_after(parts, NOT_DOING);
                 reply.say = format!("{} {NOT_DOING}", reply.say.trim());
@@ -646,11 +572,10 @@ fn check_moves(parts: Parts<'_>, reply: &mut Reply, sees: bool) -> bool {
     if !moving.is_empty()
         && let Err(refusal) = rover.check(&moving)
     {
-        let refused: Vec<String> = moving.iter().map(ToString::to_string).collect();
+        let refused: Vec<String> = guardian::refuse(&mut reply.actions, sees).iter().map(ToString::to_string).collect();
         screen.note(&format!("The Guardian refused: {}", refused.join(", ")));
         say_after(parts, &refusal);
         reply.say = format!("{} {refusal}", reply.say.trim());
-        reply.actions.retain(|skill| !moves(skill, sees));
         changed = true;
     }
     changed
@@ -738,14 +663,10 @@ pub(super) fn keep_what_was_said(store: &Store, seen: &mut Seen, mouth: &Mouth) 
     Ok(true)
 }
 
-/// When the next reply's history would start later than the one the Mind last read, Ollama would read the whole prompt
-/// again then. It's read now instead, while they talk.
-pub(super) fn read_ahead(parts: Parts<'_>, seen: &mut Seen, now: &Zoned) -> Result<()> {
+/// Has Ollama read the next reply's prompt now, while they talk, so the reply reads only what's new. After every turn:
+/// qwen3's template marks only the newest line "/no_think", so the next prompt stops matching the last one at that line.
+pub(super) fn read_ahead(parts: Parts<'_>, seen: &Seen, now: &Zoned) -> Result<()> {
     let from = contract::history_start(&seen.messages);
-    if seen.read_from == Some(from) {
-        return Ok(());
-    }
-    seen.read_from = Some(from);
     let Parts { store, ollama, mind, .. } = parts;
     let system = mind.contract.system_prompt(now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
     let (model, messages, opts) = mind.read_ahead(system, &seen.messages[from..]);

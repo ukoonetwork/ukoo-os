@@ -63,6 +63,10 @@ pub enum Skill {
         topic: String,
         ideas: Vec<String>,
     },
+    /// Looked up online during the turn, in Wikipedia and the news, before the Mind answers from what was found.
+    Lookup {
+        query: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -546,6 +550,15 @@ mod tests {
         assert_eq!(reply.actions[0].to_string(), r#"sketch Balcony garden ["Three pots","Six hours of sun"]"#);
         assert!(!moves(&reply.actions[0], false));
         assert!(parse(r#"{"say": "", "do": [{"skill": "sketch", "topic": "Garden"}]}"#, &[]).is_err(), "no ideas");
+    }
+
+    #[test]
+    fn a_lookup_is_frens_own_and_keeps_its_query() {
+        let reply = parse(r#"{"say": "Let me look that up.", "do": [{"skill": "lookup", "query": "physical AI"}]}"#, &[]).unwrap();
+        assert!(matches!(&reply.actions[..], [Skill::Lookup { query }] if query == "physical AI"));
+        assert_eq!(reply.actions[0].to_string(), "lookup physical AI");
+        assert!(!moves(&reply.actions[0], false));
+        assert!(parse(r#"{"say": "", "do": [{"skill": "lookup"}]}"#, &[]).is_err(), "no query");
     }
 
     #[test]

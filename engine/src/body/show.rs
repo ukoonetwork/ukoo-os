@@ -1,39 +1,103 @@
 //! What Fren puts on the face page: a picture of something, from Wikipedia, or a map of a place, from OpenStreetMap.
 //! Looking one up sends what was asked for to Wikipedia or OpenStreetMap; nothing else of the conversation leaves the
-//! computer. The camp's map comes from the rover, and the camera's photo from the eyes.
+//! computer. The camp's map comes from the rover, and the camera's photo from the eyes. A lookup reads a Wikipedia page's
+//! opening here too.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use ukoo_core::lookup::Page;
 use ukoo_protocol::{Card, Shows};
 
 // Both services ask callers to say who they are.
-const USER_AGENT: &str = "Ukoo-OS/0.1 (Fren, a robot; https://github.com/ukoonetwork/ukoo-os)";
+const USER_AGENT: &str = "Ukoo-OS/0.1 (Fren, a robot)";
+// Bing and the news sites get what any browser could send, nothing about whose computer asks.
+const PLAIN_AGENT: &str = "Mozilla/5.0";
 const WIKIPEDIA: &str = "https://en.wikipedia.org";
 const NOMINATIM: &str = "https://nominatim.openstreetmap.org";
 // The page's map is 512 pixels across: two of OpenStreetMap's tiles.
 const MAP_TILES: f64 = 2.0;
 // Wikimedia keeps copies of each picture at set widths; 960 fills the card, where an original can run to megabytes.
 const WIDTH: &str = "960";
+// Anything bigger isn't an article's page.
+const MOST_BYTES: u64 = 4_000_000;
+// A paragraph or two: about 200 tokens of the Mind's 4,096.
+const INTRO_CHARS: &str = "800";
 
 pub struct Lookups {
     http: reqwest::Client,
+    news: reqwest::Client,
 }
 
 impl Lookups {
     pub fn new() -> Result<Self> {
         let http = reqwest::Client::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(6)).build()?;
-        Ok(Self { http })
+        let stays_out = reqwest::redirect::Policy::custom(|attempt| match attempt.previous().len() {
+            10.. => attempt.error("too many redirects"),
+            _ if public(attempt.url()) => attempt.follow(),
+            _ => attempt.stop(),
+        });
+        let news = reqwest::Client::builder().user_agent(PLAIN_AGENT).timeout(Duration::from_secs(6)).redirect(stays_out).build()?;
+        Ok(Self { http, news })
     }
 
-    /// The same client for research mode's reading, so both say who they are the same way.
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.http
+    /// Lookups that fail at once, so whole turns that look something up run in tests with no network.
+    #[cfg(test)]
+    pub fn unreachable() -> Result<Self> {
+        // Nothing listens on port 9, as with the scripted Mind's client.
+        let client = || -> Result<reqwest::Client> {
+            Ok(reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9")?).timeout(Duration::from_secs(1)).build()?)
+        };
+        Ok(Self { http: client()?, news: client()? })
+    }
+
+    /// Research mode's client, for the news feed and the pages it links to: it says nothing about who asks, and a
+    /// redirect to this computer or the local network goes no further.
+    pub(crate) fn news(&self) -> &reqwest::Client {
+        &self.news
+    }
+
+    /// A web page's HTML, for its words: research mode's stories and pages read aloud, through the news client. Anything
+    /// else, bigger than an article's page, or on this computer or the local network, is refused.
+    pub async fn page(&self, link: &str) -> Result<String> {
+        let link = reqwest::Url::parse(link).ok().filter(public).context("it isn't a page on the internet")?;
+        let page = self.news.get(link).send().await?.error_for_status()?;
+        let html =
+            page.headers().get(reqwest::header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).is_some_and(|kind| kind.contains("html"));
+        anyhow::ensure!(html, "it isn't a web page");
+        anyhow::ensure!(page.content_length().is_none_or(|bytes| bytes <= MOST_BYTES), "it's too big to be an article");
+        Ok(page.text().await?)
     }
 
     async fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<Value> {
         Ok(self.http.get(url).query(query).send().await?.error_for_status()?.json().await?)
+    }
+
+    /// The opening of the Wikipedia page that best matches `query`, found and read in one request, since Wikipedia
+    /// limits how often a caller that gives no contact may ask. None when no page matches.
+    pub async fn intro(&self, query: &str) -> Result<Option<Page>> {
+        let found = self
+            .get(
+                &format!("{WIKIPEDIA}/w/api.php"),
+                &[
+                    ("action", "query"),
+                    ("format", "json"),
+                    ("formatversion", "2"),
+                    ("generator", "search"),
+                    ("gsrsearch", query),
+                    ("gsrlimit", "3"),
+                    ("prop", "extracts|info|pageprops"),
+                    ("inprop", "url"),
+                    ("ppprop", "disambiguation"),
+                    ("exintro", "1"),
+                    ("explaintext", "1"),
+                    ("exchars", INTRO_CHARS),
+                ],
+            )
+            .await?;
+        Ok(intro(&found))
     }
 
     /// The main picture of the Wikipedia page that best matches `query`, as a card for the face page. A drawing (the
@@ -41,11 +105,10 @@ impl Lookups {
     pub async fn picture(&self, query: &str) -> Result<Card> {
         let found = self.get(&format!("{WIKIPEDIA}/w/rest.php/v1/search/page"), &[("q", query), ("limit", "1")]).await?;
         let key = found["pages"][0]["key"].as_str().context("no page")?;
-        let page = self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/summary/{key}"), &[]).await?;
+        let page = self.get(page_url("summary", key)?.as_str(), &[]).await?;
         let image = match lead_image(&page) {
             Some(image) => image,
-            None => first_photo(&self.get(&format!("{WIKIPEDIA}/api/rest_v1/page/media-list/{key}"), &[]).await?)
-                .context("its page has no photo")?,
+            None => first_photo(&self.get(page_url("media-list", key)?.as_str(), &[]).await?).context("its page has no photo")?,
         };
         Ok(picture_card(&page, &image))
     }
@@ -54,6 +117,53 @@ impl Lookups {
     pub async fn place(&self, query: &str) -> Result<Card> {
         let found = self.get(&format!("{NOMINATIM}/search"), &[("q", query), ("format", "jsonv2"), ("limit", "1")]).await?;
         map_card(&found[0]).context("no such place")
+    }
+}
+
+/// The best page a search found that isn't a list of pages sharing a name ("Bees Make Honey" is a band and a film), with
+/// its opening: none when it found none, or the page opens with nothing to read.
+fn intro(found: &Value) -> Option<Page> {
+    let page = found["query"]["pages"]
+        .as_array()?
+        .iter()
+        .filter(|page| page["pageprops"].get("disambiguation").is_none())
+        .min_by_key(|page| page["index"].as_u64().unwrap_or(u64::MAX))?;
+    let intro = page["extract"].as_str()?.trim();
+    (!intro.is_empty()).then(|| Page { title: text(&page["title"]), intro: intro.to_string(), link: text(&page["fullurl"]) })
+}
+
+/// Wikipedia's address for one of a page's `parts`, its name escaped: "AC/DC" and "What?" are page names too.
+fn page_url(part: &str, key: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(WIKIPEDIA)?;
+    url.path_segments_mut().ok().context("Wikipedia's address takes no path")?.extend(["api", "rest_v1", "page", part, key]);
+    Ok(url)
+}
+
+/// Whether a link goes out to the internet rather than to this computer or the local network: a news feed's links are
+/// written by strangers. A public name that resolves to a local address isn't caught here.
+pub(crate) fn public(url: &reqwest::Url) -> bool {
+    let local = |ip: IpAddr| match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            // 100.64.0.0/10 is shared space: carrier networks and Tailscale.
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || (a == 100 && b & 0xc0 == 64)
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    let Some(host) = url.host_str().filter(|_| matches!(url.scheme(), "http" | "https")) else {
+        return false;
+    };
+    match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        Ok(ip) => !local(ip.to_canonical()),
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            !(name == "localhost" || [".localhost", ".local", ".internal", ".lan", ".home.arpa"].iter().any(|end| name.ends_with(end)))
+        }
     }
 }
 
@@ -128,6 +238,62 @@ fn zoom_for(bounds: &[f64], lat: f64) -> u8 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_a_page_s_opening() {
+        let found = json!({
+            "batchcomplete": true,
+            "query": { "pages": [
+                { "index": 3, "title": "Recycling", "extract": "Recycling is…", "fullurl": "https://en.wikipedia.org/wiki/Recycling" },
+                {
+                    "index": 2,
+                    "title": "Battery recycling",
+                    "extract": " Battery recycling is a recycling activity... ",
+                    "fullurl": "https://en.wikipedia.org/wiki/Battery_recycling"
+                },
+                { "index": 1, "title": "Batteries (disambiguation)", "extract": "Batteries may refer to:", "pageprops": { "disambiguation": "" } }
+            ]}
+        });
+        assert_eq!(
+            intro(&found),
+            Some(Page {
+                title: "Battery recycling".into(),
+                intro: "Battery recycling is a recycling activity...".into(),
+                link: "https://en.wikipedia.org/wiki/Battery_recycling".into()
+            })
+        );
+        assert_eq!(intro(&json!({ "batchcomplete": true })), None, "no page matched");
+        assert_eq!(intro(&json!({ "query": { "pages": [{ "title": "Empty", "extract": "" }] } })), None);
+    }
+
+    #[test]
+    fn escapes_page_names() {
+        assert_eq!(page_url("summary", "AC/DC").unwrap().as_str(), "https://en.wikipedia.org/api/rest_v1/page/summary/AC%2FDC");
+        assert_eq!(page_url("media-list", "What?").unwrap().as_str(), "https://en.wikipedia.org/api/rest_v1/page/media-list/What%3F");
+    }
+
+    #[test]
+    fn follows_links_out_to_the_internet_only() {
+        let public = |link: &str| public(&reqwest::Url::parse(link).unwrap());
+        assert!(public("https://www.bbc.co.uk/news/articles/c1"));
+        assert!(public("http://93.184.216.34/page"));
+        for local in [
+            "http://localhost:7700/",
+            "http://127.0.0.1/",
+            "http://2130706433/",
+            "http://192.168.1.1/admin",
+            "http://10.0.0.5/",
+            "http://169.254.169.254/latest",
+            "http://100.100.100.100/",
+            "http://[::1]:7700/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[fd00::1]/",
+            "http://printer.local/",
+            "file:///etc/passwd",
+        ] {
+            assert!(!public(local), "{local}");
+        }
+    }
 
     #[test]
     fn fits_the_map_to_the_place() {

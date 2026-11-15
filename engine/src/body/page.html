@@ -67,6 +67,9 @@
   dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: 10px 12px; font-size: 13.5px; }
   dt { font: 10px/1.9 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
   dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+  #minds { max-width: 100%; padding: 0 0 2px; border: 0; border-bottom: 1px solid var(--faint); background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+  #minds option { background: var(--bg); color: var(--ink); }
+  #minds:disabled { opacity: .5; cursor: progress; }
   .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
   .metric { background: var(--bg); padding: 12px 14px; }
   .metric small { display: block; font: 9.5px/1.6 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
@@ -100,6 +103,8 @@
   body[data-face="asleep"] #state::before { opacity: .3; box-shadow: none; }
   body[data-face="listening"] #state::before { animation: breathe 2.6s ease-in-out infinite; }
   #hint { margin: 0; min-height: 1.5em; font-size: 13.5px; color: var(--faint); }
+  #progress { width: 180px; height: 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  #progress i { display: block; width: 0; height: 100%; background: var(--light); box-shadow: 0 0 10px 1px rgba(255, 190, 110, .6); transition: width 1s linear; }
 
   /* Captions: what was heard, then Fren's words as they come */
   .captions { width: min(760px, 100%); min-height: 7.5em; padding: 18px var(--gutter) 6px; text-align: center; transition: opacity .8s; }
@@ -262,6 +267,7 @@
     </section>
     <div class="readout">
       <div id="state">connecting</div>
+      <div id="progress" role="progressbar" aria-label="Starting" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
       <p id="hint"></p>
     </div>
     <div class="captions" id="captions" aria-live="polite">
@@ -301,7 +307,9 @@
     thinking: "", looking: "The camera is on for a moment.", speaking: "Esc stops it.", calling: "Fren wants your attention.",
     asleep: "Nothing is heard or kept until you press Talk.",
   };
-  let socket, reply = null, voiced = false, stale;
+  // While Fren starts, the field stays asleep and the readout says what it's doing and about how long is left.
+  const STEPS = { memory: "opening memory", voice: "loading voice and hearing", summaries: "summarizing earlier talks", mind: "loading the Mind" };
+  let socket, reply = null, voiced = false, stale, starting = null;
 
   function remember(key, value) {
     try { value === undefined ? (value = localStorage.getItem(key)) : localStorage.setItem(key, value); } catch { return null; }
@@ -330,15 +338,33 @@
   const FIELD = { looking: "thinking", calling: "listening" };
   function setState(state) {
     face.state = state;
-    document.body.dataset.face = state;
-    $("field").dataset.state = FIELD[state] ?? state;
-    $("state").textContent = labels[state] ?? state;
-    $("hint").textContent = (state === "idle" && !voiced) ? "Type below to talk to Fren." : hints[state] ?? "";
+    const shown = starting ? "asleep" : state;
+    document.body.dataset.face = shown;
+    $("field").dataset.state = FIELD[shown] ?? shown;
+    $("state").textContent = starting ? "Starting" : labels[state] ?? state;
+    $("hint").textContent = starting ? `Ready in about ${Math.max(1, Math.round(starting.left_ms / 1000))} s · ${STEPS[starting.step] ?? "starting"}`
+      : (state === "idle" && !voiced) ? "Type below to talk to Fren." : hints[state] ?? "";
     const speaking = state === "speaking";
     $("talk").setAttribute("aria-label", speaking ? "Stop Fren talking" : "Talk to Fren");
     $("talk").title = speaking ? "Stop (Esc)" : voiced ? "Talk (Space)" : "Voice is off: start Fren with ukoo talk";
-    $("talk").disabled = !speaking && !voiced;
+    $("talk").disabled = !!starting || (!speaking && !voiced);
     if (state === "asleep") dim();
+  }
+
+  // The bar fills as the time so far over itself and the time left, easing to each new second.
+  function showStarting(event) {
+    starting = event;
+    const done = Math.round(100 * event.took_ms / Math.max(1, event.took_ms + event.left_ms));
+    $("progress").hidden = false;
+    $("progress").setAttribute("aria-valuenow", done);
+    $("progress").firstElementChild.style.width = `${done}%`;
+    setState(face.state);
+  }
+  function endStarting() {
+    starting = null;
+    $("progress").hidden = true;
+    $("progress").firstElementChild.style.width = "0";
+    setState(face.state);
   }
 
   function dim() { $("captions").classList.add("stale"); }
@@ -585,6 +611,17 @@
   }
 
   const secs = (ms) => (ms == null ? "–" : `${(ms / 1000).toFixed(2)} s`);
+  // With other Minds installed, the Mind is a menu; the next status sets it again, switched or not.
+  function showMind(mind, minds) {
+    if (minds.length < 2) { $("mind").textContent = mind; return; }
+    const tagged = (name) => (name.includes(":") ? name : `${name}:latest`);
+    const names = minds.some((name) => tagged(name) === tagged(mind)) ? minds : [mind, ...minds];
+    const menu = Object.assign(document.createElement("select"), { id: "minds", title: "Switches until Fren restarts" });
+    menu.setAttribute("aria-label", "Mind");
+    for (const name of names) menu.add(new Option(name, name, false, tagged(name) === tagged(mind)));
+    menu.addEventListener("change", () => { menu.disabled = true; send({ type: "mind", name: menu.value }); });
+    $("mind").replaceChildren(menu);
+  }
   function show(event) {
     switch (event.type) {
       case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
@@ -607,8 +644,10 @@
         break;
       case "reply_end": reply = null; clearTimeout(stale); stale = setTimeout(dim, 14000); break;
       case "note": addActivity(event.text); break;
+      case "starting": showStarting(event); break;
+      case "started": endStarting(); break;
       case "status":
-        $("mind").textContent = event.mind;
+        showMind(event.mind, event.minds ?? []);
         $("memory").textContent = event.memory;
         $("body").textContent = event.body;
         $("voice").textContent = event.voice;
@@ -636,6 +675,7 @@
     socket.onclose = () => {
       document.body.classList.add("offline");
       $("link").textContent = "offline";
+      endStarting();
       setState("asleep");
       $("hint").textContent = "Fren isn't running. Start it with ukoo talk.";
       setTimeout(connect, 1500);

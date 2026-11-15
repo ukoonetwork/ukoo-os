@@ -14,9 +14,9 @@ use tokio::sync::futures::Notified;
 use ukoo_core::flourish::Flourish;
 use ukoo_core::skills::Speed;
 
-use crate::audio::clauses::{for_kokoro, speakable};
+use crate::audio::clauses::{at_dashes, for_kokoro, speakable};
 use crate::audio::sounds;
-use crate::audio::voices::Voice;
+use crate::audio::voices::{Voice, starts_at};
 
 // A little under Kokoro's normal pace, which people found fast; the pace skill moves it a step at a time.
 pub(crate) const SPEED: f32 = 0.9;
@@ -287,9 +287,14 @@ impl Mouth {
                 // Under the marks' lock, so a stop can't let stale words through, and so a change of pace finds each
                 // clause either queued or waiting, never both or neither.
                 let mut marks = making.marks.lock().unwrap();
-                if let Some(samples) = samples
+                if let Some(mut samples) = samples
                     && current()
                 {
+                    // With nothing left to play, the silence a clause starts with would only delay it.
+                    if clause.is_some() && making.unplayed.load(Ordering::SeqCst) == 0 {
+                        let from = starts_at(&samples, rate);
+                        samples.drain(..from);
+                    }
                     queue(&making, &mut marks, &if loud { louder(samples) } else { samples }, clause);
                 }
                 making.waiting.lock().unwrap().pop_front();
@@ -303,17 +308,26 @@ impl Mouth {
 
     /// Speaks a clause once the ones before it are done.
     pub fn say(&self, clause: &str) {
-        let clause = speakable(clause);
-        if !clause.is_empty() && !self.shared.muted.load(Ordering::SeqCst) {
-            self.send(Sound::Words(clause));
-        }
+        self.speak(clause, false);
     }
 
     /// Speaks a clause louder, to get someone's attention.
     pub fn say_loud(&self, clause: &str) {
+        self.speak(clause, true);
+    }
+
+    /// A clause's words, with a pause and a bip where a dash parts them; like a laugh, a change of pace leaves them out.
+    fn speak(&self, clause: &str, loud: bool) {
+        if self.shared.muted.load(Ordering::SeqCst) {
+            return;
+        }
         let clause = speakable(clause);
-        if !clause.is_empty() && !self.shared.muted.load(Ordering::SeqCst) {
-            self.send(Sound::Loud(clause));
+        for (n, words) in at_dashes(&clause).into_iter().enumerate() {
+            if n > 0 {
+                self.play(sounds::dash(self.rate));
+            }
+            let words = words.to_string();
+            self.send(if loud { Sound::Loud(words) } else { Sound::Words(words) });
         }
     }
 
@@ -396,6 +410,13 @@ impl Mouth {
 
     pub fn speed(&self) -> f32 {
         f32::from_bits(self.shared.speed.load(Ordering::SeqCst))
+    }
+
+    /// How long what's queued takes to play, and how many clauses are still being made: a reading hands over its next
+    /// piece as this runs low.
+    pub fn queued(&self) -> (Duration, usize) {
+        let unplayed = self.shared.unplayed.load(Ordering::SeqCst) as u64;
+        (Duration::from_millis(unplayed * 1000 / u64::from(self.rate)), self.shared.making.load(Ordering::SeqCst))
     }
 
     /// Whether anything is being said or is about to be.
@@ -649,169 +670,5 @@ mod tests {
         assert_eq!(shared.audio.lock().unwrap().len(), PIECE * 2 + 5);
         assert_eq!(shared.unplayed.load(Ordering::SeqCst), PIECE * 2 + 5, "busy() sees it without the lock");
         assert_eq!((marks.queued, marks.clauses[0].0), ((PIECE * 2 + 5) as u64, 0));
-    }
-}
-
-#[cfg(test)]
-mod speed {
-    use super::*;
-
-    use std::path::PathBuf;
-
-    const CALLS: &[&str] = &["Hey Fren.", "Hey Fren?", "Hey Fren!", "Hey, Fren.", "Oh, hey Fren.", "Hey Fren, listen.", "Okay, hey Fren."];
-    const STOP: &[&str] = &["Stop.", "Stop!", "Stop?", "Please stop.", "Okay, stop.", "Stop, stop.", "No, stop."];
-    // Words that sound close, so the detector learns where the line is.
-    const NEAR: &[&str] = &[
-        "My friend.",
-        "A friend of mine.",
-        "Hey Fred.",
-        "Hey Fran.",
-        "Hey there.",
-        "Hey, Ben.",
-        "French.",
-        "Fresh.",
-        "Hey, then.",
-        "Hey Frank.",
-        "Top.",
-        "Shop.",
-        "Step.",
-        "Spot.",
-        "Stuff.",
-        "Stomp.",
-        "Stock.",
-        "Stoop.",
-        "Hop.",
-        "Sock.",
-        "Drop.",
-        "Store.",
-    ];
-    const OTHER: &[&str] = &[
-        "What's the weather like today?",
-        "Can you tell me a joke?",
-        "I'm going to make some tea.",
-        "Turn the lights on, please.",
-        "How was your day?",
-        "I need to call my mum later.",
-        "What time is it?",
-        "Let's go to the kitchen.",
-        "That sounds great.",
-        "I don't think so.",
-        "Remind me to buy milk tomorrow.",
-        "Where did I leave my keys?",
-        "Play some music for me.",
-        "The meeting starts at nine.",
-        "I'm so tired today.",
-        "What did we talk about yesterday?",
-        "Read me the news.",
-        "Okay, sounds good.",
-        "Yeah, I know.",
-        "No, that's not right.",
-        "Can you hear me?",
-        "Wait a second.",
-        "Hold on.",
-        "Go to the red tent.",
-        "Turn left at the door.",
-        "Drive to the charging dock.",
-        "How far is the garden?",
-        "Thank you.",
-        "Good morning.",
-        "Good night.",
-        "I'll be back in a minute.",
-        "Let me think about it.",
-        "What do you think?",
-        "That was a long day at work.",
-        "My sister is coming over tonight.",
-        "We should cook rice and beans.",
-        "Is it going to rain?",
-        "I just got a message from the bank.",
-        "Tell me something interesting.",
-        "How do I fix this?",
-        "Open the window.",
-        "I love this song.",
-        "Where are we going?",
-        "Let's talk about something else.",
-        "Can you speak a bit slower?",
-        "That's a good idea.",
-        "I'm not sure about that.",
-        "Maybe later.",
-        "What's the capital of Kenya?",
-        "Who invented the radio?",
-        "The football match is on tonight.",
-        "I have a lot of emails to answer.",
-        "We're out of bread.",
-        "Did you sleep well?",
-        "The children are playing outside.",
-        "I'm learning to code.",
-        "Show me the map.",
-        "How much does it cost?",
-        "It's really hot in here.",
-        "Let's watch a film.",
-        "My phone battery is low.",
-        "I'm hungry.",
-        "Call me later.",
-        "Set a timer for ten minutes.",
-        "What's on my calendar?",
-        "I forgot my password.",
-        "The coffee is ready.",
-        "Can you help me with my homework?",
-        "That's funny.",
-        "I can't find it anywhere.",
-        "Let's go for a walk.",
-        "The train was late again.",
-        "We need a new plan.",
-        "Who's at the door?",
-        "Put it on the table.",
-        "I'll do it tomorrow.",
-        "This is a great project.",
-        "Tell me more about it.",
-        "How are you feeling?",
-        "Everything is fine.",
-        "Be quiet for a moment.",
-        "Lower the volume.",
-        "What are you doing?",
-        "Give me a second.",
-        "That's enough for today.",
-        "Let's start again.",
-        "Go back to the start.",
-        "Move a little closer.",
-        "Look over there.",
-        "I said hello.",
-        "Bring me the book.",
-    ];
-
-    /// UKOO_MADE=<dir> cargo test --release -- --ignored makes_keyword_examples --nocapture: "Hey Fren", "stop", near
-    /// misses and everyday sentences in each of Kokoro's voices, at varied pace, as 16 kHz WAVs for learn/keywords.py
-    #[test]
-    #[ignore]
-    fn makes_keyword_examples() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
-        let out = std::env::var("UKOO_MADE").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../learn/made"), PathBuf::from);
-        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", 8).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let started = Instant::now();
-        for (folder, phrases, each) in [("call", CALLS, CALLS.len()), ("stop", STOP, STOP.len()), ("near", NEAR, 8), ("other", OTHER, 24)] {
-            std::fs::create_dir_all(out.join(folder)).unwrap();
-            let mut seconds = 0.0;
-            for voice in 0..kokoro.num_speakers() {
-                for i in 0..each {
-                    let text = if each == phrases.len() { phrases[i] } else { phrases[next() as usize % phrases.len()] };
-                    let speed = 0.8 + (next() % 41) as f32 / 100.0;
-                    let settings = GenerationConfig { sid: voice, speed, ..Default::default() };
-                    let audio = kokoro.generate_with_config(text, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                    let samples = resampler.resample(audio.samples(), true);
-                    resampler.reset();
-                    seconds += samples.len() as f64 / 16_000.0;
-                    std::fs::write(out.join(folder).join(format!("v{voice:02}-{i:02}.wav")), crate::audio::ears::wav(&samples)).unwrap();
-                }
-            }
-            println!("{folder}: {:.1} minutes of speech, {:.0} s in", seconds / 60.0, started.elapsed().as_secs_f64());
-        }
     }
 }

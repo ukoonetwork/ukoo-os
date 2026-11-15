@@ -144,7 +144,7 @@ fn card(photo: &str) -> Card {
 
 /// One frame from the first camera once its exposure has settled: the camera is on for about 1.3 s.
 async fn take_photo() -> Result<Vec<u8>> {
-    let ffmpeg = Command::new("ffmpeg")
+    let ffmpeg = Command::new(ffmpeg())
         .args(["-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720"])
         .args(["-i", "0", "-vf", SETTLED, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
         .stdin(Stdio::null())
@@ -153,11 +153,17 @@ async fn take_photo() -> Result<Vec<u8>> {
     let output = tokio::time::timeout(PHOTO_WAIT, ffmpeg)
         .await
         .context("the camera gave no photo in 10 s; is this terminal allowed to use it?")?
-        .context("ffmpeg didn't start; `brew install ffmpeg`")?;
+        .context("ffmpeg didn't start; `ukoo setup` installs it")?;
     if !output.status.success() || output.stdout.is_empty() {
         bail!("the camera gave no photo: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(output.stdout)
+}
+
+/// ffmpeg as `ukoo setup` installs it when the Mac has none, or else the one on the PATH.
+pub fn ffmpeg() -> PathBuf {
+    let ours = crate::ukoo_folder().join("bin/ffmpeg");
+    if ours.is_file() { ours } else { PathBuf::from("ffmpeg") }
 }
 
 fn note_prompt(asked: &str) -> String {
@@ -217,7 +223,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn describes_a_photo() {
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let eyes = Eyes::new(MODEL, Some(PathBuf::from(std::env::var("UKOO_PHOTO").expect("UKOO_PHOTO: a photo"))));
         for asked in ["What do you see?", "What am I holding?", "What colour is my shirt?"] {
             let (look, _) = eyes.look(&ollama, asked).await.unwrap();

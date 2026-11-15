@@ -243,9 +243,13 @@ impl Tracker {
 }
 
 impl Brake {
-    /// Halts whatever is moving and drops the rest of the plan; true if a goal was under way.
-    pub fn stop(&self) -> bool {
-        *self.link.stopped_at.lock().unwrap() = Some(Instant::now());
+    /// Halts whatever is moving and drops the rest of the plan; true if a goal was under way. A reply to words that
+    /// ended before `said` won't start.
+    pub fn stop(&self, said: Instant) -> bool {
+        {
+            let mut stopped = self.link.stopped_at.lock().unwrap();
+            *stopped = Some(stopped.map_or(said, |at| at.max(said)));
+        }
         self.link.halted.store(true, Ordering::SeqCst);
         let moving = self.moving();
         self.link.halt();
@@ -476,7 +480,7 @@ mod tests {
         until("moving off", 20.0, || !still()).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         let (linear, _) = *link.speed.lock().unwrap();
-        let halted = rover.brake().stop();
+        let halted = rover.brake().stop(Instant::now());
         let took = until("stopping", 5.0, still).await;
         println!("stop at {linear:.2} m/s (a goal under way: {halted}): wheels still {took:.2} s later");
 

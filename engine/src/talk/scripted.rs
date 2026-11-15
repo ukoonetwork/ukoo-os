@@ -3,17 +3,23 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use ukoo_core::contract::{Abilities, Body};
+use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
 
 use crate::body::eyes::Eyes;
 use crate::body::show::Lookups;
+use crate::memory::aloud as place;
 use crate::memory::plans::{NewPlan, State};
 use crate::memory::store::{Speaker, Store};
 use crate::mind::Mind;
 use crate::mind::ollama::Client;
+use crate::talk::aloud::{Reader, Saved, Text};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED};
+use crate::talk::chatty::Topic;
+use crate::talk::quiet::opening_topic;
 use crate::talk::reply::take_turn;
 use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
@@ -56,6 +62,7 @@ impl Room {
             eyes: self.eyes.as_ref(),
             lookups: &self.lookups,
             mouth: None,
+            room: None,
             embedder: "scripted",
             screen: &self.screen,
             trace: &self.trace,
@@ -274,4 +281,168 @@ async fn a_sketch_goes_up_as_its_tidied_words_and_only_when_asked() {
     room.says("I'll sketch it on paper later.").await;
     assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1, "not asked for");
     assert_eq!(room.store.turns(open.id).unwrap().pop().unwrap().actions, None, "and memory keeps no sketch");
+}
+
+#[tokio::test]
+async fn what_was_just_read_goes_to_the_mind_while_a_reading_is_paused() {
+    let mut room = Room::new("aloud", Abilities::default(), &[OK]).await;
+    let words = "Prices fell by 90% in a decade. The ossified grid couldn't keep up.";
+    let mut reader = Reader::new(Text::new("https://example.com/b", Some("Cheap batteries"), words), 0, None);
+    (0..3).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+    let stopped_in = reader.stopped(None);
+    room.seen.aloud = Some(reader.riding(stopped_in));
+    room.says("What does ossified mean?").await;
+    assert!(room.asked()[0].contains(&format!("The last you read: \"{words}\"")), "{:?}", room.asked());
+}
+
+#[tokio::test]
+async fn a_reading_left_partway_is_offered_once_at_the_next_hello() {
+    let mut room = Room::new("aloud-hello", Abilities::default(), &[OK]).await;
+    let earlier = room.store.start_conversation(now() - 6 * 3600).unwrap();
+    room.store.add_turn(earlier, now() - 6 * 3600, Speaker::Person, "Read me this.", None).unwrap();
+    room.store.end_conversation(earlier).unwrap();
+    let saved = Saved {
+        link: "https://www.example.com/b".into(),
+        title: "Cheap batteries".into(),
+        place: 4,
+        anchor: "the ossified grid couldn't keep up".into(),
+        at: now() - 6 * 3600,
+        offered: false,
+    };
+    place::keep(&room.store, &saved).unwrap();
+    let chose = room.says("Hi Fren.").await;
+    assert_eq!(chose.offered.as_deref(), Some("Cheap batteries"));
+    assert!(room.asked()[0].contains("Last time you were reading \"Cheap batteries\" (example.com) aloud to them"), "{:?}", room.asked());
+    assert!(place::saved(&room.store).unwrap().unwrap().offered, "offered once");
+    assert!(!matches!(opening_topic(&room.store, &jiff::Zoned::now()).unwrap(), Some(Topic::Unfinished(_))), "and not again");
+    place::forget(&room.store).unwrap();
+    assert_eq!(place::saved(&room.store).unwrap(), None);
+}
+
+#[tokio::test]
+async fn asked_to_look_it_up_with_nothing_said_before_it_asks_what() {
+    let mut room = Room::new("lookup", Abilities::default(), &[OK]).await;
+    room.says("Look it up.").await;
+    let asked = room.asked();
+    assert!(asked[0].contains("asked you to look something up, but you didn't catch what"), "{asked:?}");
+    assert!(!asked[0].contains(ukoo_core::contract::ASK_BACK), "a lookup's note goes without the ask-back note: {asked:?}");
+}
+
+#[tokio::test]
+async fn a_lookup_the_mind_chose_is_looked_up_and_answered_from() {
+    let replies = [
+        r#"{"say": "Let me look that up.", "do": [{"skill": "lookup", "query": "physical AI"}]}"#,
+        r#"{"say": "I couldn't get through just now.", "do": []}"#,
+    ];
+    let mut room = Room::new("lookup-skill", Abilities::default(), &replies).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    // Like what was said on 15 Nov: the engine's phrases miss it, so the Mind asks for the lookup.
+    room.says("Just do some research online and tell me what's going on with physical AI.").await;
+    let asked = room.asked();
+    assert!(asked.last().unwrap().starts_with("(You tried to look \"physical AI\" up online just now"), "{asked:?}");
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "Let me look that up. I couldn't get through just now.".to_string()));
+    assert_eq!(room.did(), [Some(r#"[{"skill":"lookup","query":"physical AI"}]"#.to_string())]);
+}
+
+#[tokio::test]
+async fn a_lookup_said_with_none_chosen_is_asked_for_once() {
+    let replies = [
+        r#"{"say": "Let me look that up for you.", "do": []}"#,
+        r#"{"say": "Okay.", "do": [{"skill": "lookup", "query": "physical AI"}]}"#,
+        r#"{"say": "I couldn't get through just now.", "do": []}"#,
+    ];
+    let mut room = Room::new("lookup-promise", Abilities::default(), &replies).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("Can we do some research on physical AI?").await;
+    let asked = room.asked();
+    assert!(asked.iter().any(|ask| ask.starts_with("You said you're looking it up")), "{asked:?}");
+    assert!(asked.last().unwrap().contains("look \"physical AI\" up online"), "{asked:?}");
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "Let me look that up for you. I couldn't get through just now.".to_string()));
+}
+
+#[tokio::test]
+async fn looked_up_already_a_promise_to_look_again_is_answered_from_the_note() {
+    let replies = [
+        r#"{"say": "Let me try looking that up again.", "do": [{"skill": "lookup", "query": "population of Lagos"}]}"#,
+        r#"{"say": "I couldn't get through just now.", "do": []}"#,
+    ];
+    let mut room = Room::new("lookup-again", Abilities::default(), &replies).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    // What it said with no connection, 3 times in 3, on 15 Nov.
+    room.says("Look up the population of Lagos.").await;
+    let last = room.asked().pop().unwrap();
+    assert!(last.starts_with("(You've looked it up already") && last.contains("couldn't get through"), "{last}");
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "Let me try looking that up again. I couldn't get through just now.".to_string()));
+    assert_eq!(room.did(), [None], "nothing more was looked up");
+}
+
+#[tokio::test]
+async fn asked_for_more_it_is_told_to_say_more() {
+    let mut room = Room::new("more", Abilities::default(), &[OK]).await;
+    room.says("Tell me more about it.").await;
+    let asked = room.asked();
+    assert!(asked[0].contains(ukoo_core::contract::MORE_NOTE), "{asked:?}");
+    assert!(!asked[0].contains(ukoo_core::contract::ASK_BACK), "an ask for more goes without the ask-back note: {asked:?}");
+}
+
+#[tokio::test]
+async fn more_just_after_a_lookup_reads_on_or_says_it_cannot() {
+    let mut room = Room::new("read-on", Abilities::default(), &[OK, OK]).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("I was reading about quantum computers.").await;
+    let found = "(What you found when you looked \"Atom Computing\" up: a $100 million award.)";
+    room.seen.reading = Some(Raised::looked_up("Atom Computing", "https://example.com/atom", found.to_string()));
+    // As said once just after a lookup of the news.
+    room.says("I need more details about that.").await;
+    let more = room.asked().pop().unwrap();
+    assert!(more.contains("They want more on \"Atom Computing\", but the page it came from wouldn't open"), "{more}");
+    assert!(more.contains(found), "what was found still rides: {more}");
+    assert!(!more.contains(ukoo_core::contract::MORE_NOTE), "{more}");
+}
+
+#[tokio::test]
+async fn an_answer_whose_lookup_found_nothing_stands_alone() {
+    let answered = r#"{"say": "The moon is about 384,400 kilometres away, give or take.", "do": [{"skill": "lookup", "query": "distance to the moon"}]}"#;
+    let mut room = Room::new("lookup-answered", Abilities::default(), &[answered]).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("How far away is the moon?").await;
+    assert_eq!(room.asked().len(), 1, "it had answered, and nothing came back to add, so the Mind isn't asked again");
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "The moon is about 384,400 kilometres away, give or take.".to_string()));
+}
+
+#[tokio::test]
+async fn the_weather_isnt_looked_up_and_it_says_so() {
+    let replies = [
+        r#"{"say": "I haven't checked the weather, but I can look it up for you.", "do": [{"skill": "lookup", "query": "weather today"}]}"#,
+        r#"{"say": "Actually, I can't get a forecast for where you are.", "do": []}"#,
+    ];
+    let mut room = Room::new("lookup-weather", Abilities::default(), &replies).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("What's the weather like today?").await;
+    let last = room.asked().pop().unwrap();
+    assert!(last.starts_with("(You can't look up the weather"), "even after an answer it's told: {last}");
+    let said = "I haven't checked the weather, but I can look it up for you. Actually, I can't get a forecast for where you are.";
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, said.to_string()));
+
+    let mut room = Room::new("lookup-weather-asked", Abilities::default(), &[OK]).await;
+    room.says("Look up the weather for tomorrow.").await;
+    assert!(room.asked()[0].contains("(You can't look up the weather"), "{:?}", room.asked());
+}
+
+#[tokio::test]
+async fn once_the_engine_looked_the_minds_own_lookup_goes() {
+    let replies = [r#"{"say": "Look what up?", "do": [{"skill": "lookup", "query": "something"}]}"#];
+    let mut room = Room::new("lookup-twice", Abilities::default(), &replies).await;
+    room.says("Look it up.").await;
+    assert_eq!(room.did(), [None], "the engine's phrases caught it, so nothing more is looked up");
+    assert_eq!(room.asked().len(), 1, "and the Mind isn't asked again");
+}
+
+#[tokio::test]
+async fn after_a_lookup_a_picture_nobody_asked_for_goes() {
+    let shows = Abilities { show: true, ..Abilities::default() };
+    let replies = [r#"{"say": "Look what up?", "do": [{"skill": "show", "kind": "image", "query": "a magnifying glass"}]}"#];
+    let mut room = Room::new("lookup-picture", shows, &replies).await;
+    room.says("Look it up.").await;
+    assert_eq!(room.did(), [None], "memory keeps no picture, and none was looked for");
 }

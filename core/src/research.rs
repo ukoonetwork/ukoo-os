@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::contract::{NAME, REPLY_IN};
+use crate::text::{self, cut};
 
 /// How often a topic is read: twice a day at most.
 pub const READ_EVERY: i64 = 12 * 60 * 60;
@@ -83,68 +84,27 @@ pub enum Asked {
 }
 
 /// What the words ask of research mode, if anything.
-pub fn asked(text: &str) -> Option<Asked> {
-    let words = words(text);
-    let plain = format!(" {} ", words.iter().map(|word| word.lower.as_str()).collect::<Vec<_>>().join(" "));
-    if let Some(topic) = after(&plain, &words, DROP) {
+pub fn asked(said: &str) -> Option<Asked> {
+    let words = text::words(said);
+    let topic = |phrases: &[&str]| text::after(&words, phrases, ENDS_A_TOPIC, MOST_TOPIC_WORDS).map(pointed);
+    if let Some(topic) = topic(DROP) {
         return Some(Asked::Drop(topic));
     }
-    if let Some(topic) = after(&plain, &words, FOLLOW) {
+    if let Some(topic) = topic(FOLLOW) {
         return Some(Asked::Follow(topic));
     }
-    WHATS_NEW.iter().flat_map(|phrase| forms(phrase)).any(|phrase| plain.contains(&format!(" {phrase} "))).then_some(Asked::WhatsNew)
+    text::holds_any(&words, WHATS_NEW).then_some(Asked::WhatsNew)
 }
 
-/// A phrase as written, and spelled out: "there's" is often heard as "there is".
-fn forms(phrase: &str) -> [String; 2] {
-    [phrase.to_string(), phrase.replace("there's", "there is").replace("what's", "what is")]
+/// A topic that only points ("that") stands for the story Fren just told: it's left empty.
+pub fn pointed(topic: String) -> String {
+    if POINTING.contains(&topic.to_lowercase().as_str()) { String::new() } else { topic }
 }
 
 /// Whether a reply says Fren will keep them posted: with no topic set, that's a promise nothing keeps.
 pub fn promises_news(say: &str) -> bool {
     let plain = say.to_lowercase().replace('\u{2019}', "'");
     PROMISES.iter().any(|promise| plain.contains(promise))
-}
-
-struct Word {
-    text: String,
-    lower: String,
-    /// A comma, a full stop or the like came straight after it.
-    ends_clause: bool,
-}
-
-fn words(text: &str) -> Vec<Word> {
-    text.split_whitespace()
-        .filter_map(|chunk| {
-            let word = chunk.trim_matches(|c: char| !c.is_alphanumeric());
-            let ends_clause = chunk.trim_end_matches(['"', '\'', ')', '\u{201d}']).ends_with([',', '.', ';', ':', '!', '?']);
-            (!word.is_empty()).then(|| Word { text: word.to_string(), lower: word.to_lowercase().replace('\u{2019}', "'"), ends_clause })
-        })
-        .collect()
-}
-
-/// The topic after the first of `phrases` the words hold: up to the end of the clause, or a word that starts something else.
-fn after(plain: &str, words: &[Word], phrases: &[&str]) -> Option<String> {
-    // The earliest phrase, and the longest of those starting there: "stop following the news on", not "stop following".
-    let (at, phrase) = phrases
-        .iter()
-        .flat_map(|phrase| forms(phrase))
-        .filter_map(|phrase| plain.find(&format!(" {phrase} ")).map(|at| (at, phrase)))
-        .min_by_key(|(at, phrase)| (*at, std::cmp::Reverse(phrase.len())))?;
-    // The plain text holds one space before each word, so counting them gives the word the phrase ends at.
-    let next = plain[..at + 1 + phrase.len()].matches(' ').count();
-    let mut topic: Vec<&str> = Vec::new();
-    for word in &words[next.min(words.len())..] {
-        if ENDS_A_TOPIC.contains(&word.lower.as_str()) || topic.len() == MOST_TOPIC_WORDS {
-            break;
-        }
-        topic.push(&word.text);
-        if word.ends_clause {
-            break;
-        }
-    }
-    let topic = topic.join(" ");
-    Some(if POINTING.contains(&topic.to_lowercase().as_str()) { String::new() } else { topic })
 }
 
 /// What's due: a topic not read in the last READ_EVERY.
@@ -219,18 +179,36 @@ fn unescape_url(value: &str) -> String {
 // Never the article: menus, scripts, captions and forms around it.
 const AROUND: &[&str] = &["script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form", "figure"];
 
-/// An article's words from its page, up to ARTICLE_CHARS: the publisher's own copy in the page's structured data, or its
+/// An article's words from its page, up to `most` bytes: the publisher's own copy in the page's structured data, or its
 /// paragraphs, whichever holds more. Some news sites keep the whole text only in the first.
-pub fn article_text(html: &str) -> String {
-    let paragraphs = paragraphs(html);
-    match structured(html) {
+pub fn article_text(html: &str, most: usize) -> String {
+    let paragraphs = paragraphs(html, most);
+    match structured(html, most) {
         Some(body) if body.len() > paragraphs.len() => body,
         _ => paragraphs,
     }
 }
 
+/// The page's title as its publisher gives it for sharing, else its `<title>` without the site's name after a bar.
+pub fn page_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let shared = lower.find("property=\"og:title\"").and_then(|at| {
+        let tag = lower[..at].rfind('<')?;
+        let end = tag + lower[tag..].find('>')?;
+        let content = lower[tag..end].find("content=\"")? + tag + "content=\"".len();
+        Some(plain(&html[content..content + html[content..end].find('"')?]))
+    });
+    let titled = || {
+        let open = lower.find("<title")?;
+        let inside = open + lower[open..].find('>')? + 1;
+        let title = plain(&html[inside..inside + lower[inside..].find("</title")?]);
+        Some(title.split(" | ").next().unwrap_or_default().trim().to_string())
+    };
+    shared.filter(|title| !title.is_empty()).or_else(titled).filter(|title| !title.is_empty())
+}
+
 /// The longest `articleBody` in the page's JSON-LD blocks, as text.
-fn structured(html: &str) -> Option<String> {
+fn structured(html: &str, most: usize) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let mut longest: Option<String> = None;
     let mut at = 0;
@@ -246,7 +224,7 @@ fn structured(html: &str) -> Option<String> {
         }
         at = end;
     }
-    longest.map(|body| cut(&plain(&body), ARTICLE_CHARS))
+    longest.map(|body| cut(&plain(&body), most))
 }
 
 fn bodies(value: &Value) -> Vec<&str> {
@@ -264,7 +242,7 @@ fn bodies(value: &Value) -> Vec<&str> {
 }
 
 /// The paragraphs inside the page's `<article>`, or the page's when it has none, without the short ones.
-fn paragraphs(html: &str) -> String {
+fn paragraphs(html: &str, most: usize) -> String {
     let page = without(html, AROUND);
     let lower = page.to_ascii_lowercase();
     let (from, to) = match lower.find("<article") {
@@ -273,7 +251,7 @@ fn paragraphs(html: &str) -> String {
     };
     let mut text = String::new();
     let mut at = from;
-    while text.len() < ARTICLE_CHARS
+    while text.len() < most
         && let Some(open) = lower[at..to].find("<p").map(|i| at + i)
     {
         // "<pre>", "<path>" and "<picture>" start with "<p" too.
@@ -292,7 +270,7 @@ fn paragraphs(html: &str) -> String {
         }
         at = end;
     }
-    cut(&text, ARTICLE_CHARS)
+    cut(&text, most)
 }
 
 /// The page without the elements named, and what they hold.
@@ -390,14 +368,6 @@ fn entity(name: &str) -> Option<char> {
     })
 }
 
-fn cut(text: &str, most: usize) -> String {
-    let mut end = most.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
-}
-
 /// A story Fren read and kept a note on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
@@ -413,17 +383,25 @@ pub struct Reading {
     pub read_at: i64,
 }
 
-/// A story Fren told, kept with the next few turns so a question about it gets the note, not a guess.
+/// A story Fren told, or what it looked up, kept with the next few turns so a question about it gets the note, not a
+/// guess.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raised {
     pub topic: String,
+    /// The story's own page, for "read me that".
+    pub link: String,
     note: String,
     turns: u8,
 }
 
 impl Raised {
     pub fn new(reading: &Reading) -> Self {
-        Self { topic: reading.topic.clone(), note: about(reading), turns: RIDES_FOR }
+        Self { topic: reading.topic.clone(), link: reading.link.clone(), note: about(reading), turns: RIDES_FOR }
+    }
+
+    /// What a lookup found, kept the same way: `note` rides, and "read me that" reads `link`.
+    pub fn looked_up(query: &str, link: &str, note: String) -> Self {
+        Self { topic: query.to_string(), link: link.to_string(), note, turns: RIDES_FOR }
     }
 
     /// The note for this turn, while it still rides.
@@ -432,6 +410,16 @@ impl Raised {
             self.turns -= 1;
             self.note.clone()
         })
+    }
+
+    /// Still what "that" points at: its note hasn't run out.
+    pub fn fresh(&self) -> bool {
+        self.turns > 0
+    }
+
+    /// Told or found in the turn just before, so "tell me more" is about it.
+    pub fn just_told(&self) -> bool {
+        self.turns == RIDES_FOR
     }
 }
 
@@ -661,7 +649,7 @@ mod tests {
              <figure><p>{long} (caption)</p></figure><pre>code</pre><p>It costs &pound;40 &amp; ships in <a href=\"/x\">May</a>,<br>says Ann&#8217;s team&hellip; {long}</p></article>\
              <footer><p>{long} (footer)</p></footer></body></html>"
         );
-        let text = article_text(&page);
+        let text = article_text(&page, ARTICLE_CHARS);
         assert!(text.starts_with(long), "{text}");
         assert!(text.contains("ships in May, says Ann\u{2019}s team\u{2026}"), "{text}");
         for left_out in ["not this", "menu", "outside", "header", "Share this", "caption", "code", "footer"] {
@@ -669,11 +657,11 @@ mod tests {
         }
         assert!(text.contains("&pound;40"), "an entity it doesn't know stays as written");
         let no_article = format!("<p>{long}</p><p>Too short.</p><p>{long}</p>");
-        assert_eq!(article_text(&no_article), format!("{long} {long}"));
+        assert_eq!(article_text(&no_article, ARTICLE_CHARS), format!("{long} {long}"));
         let huge = format!("<p>{}</p>", "word ".repeat(5_000));
-        assert_eq!(article_text(&huge).len(), ARTICLE_CHARS);
+        assert_eq!(article_text(&huge, ARTICLE_CHARS).len(), ARTICLE_CHARS);
         assert_eq!(
-            article_text("<p>An unclosed <header class=x> tag keeps the words that come after it in this paragraph.</p>"),
+            article_text("<p>An unclosed <header class=x> tag keeps the words that come after it in this paragraph.</p>", ARTICLE_CHARS),
             "An unclosed tag keeps the words that come after it in this paragraph.",
             "a tag that never closes takes only itself"
         );
@@ -687,10 +675,26 @@ mod tests {
              <script type='application/ld+json'>{{\"@graph\": [{{\"@type\": \"WebPage\"}}, {{\"@type\": \"NewsArticle\", \"articleBody\": \"{body}\"}}]}}</script>\
              <div class=\"story\">The text is drawn by a script here.</div><p>Subscribe for more stories like this one, every single morning.</p>"
         );
-        assert_eq!(article_text(&page), body.replace("&amp;", "&"), "the longer of the two");
+        assert_eq!(article_text(&page, ARTICLE_CHARS), body.replace("&amp;", "&"), "the longer of the two");
         let long = "A paragraph long enough to keep, about the same plant and when it opens to the public in May.";
         let both = format!("{page}<p>{long}</p><p>{long}</p>");
-        assert!(article_text(&both).starts_with("Subscribe"), "paragraphs win when they hold more");
+        assert!(article_text(&both, ARTICLE_CHARS).starts_with("Subscribe"), "paragraphs win when they hold more");
+    }
+
+    #[test]
+    fn a_whole_article_when_asked_for_more() {
+        let huge = format!("<p>{}</p>", "word ".repeat(5_000));
+        assert_eq!(article_text(&huge, usize::MAX).len(), "word ".repeat(5_000).trim().len(), "reading aloud takes all of it");
+    }
+
+    #[test]
+    fn titles_a_page_as_its_publisher_shares_it() {
+        let shared = "<head><title>Batteries | The Daily</title>\
+                      <meta content=\"Why batteries &amp; solar got cheap\" property=\"og:title\"></head>";
+        assert_eq!(page_title(shared).as_deref(), Some("Why batteries & solar got cheap"));
+        assert_eq!(page_title("<title>\n Batteries got cheap | The Daily</title>").as_deref(), Some("Batteries got cheap"));
+        assert_eq!(page_title("<title></title><p>No title.</p>"), None);
+        assert_eq!(page_title("<p>No head at all.</p>"), None);
     }
 
     fn reading() -> Reading {

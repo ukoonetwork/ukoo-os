@@ -1,4 +1,4 @@
-//! What the Mind reads, for every body, set of abilities and person: the system prompt and the reply's schema, and each
+//! What the Mind reads, for every body, set of abilities and person, and each culture with no body: the system prompt and the reply's schema, and each
 //! skill as memory keeps it and as the summarizer reads it. Compared with `tests/contract.txt`, so a change to what the
 //! Mind reads shows up as a diff there, and that is a contract change: a new VERSION and the evals. Then
 //! `UKOO_ACCEPT=on cargo test -p ukoo-core --test contract` writes the file anew.
@@ -8,6 +8,7 @@ use std::path::Path;
 
 use jiff::Zoned;
 use ukoo_core::contract::{Abilities, Body, Contract, MODEL};
+use ukoo_core::culture::Culture;
 use ukoo_core::skills::{DriveDirection, Lasts, LookDirection, ShowKind, Skill, Speed, Switch, TurnDirection};
 
 const PLACES: &[&str] = &["red_tent", "blue_tent", "fire_pit", "water_tank", "charging_dock", "user"];
@@ -63,13 +64,22 @@ fn render() -> String {
         for bits in 0..8 {
             let (body_name, body) = bodies().swap_remove(i);
             let (can, can_name) = abilities(bits);
-            let contract = Contract { model: MODEL.to_string(), body, can };
+            let contract = Contract { model: MODEL.to_string(), body, can, culture: Culture::Default };
             for (who, profile, preferences) in &people {
                 let prompt = contract.system_prompt(&now, preferences, profile);
                 section(&mut out, &mut first, format!("{body_name} · {can_name} · {who} · prompt"), prompt);
             }
             let schema = serde_json::to_string_pretty(&contract.schema()).unwrap();
             section(&mut out, &mut first, format!("{body_name} · {can_name} · schema"), schema);
+        }
+    }
+    // A culture changes only the talk rules' examples, which only Fren with no body reads.
+    for culture in Culture::ALL.into_iter().filter(|culture| *culture != Culture::Default) {
+        let (can, can_name) = abilities(0b101);
+        let contract = Contract { model: MODEL.to_string(), body: Body::Nothing, can, culture };
+        for (who, profile, preferences) in &people {
+            let prompt = contract.system_prompt(&now, preferences, profile);
+            section(&mut out, &mut first, format!("no body · {can_name} · {who} · {} · prompt", culture.name()), prompt);
         }
     }
     let skills = [
@@ -86,6 +96,7 @@ fn render() -> String {
         Skill::Look { direction: None },
         Skill::Show { kind: ShowKind::Map, query: Some("Nairobi".into()) },
         Skill::Show { kind: ShowKind::Camera, query: None },
+        Skill::Lookup { query: "physical AI".into() },
     ];
     let kept: Vec<String> = skills.iter().map(|skill| format!("{}  ·  {skill}", serde_json::to_string(skill).unwrap())).collect();
     section(&mut out, &mut first, "each skill as memory keeps it · as the summarizer reads it".to_string(), kept.join("\n"));

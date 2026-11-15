@@ -45,8 +45,6 @@ pub const LEARN_AFTER: usize = 5;
 const MOST_KEPT: usize = 200;
 // Below this share of free memory, learning waits: the 24 GB Mac froze when heavy jobs stacked on a running Fren.
 const LEAST_FREE: u32 = 25;
-// The training tools, beside the engine (learn/README.md).
-const LEARN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../learn");
 // The setting that keeps when learning last ran, in milliseconds: only examples kept since then count as new.
 const TRIED_AT: &str = "keywords_tried_at";
 // Whether learning is due is looked at no more often than this: it asks macOS how much memory is free.
@@ -76,8 +74,8 @@ pub struct Keywords {
 }
 
 impl Keywords {
-    pub fn load(models: &Path, detector: &Path) -> Result<Keywords> {
-        let session = onnx::session(models, detector).context("the keyword detector didn't load")?;
+    pub fn load(detector: &Path) -> Result<Keywords> {
+        let session = onnx::session(detector).context("the keyword detector didn't load")?;
         Ok(Keywords { session, picture: Picture::new(), recent: VecDeque::from(vec![0.0; RATE]), due: EVERY, runs: Runs::default() })
     }
 
@@ -118,15 +116,16 @@ struct Runs {
 }
 
 impl Runs {
-    /// One check's chances of Fren's name and "stop". A word is heard once, as its run of sure checks reaches its
-    /// length, "stop" first; a spell over NEAR that ends without that is a near miss.
+    /// One check's chances of Fren's name and "stop". A word is heard once a spell, as soon as its run of sure checks is
+    /// long enough, "stop" first; a spell over NEAR that ends without that is a near miss.
     fn check(&mut self, chances: [f32; 2], stop_run: usize) -> Option<Event> {
         let lengths = [CALL_RUN, stop_run];
         let (mut heard, mut missed) = ([false; 2], [false; 2]);
         for word in 0..2 {
             let chance = chances[word];
             self.sure[word] = if chance >= SURE { self.sure[word] + 1 } else { 0 };
-            if self.sure[word] == lengths[word] {
+            // At least, not exactly: "stop" needs a shorter run once the rover moves, and a run already past it still counts.
+            if self.sure[word] >= lengths[word] && !self.acted[word] {
                 (heard[word], self.acted[word]) = (true, true);
             }
             if chance >= NEAR {
@@ -325,7 +324,7 @@ pub fn new_examples(keywords: &Path, since_ms: u128) -> [usize; 2] {
 /// The command that learns the detector again behind the gate, from the person's examples and kept speech; none when
 /// this computer hasn't the training tools or Kokoro's examples (learn/README.md).
 pub fn learning(keywords: &Path, speech: &Path) -> Option<tokio::process::Command> {
-    let learn = Path::new(LEARN);
+    let learn = crate::learn_folder();
     let python = learn.join(".venv/bin/python");
     if !python.exists() || !learn.join("made/call").is_dir() {
         return None;
@@ -339,6 +338,18 @@ pub fn learning(keywords: &Path, speech: &Path) -> Option<tokio::process::Comman
     }
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     Some(command)
+}
+
+/// The start of a plain copy's name in the temp folder; the process's id follows.
+const COPY: &str = "ukoo-learn-";
+
+/// Deletes the plain copies of speech in `folder`.
+fn sweep(folder: &Path) {
+    for leftover in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if leftover.file_name().to_string_lossy().starts_with(COPY) {
+            std::fs::remove_dir_all(leftover.path()).ok();
+        }
+    }
 }
 
 /// What a run of learning came to: the JSON line keywords.py ends with.
@@ -411,8 +422,10 @@ impl Drop for Learner {
 }
 
 impl Learner {
-    /// Learning for the detector in `keywords`, the folder beside the memory.
+    /// Learning for the detector in `keywords`, the folder beside the memory. Plain copies of speech an earlier run left
+    /// in the temp folder, cut short by a crash or Ctrl-C, are deleted first.
     pub fn new(keywords: PathBuf) -> Learner {
+        sweep(&std::env::temp_dir());
         Learner { keywords, awaiting: Awaiting::default(), soon: false, looked: None, running: None, copy: None, said_waiting: false }
     }
 
@@ -470,20 +483,21 @@ impl Learner {
             return Ok(first.then(|| format!("Learning your voice waits until a quarter of memory is free (`memory_pressure`); until then, Enter or Talk wakes {NAME}.")));
         }
         // The training tools can't open sealed speech: they get a plain copy for this run, deleted after it.
-        let kept = match store.files().filter(|files| files.sealed()) {
-            Some(_) => {
-                let copy = std::env::temp_dir().join(format!("ukoo-learn-{}", std::process::id()));
-                std::fs::remove_dir_all(&copy).ok();
-                crate::memory::speech::copy(store, &copy)?;
-                self.copy = Some(copy.clone());
-                copy
-            }
-            None => speech.to_path_buf(),
-        };
+        let sealed = store.files().is_some_and(|files| files.sealed());
+        let kept = if sealed { std::env::temp_dir().join(format!("{COPY}{}", std::process::id())) } else { speech.to_path_buf() };
+        // The tools first, so no copy is made for nothing.
         let Some(mut command) = learning(&self.keywords, &kept) else {
             self.soon = false;
-            return Ok(Some("Can't learn your voice on this computer: the training tools aren't here (learn/README.md).".to_string()));
+            return Ok(Some(
+                "Can't learn your voice on this computer: the training tools aren't here; `ukoo setup` installs them.".to_string(),
+            ));
         };
+        if sealed {
+            std::fs::remove_dir_all(&kept).ok();
+            // Noted before it's written, so a copy cut short is deleted too.
+            self.copy = Some(kept.clone());
+            crate::memory::speech::copy(store, &kept)?;
+        }
         store.set_setting(TRIED_AT, &now_ms().to_string())?;
         self.soon = false;
         self.running = Some(tokio::spawn(async move { command.output().await }));
@@ -559,6 +573,26 @@ mod tests {
         assert_eq!(runs.check([0.0, 0.96], MOVING_STOP_RUN), None, "and once");
         let both = checks(&mut Runs::default(), &[[0.97, 0.0], [0.97, 0.0], [0.97, 0.0], [0.97, 0.97]], 1);
         assert_eq!(both[3], Some(Event::Heard(Keyword::Stop)), "both at once: stop first");
+    }
+
+    #[test]
+    fn plain_copies_left_behind_are_swept() {
+        let folder = std::env::temp_dir().join(format!("ukoo-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join(format!("{COPY}123/c1"))).unwrap();
+        std::fs::write(folder.join(format!("{COPY}123/c1/t2.wav")), b"RIFF").unwrap();
+        std::fs::create_dir_all(folder.join("other")).unwrap();
+        sweep(&folder);
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["other"]);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_stop_counts_when_the_rover_starts_moving_mid_word() {
+        let mut runs = Runs::default();
+        assert_eq!(runs.check([0.0, 0.95], STOP_RUN), None, "one sure check, one short");
+        assert_eq!(runs.check([0.0, 0.96], MOVING_STOP_RUN), Some(Event::Heard(Keyword::Stop)), "moving now: two is past enough");
+        assert_eq!(runs.check([0.0, 0.97], MOVING_STOP_RUN), None, "and once");
     }
 
     #[test]
@@ -675,7 +709,7 @@ mod tests {
     #[test]
     #[ignore]
     fn hears_keywords() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let detector = std::env::var("UKOO_DETECTOR").map_or_else(|_| crate::memory_folder().join("keywords/detector.onnx"), PathBuf::from);
         let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: recordings"))
             .unwrap()
@@ -687,7 +721,7 @@ mod tests {
         let mut turn = crate::audio::turn::Turn::load(&models).unwrap();
         let mut took = Vec::new();
         for file in &files {
-            let mut keywords = Keywords::load(&models, &detector).unwrap();
+            let mut keywords = Keywords::load(&detector).unwrap();
             let mut sound = read_wav(file).unwrap();
             sound.extend(vec![0.0; RATE / 2]);
             let mut heard = Vec::new();

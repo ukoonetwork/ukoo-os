@@ -39,8 +39,9 @@ impl Speakers {
     pub fn load(models: &Path) -> Result<Speakers> {
         let path = models.join(MODEL);
         ensure!(path.exists(), "the voice model isn't in {}", path.display());
+        // The start waits on learning the owner's voice: on 2 threads it outlasted loading the voice and hearing.
         let config =
-            SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().into_owned()), num_threads: 2, ..Default::default() };
+            SpeakerEmbeddingExtractorConfig { model: Some(path.to_string_lossy().into_owned()), num_threads: 4, ..Default::default() };
         let extractor = SpeakerEmbeddingExtractor::create(&config).context("the voice model didn't load")?;
         Ok(Speakers { extractor })
     }
@@ -273,7 +274,7 @@ mod tests {
     #[test]
     #[ignore]
     fn tells_the_owner_from_the_room() {
-        let speakers = Speakers::load(Path::new(crate::talk::chat::MODELS)).unwrap();
+        let speakers = Speakers::load(&crate::models_folder()).unwrap();
         let store = crate::memory::store::Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
         let newest = crate::memory::speech::newest_first(&store).unwrap();
         let started = Instant::now();

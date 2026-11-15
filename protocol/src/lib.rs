@@ -33,12 +33,25 @@ pub enum ToClient {
         body: String,
         voice: String,
         voiced: bool,
+        /// The installed models the Mind can be, the one in charge among them; left out when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        minds: Vec<String>,
     },
     Timing {
         recall_ms: u64,
         first_word_ms: Option<u64>,
         first_sound_ms: Option<u64>,
         done_ms: u64,
+    },
+    /// While Fren starts, about once a second: what it's doing, how long it has taken and about how long is left.
+    Starting {
+        step: Step,
+        took_ms: u64,
+        left_ms: u64,
+    },
+    /// Fren has started: it can hear and answer.
+    Started {
+        took_ms: u64,
     },
     Show(Card),
     Pose(Pose),
@@ -59,6 +72,10 @@ pub enum FromClient {
     Wake,
     Hush,
     Hide,
+    /// Another Mind picked, by name.
+    Mind {
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +88,20 @@ pub enum Face {
     Speaking,
     Asleep,
     Calling,
+}
+
+/// What a starting Fren is doing; the client words it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Opening the memory, the face page and a body.
+    Memory,
+    /// Loading the voice and hearing.
+    Voice,
+    /// Summarizing conversations that ended while Fren was off.
+    Summaries,
+    /// Loading the Mind and having it read the conversation so far.
+    Mind,
 }
 
 /// `title` and `caption` are empty when unknown.
@@ -168,8 +199,20 @@ mod tests {
                     body: "none".into(),
                     voice: "off".into(),
                     voiced: false,
+                    minds: Vec::new(),
                 },
                 r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false}"#,
+            ),
+            (
+                ToClient::Status {
+                    mind: "qwen3:8b".into(),
+                    memory: "2 conversations · 5 facts".into(),
+                    body: "none".into(),
+                    voice: "off".into(),
+                    voiced: false,
+                    minds: vec!["qwen3:14b".into(), "qwen3:8b".into()],
+                },
+                r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false,"minds":["qwen3:14b","qwen3:8b"]}"#,
             ),
             (
                 ToClient::Timing { recall_ms: 41, first_word_ms: Some(820), first_sound_ms: None, done_ms: 2400 },
@@ -218,6 +261,11 @@ mod tests {
                 ),
                 r#"{"type":"show","kind":"sketch","topic":"Balcony garden","ideas":["Three pots to start","Six hours of sun"],"title":"Sketch","caption":"2 ideas from this talk"}"#,
             ),
+            (
+                ToClient::Starting { step: Step::Summaries, took_ms: 6100, left_ms: 14000 },
+                r#"{"type":"starting","step":"summaries","took_ms":6100,"left_ms":14000}"#,
+            ),
+            (ToClient::Started { took_ms: 21400 }, r#"{"type":"started","took_ms":21400}"#),
             (ToClient::Pose(pose), r#"{"type":"pose","x":0.5,"y":1.25,"yaw":1.5}"#),
             (ToClient::Hide, r#"{"type":"hide"}"#),
         ];
@@ -236,6 +284,7 @@ mod tests {
             (r#"{"type":"wake"}"#, FromClient::Wake),
             (r#"{"type":"hush"}"#, FromClient::Hush),
             (r#"{"type":"hide"}"#, FromClient::Hide),
+            (r#"{"type":"mind","name":"qwen3:8b"}"#, FromClient::Mind { name: "qwen3:8b".into() }),
         ];
         for (json, message) in from_client {
             assert_eq!(serde_json::from_str::<FromClient>(json).unwrap(), message);

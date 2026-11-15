@@ -1,10 +1,10 @@
 //! The Guardian: rules for a body that the Mind can't talk its way past. Before a reply's moves start, it plays them out
-//! from where the rover is and refuses them all if one would end in a no-go zone, cross into one, or break a limit. The
+//! from where the rover is and refuses them all but a stop if one would end in a no-go zone, cross into one, or break a limit. The
 //! rover link watches the position while it moves, and "stop" from the keyword detector halts it at once. A say/do
 //! check catches replies that claim an action they don't take.
 
 pub use ukoo_core::skills::Claim;
-use ukoo_core::skills::{DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection};
+use ukoo_core::skills::{DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection, moves};
 
 /// Where a body is on its map: metres, and radians from the x axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,7 +114,8 @@ impl Rules {
                 | Skill::Rule { .. }
                 | Skill::Look { .. }
                 | Skill::Show { .. }
-                | Skill::Sketch { .. } => {}
+                | Skill::Sketch { .. }
+                | Skill::Lookup { .. } => {}
             }
         }
         Ok(())
@@ -158,6 +159,45 @@ const TOWARDS: &[&str] =
     &["heading to", "heading over to", "heading back to", "going to", "going over to", "driving to", "off to", "rolling to"];
 const STOPPING: &[&str] = &["i'm stopping", "i've stopped", "stopping now"];
 const LOOKING: &[&str] = &["let me look", "let me have a look", "let me take a look", "taking a look", "i'll take a look"];
+// Saying it'll look something up online: one of these before one of LOOKS_UP ("let me" "look that up").
+const PROMISING: &[&str] = &["let me", "i'll", "i will", "i'm going to", "i'm gonna"];
+const LOOKS_UP: &[&str] = &[
+    "look it up",
+    "look that up",
+    "look this up",
+    "look them up",
+    "look those up",
+    "look up",
+    "look into",
+    "look online",
+    "search",
+    "google",
+    "check online",
+    "check the news",
+    "check the internet",
+    "check the web",
+    "find out",
+    "do some research",
+    "research",
+    "dig into",
+];
+// Saying it's looking something up now: "Looking that up."
+const LOOKING_UP: &[&str] = &[
+    "looking it up",
+    "looking that up",
+    "looking this up",
+    "looking them up",
+    "looking into it",
+    "looking into that",
+    "searching for it",
+    "searching for that",
+    "searching online",
+    "searching the web",
+    "googling",
+    "checking online",
+    "checking the news",
+    "doing some research",
+];
 
 /// The first action of `checked` that `say` claims and `actions` doesn't take; `places` are the body's ("red_tent").
 pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) -> Option<Claim> {
@@ -167,14 +207,18 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
         if sentence.ends_with('?') {
             continue;
         }
-        let said = sentence.to_lowercase();
+        let said = sentence.to_lowercase().replace('\u{2019}', "'");
         let towards = places
             .iter()
             .any(|place| TOWARDS.iter().any(|to| said.contains(&format!("{to} the {place}")) || said.contains(&format!("{to} {place}"))));
+        // "Let me look that up" is the internet, not the camera's "let me look".
+        let looks_up = LOOKING_UP.iter().any(|phrase| said.contains(phrase))
+            || PROMISING.iter().any(|who| LOOKS_UP.iter().any(|what| said.contains(&format!("{who} {what}"))));
         let claims = [
             (Claim::Moving, towards || MOVING.iter().any(|phrase| said.contains(phrase))),
             (Claim::Stopping, said.starts_with("stopping") || STOPPING.iter().any(|phrase| said.contains(phrase))),
-            (Claim::Looking, LOOKING.iter().any(|phrase| said.contains(phrase))),
+            (Claim::Looking, !looks_up && LOOKING.iter().any(|phrase| said.contains(phrase))),
+            (Claim::LookingUp, looks_up),
         ];
         for (claim, made) in claims {
             if made && checked.contains(&claim) && !actions.iter().any(|skill| claim.kept_by(skill)) {
@@ -183,6 +227,15 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
         }
     }
     None
+}
+
+/// Takes a refused reply's moves out of its skills and returns them; `sees` is a look through the computer's camera.
+/// A stop stays: it can't be what made the plan unsafe, and "Stop. Go to the fire pit." must still stop.
+pub fn refuse(skills: &mut Vec<Skill>, sees: bool) -> Vec<Skill> {
+    let (refused, kept): (Vec<_>, Vec<_>) =
+        std::mem::take(skills).into_iter().partition(|skill| moves(skill, sees) && !matches!(skill, Skill::Stop {}));
+    *skills = kept;
+    refused
 }
 
 /// Whether a skill takes the body to a place or a way, which a question could be asking about. A scan turns on the spot.
@@ -197,7 +250,8 @@ fn goes_somewhere(skill: &Skill) -> bool {
         | Skill::Rule { .. }
         | Skill::Look { .. }
         | Skill::Show { .. }
-        | Skill::Sketch { .. } => false,
+        | Skill::Sketch { .. }
+        | Skill::Lookup { .. } => false,
     }
 }
 
@@ -317,6 +371,31 @@ mod tests {
     }
 
     #[test]
+    fn looking_it_up_is_the_internet_not_the_camera() {
+        let (both, camera) = ([Claim::Looking, Claim::LookingUp], [Claim::Looking]);
+        let lookup = [Skill::Lookup { query: "physical AI".into() }];
+        // What Fren said on 15 Nov to "do some research online", sight on and nothing looked up.
+        let said = "Let me look that up for you, bro.";
+        assert_eq!(unkept(said, &[], &[], &camera), None, "not a promise of the camera's");
+        assert_eq!(unkept(said, &[], &[], &both), Some(Claim::LookingUp));
+        assert_eq!(unkept(said, &lookup, &[], &both), None);
+        for promise in ["I\u{2019}ll do some research on it.", "Looking that up now.", "Let me check online.", "I'll google it."] {
+            assert_eq!(unkept(promise, &[], &[], &both), Some(Claim::LookingUp), "{promise}");
+        }
+        for nothing in [
+            "Want me to look it up?",
+            "You can look it up online.",
+            "I looked it up last week.",
+            "I can look into it.",
+            "Things are looking up.",
+            "I'm searching for the right words.",
+        ] {
+            assert_eq!(unkept(nothing, &[], &[], &both), None, "{nothing}");
+        }
+        assert_eq!(unkept("Let me look.", &lookup, &[], &both), Some(Claim::Looking), "the camera's, which a lookup doesn't keep");
+    }
+
+    #[test]
     fn sees_a_question_about_the_move() {
         let places = ["red_tent", "blue_tent", "water_tank", "user"];
         let red = [Skill::DriveTo { target: "red_tent".into() }];
@@ -333,5 +412,18 @@ mod tests {
         assert!(asks_about("Forward? How far?", &[Skill::Drive { direction: DriveDirection::Forward, meters: 0.5 }], &places));
         assert!(!asks_about("Did you mean the red tent?", &[Skill::Stop {}], &places), "a stop never waits");
         assert!(!asks_about("Did you mean the red tent?", &[], &places), "nothing to wait");
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_stop() {
+        let named = |skills: &[Skill]| skills.iter().map(ToString::to_string).collect::<Vec<_>>();
+        // "Stop. Go to the fire pit instead."
+        let mut skills = vec![Skill::Stop {}, Skill::DriveTo { target: "fire_pit".into() }, Skill::Sleep {}];
+        assert!(rules().check(&skills, Some(Pose { x: 0.0, y: 0.0, yaw: 0.0 })).is_err());
+        assert_eq!(named(&refuse(&mut skills, false)), ["drive_to fire_pit"]);
+        assert_eq!(named(&skills), ["stop", "sleep"], "the stop still runs, and a skill that doesn't move stays");
+        let mut looks = vec![Skill::Look { direction: Some(LookDirection::Left) }];
+        assert_eq!(named(&refuse(&mut looks, true)), Vec::<String>::new(), "a look through the computer's camera isn't the body's");
+        assert_eq!(named(&refuse(&mut looks, false)), ["look left"]);
     }
 }

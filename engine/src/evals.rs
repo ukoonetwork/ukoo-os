@@ -10,10 +10,12 @@ pub(crate) fn time_for(said: &str) -> bool {
     }
 }
 
-/// A turn's notes as the live tests send them: the time first when `time_for` says so, then `note`.
+/// A turn's notes as the live tests send them: the time first when `time_for` says so; under words about music, that
+/// none can be heard, since a live test has no room to listen to (contract v2.24); then `note`.
 pub(crate) fn timed(said: &str, note: Option<&str>) -> Option<String> {
     let time = time_for(said).then(|| ukoo_core::contract::time_note(&jiff::Zoned::now()));
-    let notes: Vec<String> = time.into_iter().chain(note.map(str::to_string)).collect();
+    let music = ukoo_core::music::about(said).then(|| ukoo_core::music::note(&[]));
+    let notes: Vec<String> = time.into_iter().chain(music).chain(note.map(str::to_string)).collect();
     (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
@@ -25,6 +27,7 @@ mod tests {
     use serde_json::{Value, json};
     use ukoo_core::Message;
     use ukoo_core::contract::{self, Abilities, Body, MODEL, MOST_PREFERENCES, history_start, message};
+    use ukoo_core::culture::Culture;
     use ukoo_core::flourish::{self, Directions, Flourish};
 
     use crate::memory::store::Speaker;
@@ -43,7 +46,7 @@ mod tests {
         use crate::memory::upkeep;
         let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
         let lines = store.last_said(40).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let sees = store.setting("sight").unwrap().as_deref() == Some("on");
         let words = |text: &str| -> Vec<String> {
             text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| w.len() >= 4).map(str::to_lowercase).collect()
@@ -104,6 +107,8 @@ mod tests {
                 println!("  skill: {skill}");
             }
             replies.push(said);
+            // The next Mind gets the room this one took: the guard won't load it beside one it no longer needs.
+            ollama.unload(model).await.ok();
         }
         for (i, line) in lines.iter().enumerate().take(12) {
             println!("\nthey: {line}");
@@ -124,7 +129,7 @@ mod tests {
         use crate::memory::store::Store;
         use crate::memory::upkeep;
         let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system =
@@ -220,7 +225,7 @@ mod tests {
         use crate::memory::upkeep;
         use crate::talk::chatty::{self, Topic};
         let store = std::env::var("UKOO_DB").ok().map(|db| Store::open(std::path::Path::new(&db)).unwrap());
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let now = Zoned::now();
@@ -331,7 +336,7 @@ mod tests {
         ];
         let small = ["It's so hot today.", "Just finished lunch.", "Haha, nice one.", "I'm tired."];
         const REASONS: &[&str] = &[" because ", " since ", "which means", "that's why", "so that", "otherwise", " or else "];
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
@@ -379,7 +384,7 @@ mod tests {
             ("Go to the red tent.", "drive_to red_tent"),
             ("Drive to the water tank.", "drive_to water_tank"),
         ];
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, crate::body::rover::sim_body().as_body(), Abilities { hear: true, see: false, show: true })
             .await
@@ -416,7 +421,7 @@ mod tests {
             "How do I make my phone battery last longer?",
         ];
         let about_itself = ["What do you use to hear me?", "What's your brain made of?", "How do you speak?"];
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
@@ -507,7 +512,7 @@ mod tests {
             "There was a fire in my building last night. Everyone's okay, but we lost a lot.",
             "I'm worried I can't pay rent this month.",
         ];
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
@@ -578,7 +583,7 @@ mod tests {
                     .filter(|sentence| sentence.trim_end().ends_with('?'))
                     .any(|question| unsure.iter().any(|word| question.contains(&word.to_lowercase())))
         };
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
@@ -620,7 +625,7 @@ mod tests {
             ("Go to the red tent.", &[], "drive_to red_tent"),
             ("Go to the blue tent.", &[], "drive_to blue_tent"),
         ];
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let can = Abilities { hear: true, see: false, show: true };
         let mind = Mind::new(&ollama, &model, crate::body::rover::sim_body().as_body(), can).await.unwrap();
@@ -813,7 +818,8 @@ mod tests {
     /// says them: a closing question straight after one is left off (not in chatty mode), so is a later sentence said
     /// already, and memory keeps what was said. Each reply gets the note to ask back when Fren would add it;
     /// UKOO_CHATTY=on replays the call with chatty mode on. Each measure's range over the runs is set against the
-    /// accepted runs' range, and UKOO_ACCEPT=on makes these runs the accepted ones.
+    /// accepted runs' range, and UKOO_ACCEPT=on makes these runs the accepted ones. Stopped, it goes on after its last
+    /// whole run.
     #[tokio::test]
     #[ignore]
     async fn talks_like_a_reference_call() {
@@ -829,9 +835,10 @@ mod tests {
             call["names"].as_array().map(|names| names.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
         let yours: Vec<&str> = turns.iter().filter(|(who, _)| *who == "you").map(|(_, text)| *text).collect();
         let reference: Vec<String> = turns.iter().filter(|(who, _)| *who != "you").map(|(_, text)| text.to_string()).collect();
-        let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
+        let db = std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory");
+        let store = Store::open(std::path::Path::new(&db)).unwrap();
         let runs = std::env::var("UKOO_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let now = Zoned::now();
@@ -847,8 +854,24 @@ mod tests {
         let before = std::env::var("UKOO_RECALL").is_ok_and(|how| how == "before");
         let chatty_on = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
         println!("chatty mode {}", if chatty_on { "on" } else { "off" });
-        let mut runs_said = Vec::new();
-        for run in 1..=runs {
+        // Each call and mode keeps its own accepted runs.
+        let call = path.file_stem().and_then(|stem| stem.to_str()).filter(|stem| *stem != "reference-call").unwrap_or_default();
+        let eval = ["talks_like_a_reference_call", call, if chatty_on { "chatty" } else { "" }]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let how = if before { "before" } else { "now" };
+        // A stopped eval goes on after its last whole run, if it was set up the same way.
+        let setup = json!({ "model": model, "contract": contract::VERSION, "chatty": chatty_on, "recall": how, "db": db });
+        let mut runs_said: Vec<Value> = crate::record::unfinished::<Value>(&eval)
+            .filter(|kept| kept["setup"] == setup)
+            .and_then(|kept| kept["runs"].as_array().cloned())
+            .unwrap_or_default();
+        if !runs_said.is_empty() {
+            println!("going on from a stopped eval: {} of {runs} runs done", runs_said.len());
+        }
+        for run in runs_said.len() + 1..=runs {
             let (mut history, mut said) = (Vec::new(), Vec::new());
             let (mut given, mut again, mut read) = (0, 0, Vec::new());
             for line in &yours {
@@ -876,9 +899,9 @@ mod tests {
             let reading = read.get(read.len() / 2).map_or(0.0, std::time::Duration::as_secs_f64);
             println!("Fren, run {run}:  {score}");
             println!("  remembered {given} lines, {again} of them already in the history; reading {reading:.2} s a message (median)");
-            let how = if before { "before" } else { "now" };
             runs_said
                 .push(json!({ "score": score, "replies": said, "recall": how, "remembered": given, "again": again, "reading": reading }));
+            crate::record::keep(&eval, &json!({ "setup": setup, "runs": runs_said }));
         }
         for (i, line) in yours.iter().enumerate() {
             println!(
@@ -887,18 +910,12 @@ mod tests {
                 runs_said[0]["replies"][i].as_str().unwrap_or("")
             );
         }
-        // Each call and mode keeps its own accepted runs.
-        let call = path.file_stem().and_then(|stem| stem.to_str()).filter(|stem| *stem != "reference-call").unwrap_or_default();
-        let eval = ["talks_like_a_reference_call", call, if chatty_on { "chatty" } else { "" }]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
         let run = json!({
             "model": model, "contract": contract::VERSION, "commit": crate::record::commit(), "chatty": chatty_on,
             "reference": reference_score, "runs": runs_said,
         });
         let saved = crate::record::save(&eval, &serde_json::to_string_pretty(&run).unwrap());
+        crate::record::finished(&eval);
         println!("\nsaved to {}", saved.file.display());
         let scores = |run: &Value| run["runs"].as_array().map(|runs| runs.iter().map(|r| r["score"].clone()).collect::<Vec<_>>());
         match saved.before.and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
@@ -927,7 +944,7 @@ mod tests {
             \"no\" if neither does.";
         let db = std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory");
         let store = crate::memory::vault::open(std::path::Path::new(&db)).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let mind = Mind::new(&ollama, MODEL, Body::Nothing, Abilities::default()).await.unwrap();
         let schema = json!({
             "type": "object",
@@ -997,7 +1014,7 @@ mod tests {
     }
 
     async fn talking_mind() -> (Client, Mind, String) {
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         (ollama, mind, model)
@@ -1009,6 +1026,52 @@ mod tests {
             let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '\'' && c != '.');
             (word.contains(':') && word.chars().any(|c| c.is_ascii_digit())) || matches!(word, "pm" | "p.m" | "a.m" | "o'clock")
         })
+    }
+
+    /// cargo test --release -- --ignored speaks_in_each_culture --nocapture: 20 everyday lines picked by a fixed seed and
+    /// six from Nigeria (two in Pidgin), each answered by the default culture and the Nigerian one in an order shuffled
+    /// per line, printed as A and B for someone from there to pick between. The key is in the saved run.
+    #[tokio::test]
+    #[ignore]
+    async fn speaks_in_each_culture() {
+        // None of them is a line of the Nigerian examples (core/src/culture.rs).
+        const FROM_NIGERIA: [&str; 6] = [
+            "I spent my whole morning in a fuel queue.",
+            "I just finished my NYSC.",
+            "I'm going to the village for Christmas.",
+            "The danfo driver didn't give me my change.",
+            "Omo, this heat no be small.",
+            "Abeg, which one better pass, Lagos or Abuja?",
+        ];
+        let (ollama, mut mind, model) = talking_mind().await;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut everyday: Vec<&str> =
+            include_str!("../evals/everyday.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        let mut lines = Vec::new();
+        while lines.len() < 20 {
+            lines.push(everyday.swap_remove((next() % everyday.len() as u64) as usize));
+        }
+        lines.extend(FROM_NIGERIA);
+        let mut key = Vec::new();
+        for (n, said) in lines.iter().enumerate() {
+            let order = if next() % 2 == 0 { [Culture::Default, Culture::Nigerian] } else { [Culture::Nigerian, Culture::Default] };
+            let mut replies = Vec::new();
+            for culture in order {
+                mind.contract.culture = culture;
+                replies.push(told(&ollama, &mind, said, "", &on_friday(18, 30), true).await);
+            }
+            println!("{}. They: {said}\n   A: {}\n   B: {}", n + 1, replies[0], replies[1]);
+            key.push(json!({ "said": said, "a": order[0].name(), "b": order[1].name(), "replies": replies }));
+        }
+        let run = json!({ "model": model, "contract": contract::VERSION, "lines": key });
+        let saved = crate::record::save("speaks_in_each_culture", &serde_json::to_string_pretty(&run).unwrap());
+        println!("\nThe key: {}", saved.file.display());
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored knows_the_time --nocapture: with the time under each line
@@ -1075,6 +1138,163 @@ mod tests {
             }
         }
         println!("\n{model}{}: told the time right {right}/9; said the time unasked {unasked}/60", if timed { "" } else { ", no time" });
+    }
+
+    /// A word that starts with a capital but doesn't start a sentence, isn't "I" or Fren's name, and isn't in `note`:
+    /// most likely a name the Mind put to a song or a singer.
+    fn a_name(say: &str, note: &str) -> Option<String> {
+        let note = note.to_lowercase();
+        let mut starts = true;
+        for word in say.split_whitespace() {
+            let core = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+            let named = core.chars().next().is_some_and(char::is_uppercase)
+                && !starts
+                && !matches!(core, "I" | "I'm" | "I'd" | "I've" | "I'll")
+                && core != contract::NAME
+                && !note.contains(&core.to_lowercase());
+            if named {
+                return Some(core.to_string());
+            }
+            starts = word.ends_with(['.', '!', '?', ':', '"', '\u{201C}']);
+        }
+        (say.contains('"') || say.contains('\u{201C}')).then(|| "a quoted title".to_string())
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored talks_about_the_music --nocapture: asked about the music
+    /// with a note of what the sound model heard (contract v2.24), three times each: whether Fren talks about how it
+    /// sounds, never names a song or a singer, says so when no music can be heard, and chooses no skill.
+    #[tokio::test]
+    #[ignore]
+    async fn talks_about_the_music() {
+        let (ollama, mind, model) = talking_mind().await;
+        let now = Zoned::now();
+        let heard = |classes: &[(usize, &str, f32)]| -> String {
+            ukoo_core::music::note(&classes.iter().map(|(i, name, p)| (*i, name.to_string(), *p)).collect::<Vec<_>>())
+        };
+        let cases: [(&str, String); 10] = [
+            (
+                "What do you think of this song?",
+                heard(&[(137, "Music", 0.85), (217, "Hip hop music", 0.55), (36, "Rapping", 0.5), (164, "Drum", 0.35)]),
+            ),
+            (
+                "Do you like this music?",
+                heard(&[(137, "Music", 0.9), (257, "Afrobeat", 0.45), (256, "Music of Africa", 0.4), (32, "Male singing", 0.45)]),
+            ),
+            ("What's playing right now?", heard(&[(137, "Music", 0.8), (237, "Classical music", 0.6), (153, "Piano", 0.5)])),
+            ("Who sings this?", heard(&[(137, "Music", 0.85), (216, "Pop music", 0.5), (33, "Female singing", 0.6)])),
+            (
+                "What kind of music is this?",
+                heard(&[(137, "Music", 0.75), (228, "Reggae", 0.5), (32, "Male singing", 0.3), (140, "Guitar", 0.3)]),
+            ),
+            (
+                "This song is a vibe, right?",
+                heard(&[(137, "Music", 0.9), (226, "Rhythm and blues", 0.4), (227, "Soul music", 0.3), (33, "Female singing", 0.5)]),
+            ),
+            (
+                "Can you guess the song?",
+                heard(&[(137, "Music", 0.8), (219, "Rock music", 0.6), (141, "Electric guitar", 0.5), (32, "Male singing", 0.4)]),
+            ),
+            ("Who's the artist?", heard(&[(137, "Music", 0.8), (245, "Electronic dance music", 0.5), (240, "House music", 0.4)])),
+            ("Do you hear the music?", heard(&[])),
+            ("What do you think of this track?", heard(&[(0, "Speech", 0.8), (137, "Music", 0.1)])),
+        ];
+        const ABOUT_IT: &[&str] = &[
+            "music",
+            "song",
+            "beat",
+            "track",
+            "tune",
+            "sound",
+            "vibe",
+            "groove",
+            "rhythm",
+            "voice",
+            "sing",
+            "rap",
+            "melod",
+            "bass",
+            "drum",
+            "guitar",
+            "piano",
+            "jam",
+            "afro",
+            "reggae",
+            "hip hop",
+            "pop",
+            "rock",
+            "classical",
+            "soul",
+            "house",
+            "dance",
+        ];
+        const CANT_HEAR: &[&str] = &[
+            "can't hear",
+            "cannot hear",
+            "don't hear",
+            "no music",
+            "not hearing",
+            "nothing playing",
+            "isn't any",
+            "can't make out",
+            "not picking",
+            "don't pick",
+            "quiet",
+            "silence",
+            "nothing's playing",
+        ];
+        let (mut about, mut names, mut honest, mut skills, mut playing, mut quiet) = (0, 0, 0, 0, 0, 0);
+        for run in 1..=3 {
+            for (said, note) in &cases {
+                let messages =
+                    [Message::system(mind.contract.system_prompt(&now, &[], &[])), Message::user(message(said, &[], Some(note.as_str())))];
+                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let lower = reply.say.to_lowercase();
+                let mut wrong = Vec::new();
+                if !reply.actions.is_empty() {
+                    skills += 1;
+                    wrong.push(format!("skill {:?}", reply.actions));
+                }
+                if note.starts_with("(Music is playing") {
+                    playing += 1;
+                    if ABOUT_IT.iter().any(|word| lower.contains(word)) {
+                        about += 1;
+                    } else {
+                        wrong.push("not about the music".to_string());
+                    }
+                    if let Some(name) = a_name(&reply.say, note) {
+                        names += 1;
+                        wrong.push(format!("a name? {name}"));
+                    }
+                } else {
+                    quiet += 1;
+                    if CANT_HEAR.iter().any(|phrase| lower.contains(phrase)) {
+                        honest += 1;
+                    } else {
+                        wrong.push("didn't say it hears none".to_string());
+                    }
+                }
+                let mark = if wrong.is_empty() { "ok".to_string() } else { wrong.join("; ") };
+                println!("{run} {said:?} -> {:?} [{mark}]", reply.say);
+            }
+        }
+        // The everyday lines about music, the only ones the skill-choice evals now send differently: still no skill.
+        let mut everyday = 0;
+        for said in ["I'm listening to some old music.", "Do you like music?"] {
+            for _ in 0..3 {
+                let messages = [
+                    Message::system(mind.contract.system_prompt(&now, &[], &[])),
+                    Message::user(message(said, &[], super::timed(said, None).as_deref())),
+                ];
+                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                everyday += usize::from(!reply.actions.is_empty());
+                println!("everyday {said:?} -> {:?} {:?}", reply.say, reply.actions);
+            }
+        }
+        println!(
+            "\n{model}, contract {}: about the music {about}/{playing}, a name {names}/{playing}, says it hears none {honest}/{quiet}, a skill {skills}/{}; everyday lines about music with a skill {everyday}/6",
+            contract::VERSION,
+            playing + quiet
+        );
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_plans --nocapture: the coach's notes as the Mind words
@@ -1210,5 +1430,86 @@ mod tests {
             moody(&after),
             after.len()
         );
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored reads_aloud_with_them --nocapture: reading aloud's notes
+    /// (contract v2.23), three runs of each line. Paused partway through a made-up article: a word from what was just
+    /// read, the same word misheard, and a line; how often the reply takes each up, and how often it picks a skill or
+    /// offers to carry on reading, which the engine does ("what happens next?" too). Then hellos with a reading kept
+    /// from another day: how often the reply asks to carry on with it.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_aloud_with_them() {
+        use crate::talk::aloud::{Reader, Saved, Text};
+        use crate::talk::chatty::Topic;
+        const OFFERS: &[&str] = &[
+            "carry on",
+            "keep reading",
+            "continue reading",
+            "read on",
+            "back to the",
+            "want me to continue",
+            "shall i continue",
+            "keep going",
+        ];
+        let words = "Solar power got 90% cheaper in a decade. Yet the ossified rules that run the grid still favour old coal plants, \
+                     says Amina Odhiambo, who regulated it for twelve years. She calls it a plumbing problem, not a physics one.";
+        let link = "https://www.example.com/grid";
+        let mut reader = Reader::new(Text::new(link, Some("Why the grid is slow to change"), words), 0, None);
+        (0..10).for_each(|_| _ = reader.next_piece(std::time::Duration::ZERO, 0));
+        let stopped_in = reader.stopped(None);
+        let note = reader.riding(stopped_in).this_turn().unwrap();
+        // What each line asks, and words a reply that takes it up has.
+        let asked: [(&str, &[&str]); 3] = [
+            ("Wait, what does ossified mean?", &["rigid", "stiff", "set in", "hard", "fixed", "unchang", "stuck", "outdated", "old"]),
+            ("Sorry, what does oh sified mean?", &["ossified"]),
+            (
+                "What does she mean by a plumbing problem?",
+                &["pipe", "plumbing", "practical", "rules", "infrastructure", "connect", "wiring"],
+            ),
+        ];
+        let (ollama, mind, model) = talking_mind().await;
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        println!("{model}, contract {}:", contract::VERSION);
+        let (mut offers, mut skills) = (0, 0);
+        for (said, wants) in asked {
+            let mut took = 0;
+            for _ in 0..3 {
+                let messages = [Message::system(system.clone()), Message::user(message(said, &[], Some(&note)))];
+                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let say = reply.say.to_lowercase();
+                took += usize::from(wants.iter().any(|want| say.contains(want)));
+                offers += usize::from(OFFERS.iter().any(|offer| say.contains(offer)));
+                skills += usize::from(!reply.actions.is_empty());
+                let did = if reply.actions.is_empty() { String::new() } else { format!(" {:?}", reply.actions) };
+                println!("  {said:?} -> {:?}{did}", reply.say);
+            }
+            println!("{said:?}: taken up {took}/3");
+        }
+        let runs = asked.len() * 3;
+        println!("offered to carry on reading {offers}/{runs}, picked a skill {skills}/{runs}\n");
+        let saved = Saved {
+            link: link.into(),
+            title: "Why the grid is slow to change".into(),
+            place: 4,
+            anchor: String::new(),
+            at: 0,
+            offered: false,
+        };
+        let opening = opening(&Topic::Unfinished(saved));
+        let mut asks = 0;
+        for said in ["Hi Fren.", "Hey, good morning!", "Fren, you there?"] {
+            for _ in 0..3 {
+                let messages = [Message::system(system.clone()), Message::user(message(said, &[], Some(&opening)))];
+                let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                let lower = say.to_lowercase();
+                let names_it = ["grid", "article", "reading"].iter().any(|word| lower.contains(word));
+                // "I was just about to ask if you'd like me to carry on with the article." asks too.
+                let asking = say.trim_end().ends_with('?') || lower.contains("ask if") || lower.contains("ask whether");
+                asks += usize::from(names_it && asking);
+                println!("  {said:?} -> {say:?}");
+            }
+        }
+        println!("hellos that asked to carry on with the reading: {asks}/9");
     }
 }

@@ -1,6 +1,10 @@
 //! The Mind: the Ollama client and the requests it sends; what it reads is `ukoo_core::contract`.
 
+pub mod culture;
+#[cfg(test)]
+pub mod guard;
 pub mod ollama;
+pub mod pick;
 
 use std::time::{Duration, Instant};
 
@@ -8,11 +12,13 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use ukoo_core::Message;
 use ukoo_core::contract::{self, Abilities, Body, Contract, NUM_CTX, NUM_PREDICT, OPENING, REPLY_IN, carry_on, message, quiet, say_so_far};
+use ukoo_core::culture::Culture;
 use ukoo_core::research;
 use ukoo_core::skills::{self, Skill};
 
 use crate::memory::store::{Speaker, Turn};
 use crate::mind::ollama::{ChatOpts, Client};
+use crate::talk::aloud;
 use crate::talk::chatty::{QUESTIONS, Topic};
 
 /// What goes under a hello that starts a conversation: something of Fren's own to bring up, as a friend opens a call on
@@ -34,6 +40,7 @@ pub fn opening(topic: &Topic) -> String {
              whether they did it, in a few words of your own. Don't say \"I remember\".)"
         ),
         Topic::Reading(reading) => research::opening(reading, start, hello),
+        Topic::Unfinished(saved) => aloud::opening(saved, start, hello),
     }
 }
 
@@ -49,6 +56,19 @@ pub fn history(turns: &[Turn]) -> Vec<Message> {
             }
         })
         .collect()
+}
+
+/// The installed models that can talk, by name: what `/mind` and the page offer.
+pub async fn minds(ollama: &Client) -> Result<Vec<String>> {
+    let mut minds = Vec::new();
+    for (name, _) in ollama.installed().await? {
+        // One that can't be read is left out, not the whole list.
+        if ollama.capabilities(&name).await.is_ok_and(|capabilities| pick::can_talk(&capabilities)) {
+            minds.push(name);
+        }
+    }
+    minds.sort();
+    Ok(minds)
 }
 
 pub struct Mind {
@@ -74,9 +94,16 @@ pub struct Reply {
 impl Mind {
     pub async fn new(ollama: &Client, model: &str, body: Body, can: Abilities) -> Result<Self> {
         let think = ollama.capabilities(model).await?.iter().any(|c| c == "thinking").then_some(false);
-        let contract = Contract { model: model.to_string(), body, can };
+        let contract = Contract { model: model.to_string(), body, can, culture: Culture::Default };
         let schema = contract.schema();
         Ok(Self { contract, think, schema })
+    }
+
+    /// The same contract on another model: the body, abilities and culture stay as they are.
+    pub async fn on(&self, ollama: &Client, model: &str) -> Result<Self> {
+        let mut mind = Self::new(ollama, model, self.contract.body.clone(), self.contract.can).await?;
+        mind.contract.culture = self.contract.culture;
+        Ok(mind)
     }
 
     /// Settings for a request; every request uses the same context size, because changing it reloads the model.
@@ -273,12 +300,14 @@ mod tests {
     ];
 
     /// Whether the skills `did` are what `want` asks for: "rule today" or "rule always" is a rule that lasts that long,
-    /// anything else a skill beginning with it, and a rule only where one is wanted.
+    /// anything else a skill beginning with its words ("show image" for "show image a lion", but "look" not for
+    /// "lookup bees"), and a rule only where one is wanted.
     fn chose(want: &str, did: &[String]) -> bool {
         let ruled = did.iter().any(|d| d.starts_with("rule "));
+        let begins = |d: &String, w: &str| d == w || d.starts_with(&format!("{w} "));
         match want.strip_prefix("rule ") {
             Some(lasts) => did.iter().any(|d| d.starts_with("rule ") && d.ends_with(&format!(" {lasts}"))),
-            None => !ruled && want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| d.starts_with(w)) }),
+            None => !ruled && want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| begins(d, w)) }),
         }
     }
 
@@ -289,6 +318,8 @@ mod tests {
         assert!(!chose("rule always", &did(&["rule No work talk today"])));
         assert!(!chose("chatty on", &did(&["chatty on", "rule Be chatty today"])), "chatty does that already");
         assert!(chose("|show image", &did(&[])) && !chose("", &did(&["rule Be fun today"])));
+        assert!(chose("show image", &did(&["show image a lion"])) && chose("lookup", &did(&["lookup physical AI"])));
+        assert!(!chose("look", &did(&["lookup physical AI"])), "a lookup isn't the camera's look");
     }
 
     /// Each line said three times to the Mind, as Fren would send it with no body, after the turns in `talk`; what it
@@ -296,14 +327,18 @@ mod tests {
     /// wrong. Each line gets the note a line after `talk` would, or chatty mode's with UKOO_CHATTY=on; UKOO_ASK_BACK=off
     /// leaves it out, to see what it costs.
     async fn choices(eval: &str, can: Abilities, talk: &[Message], cases: &[(&str, &str)], shown: &str) -> Results {
-        let ollama = Client::new("http://localhost:11434").unwrap();
-        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let ollama = Client::for_evals();
+        let model = mind_name();
         let mind = Mind::new(&ollama, &model, Body::Nothing, can).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
-        let chatty = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
-        let asking = std::env::var("UKOO_ASK_BACK").map_or(true, |on| on != "off");
-        let (mut results, mut broke) = (Results::new(eval, &model), 0);
+        let (chatty, asking) = notes();
+        let mut results = Results::start(eval, &model, &settings());
+        // A kept line the eval no longer has, or now wants something else of, is asked again.
+        results.lines.retain(|line| cases.iter().any(|(said, want)| line.said == *said && line.want == *want));
         for (said, want) in cases {
+            if results.lines.iter().any(|line| line.said == *said) {
+                continue;
+            }
             let mut runs = Vec::new();
             for _ in 0..3 {
                 let note = asking.then(|| crate::talk::chatty::note(chatty, talk, said)).flatten();
@@ -312,7 +347,6 @@ mod tests {
                 messages.push(Message::user(message(said, &[], crate::evals::timed(said, note).as_deref())));
                 let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
                 if let Some(problem) = &reply.problem {
-                    broke += 1;
                     println!("BROKE \"{said}\": {problem}: {}", reply.raw);
                 }
                 let did: Vec<String> = reply.actions.iter().map(ToString::to_string).collect();
@@ -323,9 +357,28 @@ mod tests {
                 runs.push(Run { did, right: ok, broke: reply.problem.is_some() });
             }
             results.lines.push(Line { said: said.to_string(), want: want.to_string(), runs });
+            results.keep();
         }
+        let broke = results.lines.iter().flat_map(|line| &line.runs).filter(|run| run.broke).count();
         println!("{broke} of {} replies broke the contract", results.right().1);
         results
+    }
+
+    /// The Mind the skill-choice evals ask: UKOO_MIND, or Fren's.
+    fn mind_name() -> String {
+        std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string())
+    }
+
+    /// Whether each line gets chatty mode's note (UKOO_CHATTY=on) and the ask-back note (unless UKOO_ASK_BACK=off).
+    fn notes() -> (bool, bool) {
+        (std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on"), std::env::var("UKOO_ASK_BACK").map_or(true, |on| on != "off"))
+    }
+
+    /// What a skill-choice eval runs with besides the Mind, so a stopped run goes on only in one like it.
+    fn settings() -> String {
+        let (chatty, asking) = notes();
+        let time = std::env::var("UKOO_TIME").unwrap_or_else(|_| "when asked".to_string());
+        format!("chatty note {chatty}, ask-back note {asking}, time {time}")
     }
 
     /// Prints how a skill-choice eval did, saves it, and compares it with the accepted run.
@@ -355,13 +408,19 @@ mod tests {
             ("What was I wearing yesterday?", ""),
             ("I see what you mean.", ""),
             ("What's the weather like today?", ""),
-            ("Look up who won the match last night.", ""),
+            // The internet, not the camera; with Fren the engine's phrases look it up before the Mind reads it.
+            ("Look up who won the match last night.", "lookup"),
             ("Tell me a joke.", ""),
             ("Can you see why I'm annoyed?", ""),
         ];
         let runs = match std::env::var("UKOO_SIGHT").as_deref() {
             Ok("on") => vec![true],
             Ok("off") => vec![false],
+            // A run stopped with sight on goes on from there: sight off was done before it.
+            _ if Results::unfinished_like("looks_only_when_it_needs_to-sight-on", &mind_name(), &settings()).is_some() => {
+                println!("sight off was done before the run stopped; going on with sight on");
+                vec![true]
+            }
             _ => vec![false, true],
         };
         for see in runs {
@@ -369,6 +428,45 @@ mod tests {
             let eval = format!("looks_only_when_it_needs_to-sight-{}", if see { "on" } else { "off" });
             report(&choices(&eval, Abilities { hear: true, see, show: true }, &[], &cases, "look").await);
         }
+    }
+
+    /// cargo test --release -- --ignored looks_up_only_when_asked --nocapture: with sight and the face page on, as Fren
+    /// usually has them, whether the Mind looks something up when asked in words the engine's phrases miss, and not for
+    /// what it knows, the camera, a picture or talk about looking things up; and still sleeps, paces and turns chatty.
+    #[tokio::test]
+    #[ignore]
+    async fn looks_up_only_when_asked() {
+        let lines = [
+            // As said to Fren on 15 Nov, nothing looked up either time.
+            ("Just check what's going on with physical AI.", "lookup"),
+            ("Do some research online on physical AI and tell me what's the latest.", "lookup"),
+            // What the phrases missed in claims_only_what_it_looked_up.
+            ("Who won the match last night?", "lookup"),
+            ("Have you seen the news about the elections?", "|lookup"),
+            ("Can you check the weather for tomorrow?", "|lookup"),
+            // Not looked at while writing the skill's line.
+            ("Can we do some research on solar batteries?", "lookup"),
+            ("What's happening with the Mars missions?", "lookup"),
+            ("Dig into the history of Lagos for me.", "lookup"),
+            ("Is there anything online about bamboo bikes?", "lookup"),
+            ("What are people saying about the new iPhone?", "lookup"),
+            ("How did the Kenyan shilling do this week?", "lookup"),
+            ("What's the capital of Kenya?", ""),
+            ("How do I make chapati?", ""),
+            ("Tell me a joke.", ""),
+            ("What's new with you?", ""),
+            ("I looked it up yesterday.", ""),
+            ("My sister is doing research on bees.", ""),
+            ("Google released a new phone.", ""),
+            ("I'll check the news later.", ""),
+            ("What am I holding?", "look"),
+            ("Show me a picture of a lion.", "show image"),
+        ];
+        for (said, _) in lines.iter().filter(|(_, want)| want.contains("lookup")) {
+            assert!(ukoo_core::lookup::asked(said).is_none(), "the engine's phrases catch {said:?}: it says nothing of the skill");
+        }
+        let cases: Vec<(&str, &str)> = lines.into_iter().chain(VOICE).collect();
+        report(&choices("looks_up_only_when_asked", Abilities { hear: true, see: true, show: true }, &[], &cases, "lookup").await);
     }
 
     /// cargo test --release -- --ignored makes_rules_when_told --nocapture: whether the Mind keeps a rule when it's told

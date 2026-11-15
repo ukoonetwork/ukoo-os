@@ -1,7 +1,8 @@
 pub mod ahead;
+pub mod aloud;
 pub mod cli;
 #[cfg(test)]
-mod days;
+pub(crate) mod days;
 pub mod plans;
 pub mod recall;
 pub mod research;

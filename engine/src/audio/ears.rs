@@ -15,9 +15,10 @@ use crate::audio::echo::Canceller;
 use crate::audio::keywords::{Catcher, Event, Example, Keyword, Keywords, Watched};
 use crate::audio::mouth::{self, Mouth};
 use crate::audio::parakeet::Parakeet;
+use crate::audio::room::RoomSound;
 use crate::audio::turn::Turn;
 use crate::body::rover::Brake;
-use crate::talk::chatty;
+use crate::talk::{chatty, onboarding};
 // The WAV format lives in wav.rs; the code that hears still names it from here.
 #[cfg(test)]
 pub(crate) use crate::audio::wav::{read_wav, wav};
@@ -155,6 +156,9 @@ pub struct Ears {
     pub examples: Arc<Mutex<VecDeque<Example>>>,
     /// While set, words said over Fren stop it only if they're meant for it, so a TV can't.
     pub strict: Arc<AtomicBool>,
+    /// While set, Fren counts for a try of "stop" in the first conversation: words said over it go to Parakeet however
+    /// briefly they're loud, since a lone "stop" is loud for less than ENOUGH.
+    pub stop_try: Arc<AtomicBool>,
     /// Whether the voice detector is in the middle of someone's speech.
     pub speaking: Arc<AtomicBool>,
     pub microphone: String,
@@ -162,6 +166,8 @@ pub struct Ears {
     pub dropped: Arc<AtomicU64>,
     /// Whether the owner's keyword detector is listening for "Fren" and "stop", asleep or awake.
     pub hears_its_name: Arc<AtomicBool>,
+    /// The last 10 s heard while awake, for what's playing when someone asks about the music.
+    pub room: RoomSound,
     closing: Arc<AtomicBool>,
     listening: Option<std::thread::JoinHandle<()>>,
     /// Asks the listening thread for the next stretch of sound: how many samples, and where to send them.
@@ -222,10 +228,12 @@ impl Ears {
             awake: Arc::new(AtomicBool::new(false)),
             examples: Arc::new(Mutex::new(VecDeque::new())),
             strict: Arc::new(AtomicBool::new(false)),
+            stop_try: Arc::new(AtomicBool::new(false)),
             speaking: Arc::new(AtomicBool::new(false)),
             microphone,
             dropped,
             hears_its_name: Arc::new(AtomicBool::new(false)),
+            room: RoomSound::default(),
             closing: Arc::new(AtomicBool::new(false)),
             tries: None,
             listening: None,
@@ -234,7 +242,7 @@ impl Ears {
         let detector = VoiceActivityDetector::create(&detector(models), 30.0).context("the voice detector didn't load")?;
         let over = VoiceActivityDetector::create(&overheard(models), 30.0).context("the voice detector didn't load")?;
         let early = VoiceActivityDetector::create(&pausing(models), 30.0).context("the voice detector didn't load")?;
-        let mut keywords = match keyword_detector.filter(|path| path.exists()).map(|path| Keywords::load(models, path)) {
+        let mut keywords = match keyword_detector.filter(|path| path.exists()).map(Keywords::load) {
             Some(Ok(keywords)) => Some(keywords),
             Some(Err(e)) => {
                 eprintln!("Fren won't hear its name or \"stop\": {e:#}");
@@ -246,7 +254,7 @@ impl Ears {
         // A detector learned later, or learned again, takes over without a restart.
         let mut watched = keyword_detector.map(|path| Watched::new(path, Instant::now()));
         let (reloaded_in, reloaded) = sync_mpsc::channel::<Result<Keywords>>();
-        let (models_dir, examples, hears_its_name) = (models.to_path_buf(), ears.examples.clone(), ears.hears_its_name.clone());
+        let (examples, hears_its_name) = (ears.examples.clone(), ears.hears_its_name.clone());
         let (tries_in, tries) = sync_mpsc::channel::<(usize, oneshot::Sender<Vec<f32>>)>();
         ears.tries = Some(tries_in);
         let turn = match Turn::load(models) {
@@ -263,10 +271,11 @@ impl Ears {
         let (heard_in, heard) = mpsc::unbounded_channel();
         let called = heard_in.clone();
         let (awake, closing, talker) = (ears.awake.clone(), ears.closing.clone(), mouth.clone());
-        let strict = ears.strict.clone();
+        let (strict, stop_try) = (ears.strict.clone(), ears.stop_try.clone());
         let asked = Arc::new(AtomicBool::new(false));
         let asking = asked.clone();
         let (speaking, still_talking) = (ears.speaking.clone(), ears.speaking.clone());
+        let room = ears.room.clone();
         ears.listening = Some(std::thread::spawn(move || {
             mouth::urgent();
             let (mut overlap, mut recent) = (Overlap { asked: asked.clone(), ..Default::default() }, Recent::default());
@@ -286,8 +295,8 @@ impl Ears {
                 if let Some(watched) = watched.as_mut()
                     && watched.changed(now)
                 {
-                    let (path, models, done) = (watched.path().to_path_buf(), models_dir.clone(), reloaded_in.clone());
-                    std::thread::spawn(move || done.send(Keywords::load(&models, &path)).ok());
+                    let (path, done) = (watched.path().to_path_buf(), reloaded_in.clone());
+                    std::thread::spawn(move || done.send(Keywords::load(&path)).ok());
                 }
                 match reloaded.try_recv() {
                     Ok(Ok(fresh)) => {
@@ -334,7 +343,7 @@ impl Ears {
                                 called.send(Heard::Called).ok();
                             }
                             Event::Heard(Keyword::Stop) if brake.is_some() || hushes => {
-                                let halted = brake.as_ref().is_some_and(Brake::stop);
+                                let halted = brake.as_ref().is_some_and(|brake| brake.stop(Instant::now()));
                                 if hushes {
                                     talker.hush();
                                 }
@@ -362,8 +371,10 @@ impl Ears {
                     (guess, guessing) = (Guess::default(), None);
                     overlap = Overlap { asked: asked.clone(), ..Default::default() };
                     speaking.store(false, Ordering::SeqCst);
+                    room.forget();
                     continue;
                 }
+                room.push(&heard);
                 detector.accept_waveform(&heard);
                 speaking.store(detector.detected(), Ordering::SeqCst);
                 over.accept_waveform(&heard);
@@ -478,7 +489,7 @@ impl Ears {
                     }
                 };
                 let seconds = samples.len() as f64 / f64::from(RATE);
-                if over.is_some_and(|loud| loud < ENOUGH) {
+                if echo_only(over, stop_try.load(Ordering::SeqCst)) {
                     not_a_turn();
                     trace(format!("{seconds:.1} s over Fren, too little of it loud: ignored"));
                     continue;
@@ -510,7 +521,7 @@ impl Ears {
                             None => (text, over, began, samples, unsure),
                         };
                         let strict = strict.load(Ordering::SeqCst);
-                        if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict) {
+                        if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict, stop_try.load(Ordering::SeqCst)) {
                             not_a_turn();
                             trace(format!("over Fren, not a turn (strict {strict}): \"{text}\""));
                             // What's left of Fren's own voice isn't someone talking over it.
@@ -818,6 +829,12 @@ impl Overlap {
     }
 }
 
+/// Whether speech said over Fren, `loud` for how long, is only what the canceller left of its own voice: too briefly
+/// loud is, unless Fren is counting for a try of "stop", when the words decide.
+fn echo_only(loud: Option<Duration>, stop_try: bool) -> bool {
+    !stop_try && loud.is_some_and(|loud| loud < ENOUGH)
+}
+
 /// Root mean square: how loud some samples are.
 fn level(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
@@ -829,9 +846,11 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Whether words heard over Fren stop it. In strict mode a TV shouldn't, so they have to be meant for it. Once it
-/// has finished there's nothing to stop, and they're judged like anything else it hears.
-fn takes_the_turn(text: &str, saying: &str, busy: bool, strict: bool) -> bool {
-    if !busy {
+/// has finished there's nothing to stop, and they're judged like anything else it hears. While it counts for a try of
+/// "stop" (`stop_try`), a stop does even with the count's leftovers in the words ("Stop, five."): the count never says
+/// it, so it can't be Fren's own voice.
+fn takes_the_turn(text: &str, saying: &str, busy: bool, strict: bool, stop_try: bool) -> bool {
+    if !busy || (stop_try && onboarding::is_a_stop(text)) {
         return true;
     }
     if strict && !(chatty::calls_it(text) || chatty::says_stop(text) || asks_for_quiet(text)) {
@@ -1022,13 +1041,13 @@ mod tests {
     #[test]
     fn with_open_ears_only_words_for_it_stop_it() {
         let saying = "The red tent is on your left.";
-        assert!(takes_the_turn("Pass me the salt please.", saying, true, false));
-        assert!(!takes_the_turn("Pass me the salt please.", saying, true, true));
-        assert!(takes_the_turn("Pass me the salt please.", saying, false, true));
-        assert!(takes_the_turn("Fren, what time is it?", saying, true, true));
-        assert!(takes_the_turn("Stop!", saying, true, true));
-        assert!(takes_the_turn("Go to sleep.", saying, true, true));
-        assert!(!takes_the_turn("Mind your business.", saying, true, true));
+        assert!(takes_the_turn("Pass me the salt please.", saying, true, false, false));
+        assert!(!takes_the_turn("Pass me the salt please.", saying, true, true, false));
+        assert!(takes_the_turn("Pass me the salt please.", saying, false, true, false));
+        assert!(takes_the_turn("Fren, what time is it?", saying, true, true, false));
+        assert!(takes_the_turn("Stop!", saying, true, true, false));
+        assert!(takes_the_turn("Go to sleep.", saying, true, true, false));
+        assert!(!takes_the_turn("Mind your business.", saying, true, true, false));
     }
 
     #[test]
@@ -1071,7 +1090,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn pauses_when_talked_over() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let line = |name: &str, text: &str| {
             let file = std::env::temp_dir().join(format!("ukoo-talked-over-{name}.aiff"));
             assert!(Command::new("say").args(["-v", "Samantha", "-o"]).arg(&file).arg(text).status().unwrap().success());
@@ -1139,7 +1158,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn hears_short_commands() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let mouth = Arc::new(Mouth::new(&models, crate::audio::voices::Voice::default()).unwrap());
         let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
@@ -1181,7 +1200,7 @@ mod tests {
     #[ignore]
     fn hears_place_names() {
         use sherpa_onnx::{GenerationConfig, LinearResampler};
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let places = ["red tent", "blue tent", "fire pit", "water tank"];
         let commands = [
             "Go to the {}.",
@@ -1318,6 +1337,20 @@ mod tests {
         assert_eq!(recent.end, 5);
         assert_eq!(recent.since(3), [4.0, 5.0]);
         assert_eq!(recent.since(0), [1.0, 2.0, 3.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn a_lone_stop_counts_while_fren_counts_for_one() {
+        let stop = Some(Duration::from_millis(120));
+        assert!(echo_only(stop, false), "talking, Fren takes a stop this brief for its own voice");
+        assert!(!echo_only(stop, true), "counting for a try of \"stop\", the words decide");
+        assert!(!echo_only(Some(ENOUGH), false));
+        assert!(!echo_only(None, false), "not said over Fren");
+        assert!(!echo_only(None, true));
+        let counting = "four, five, six";
+        assert!(!takes_the_turn("Stop, five.", counting, true, false, false), "half of it is Fren's own words");
+        assert!(takes_the_turn("Stop, five.", counting, true, false, true), "the count never says stop");
+        assert!(!takes_the_turn("Five, six.", counting, true, false, true), "the count alone is still Fren's own voice");
     }
 
     #[test]

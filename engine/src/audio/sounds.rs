@@ -1,5 +1,5 @@
-//! Fren's sounds besides its voice: the tones for listening and for stopping, and a robot's laugh and sigh. All are
-//! made in code, so none copies a person, and each is quieter than the voice.
+//! Fren's sounds besides its voice: the tones for listening and for stopping, the bip at a dash, and a robot's laugh and
+//! sigh. All are made in code, so none copies a person, and each is quieter than the voice.
 
 use std::f32::consts::{PI, TAU};
 
@@ -14,6 +14,17 @@ pub(crate) fn beep(rate: u32) -> Vec<f32> {
 /// The soft falling tone for "I've stopped listening".
 pub(crate) fn soft_tone(rate: u32) -> Vec<f32> {
     tone(rate, &[(660.0, 0.12), (440.0, 0.18)], 0.12)
+}
+
+/// Two quick even notes where a dash breaks a sentence, neither rising nor falling, so never the listening or stop tone.
+fn bip(rate: u32) -> Vec<f32> {
+    tone(rate, &[(1175.0, 0.035), (0.0, 0.025), (1175.0, 0.035)], 0.12)
+}
+
+/// A dash as a beat of its own: a pause, the bip, a shorter pause; played straight between the words, the bip ran into them.
+pub(crate) fn dash(rate: u32) -> Vec<f32> {
+    let pause = |seconds: f32| vec![0.0; (seconds * rate as f32) as usize];
+    [pause(0.25), bip(rate), pause(0.15)].concat()
 }
 
 /// A giggle: one note falling from 740 to 587 Hz over 0.4 s, its pitch and loudness fluttering 14 times a second.
@@ -105,7 +116,14 @@ mod tests {
 
     #[test]
     fn every_sound_starts_and_ends_without_a_click() {
-        for (name, sound) in [("beep", beep(RATE)), ("soft tone", soft_tone(RATE)), ("laugh", laugh(RATE)), ("sigh", sigh(RATE))] {
+        for (name, sound) in [
+            ("beep", beep(RATE)),
+            ("soft tone", soft_tone(RATE)),
+            ("bip", bip(RATE)),
+            ("dash", dash(RATE)),
+            ("laugh", laugh(RATE)),
+            ("sigh", sigh(RATE)),
+        ] {
             assert!(sound.iter().all(|s| s.is_finite()), "{name}");
             let (first, last) = (sound[0].abs(), sound[sound.len() - 1].abs());
             assert!(first < 0.01 && last < 0.01, "{name} starts at {first} and ends at {last}");
@@ -118,6 +136,22 @@ mod tests {
             assert!((sound.len() as f32 / RATE as f32 - seconds).abs() < 0.001);
             assert!((sound.iter().fold(0.0f32, |m, s| m.max(s.abs())) - FLOURISH).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn a_bip_is_shorter_and_quieter_than_a_laugh() {
+        let (bip, laugh) = (bip(RATE), laugh(RATE));
+        assert!(bip.len() * 4 < laugh.len());
+        assert!(bip.iter().fold(0.0f32, |m, s| m.max(s.abs())) < FLOURISH);
+    }
+
+    #[test]
+    fn a_dash_pauses_then_bips_then_pauses_less() {
+        let dash = dash(RATE);
+        let sounding = |s: &f32| s.abs() > 1e-3;
+        let before = dash.iter().position(sounding).unwrap() as f32 / RATE as f32;
+        let after = (dash.len() - 1 - dash.iter().rposition(sounding).unwrap()) as f32 / RATE as f32;
+        assert!(before > after && after > 0.1, "{before:.2} s before the bip, {after:.2} s after");
     }
 
     #[test]

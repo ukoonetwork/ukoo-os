@@ -512,7 +512,7 @@ mod tests {
     #[ignore]
     async fn recalls_on_real_lines() {
         let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let now = Zoned::now();
         let lines = store.last_said(200).unwrap();
         let mut carried = [0usize; 3];

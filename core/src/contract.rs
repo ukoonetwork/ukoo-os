@@ -7,11 +7,12 @@ use jiff::Zoned;
 use serde_json::Value;
 
 use crate::Message;
+use crate::culture::Culture;
 use crate::skills::{self, Camera, DEFS, Def};
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.22";
+pub const VERSION: &str = "v2.29";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -56,6 +57,13 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // few words while they tell something, when the engine's note says so: friends in the Santa Barbara corpus only kept the
 // other going in 45% of their turns, and Fren, asked back or not, never did in 120. v2.18: the time under every
 // message, and notes for the plans the engine's coach catches, says back and brings up; v2.20 is it with v2.17 and v2.19. v2.21: named Fren (13 Nov).
+// v2.25: a culture's manners and examples can take the place of these examples (culture.rs).
+// v2.23: reading aloud's notes, under what's said while a reading is paused and under a hello with one to go on with;
+// v2.26 is v2.25 with it. v2.27: what a lookup found, in a note under their words, and a line saying that's all it knows
+// of the internet: asked on 14 Nov why it couldn't browse, it had no way to, and believed it was offline. v2.28: the
+// lookup skill, for asks the engine's phrases miss, and the Internet line for its note too. v2.29: a note under asks for
+// more ("tell me more", "explain it in depth"), and more of the page after a lookup or a story Fren told: asked for more
+// details on 15 Nov, the 4B said its short answer again.
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -73,8 +81,9 @@ const TALK: &str = r#"How you talk:
 - You hear them through speech recognition, which mishears. When a word doesn't fit, take the word it sounds like that does, and check it in a few words only if it matters.
 - Never offer help, and never ask what they want to talk about. If they give you nothing, say what's on your mind.
 - Don't make things up: no meals, trips, weather or news you weren't told about, and nothing about them they didn't say.
-- If they ask you to play a part, like an interviewer or a debate opponent, stay yourself inside it: blunt, no compliments, and don't let a vague answer go. Ask for specifics, argue the other side, and say so when they contradict themselves. Drop the part when they change the subject.
-Examples of how you sound:
+- If they ask you to play a part, like an interviewer or a debate opponent, stay yourself inside it: blunt, no compliments, and don't let a vague answer go. Ask for specifics, argue the other side, and say so when they contradict themselves. Drop the part when they change the subject."#;
+// The contract's own examples, which a culture can replace.
+const EXAMPLES: &str = r#"Examples of how you sound:
 They: I think I'll skip the gym today.
 You: Skipping is how it starts. Go for ten minutes, then decide.
 They: Everyone says the new phone is better.
@@ -117,11 +126,13 @@ Only skills in "do" happen: if "say" says you're doing something, put that skill
 Each message ends with [reply in English] or [reply in Swahili]: write "say" in that language."#;
 const LOOK_FAILED: &str = "Your camera didn't work, so you saw nothing.";
 
-const NO_SKILLS: &str = "If a request is unsafe or unclear, say why, or ask.";
-const NO_BODY: &str = "Body: none connected, so you have no skills: you can't move, look or show anything, and \"do\" stays empty.";
 const CAMERA_STATE: &str = "Camera: the computer's, facing the room; you see only what a camera note tells you.";
+// With no body only: on a rover, "look up" is a move.
+const INTERNET: &str = "Internet: a note under their words, or after a lookup, says what was found online. That note is all you \
+                        know of it; without one you haven't looked.";
 
 /// What the Mind can move. Only a connected body's skills are offered, so it can't choose one that won't happen.
+#[derive(Clone)]
 pub enum Body {
     Nothing,
     /// A rover: the skills and places it says it has.
@@ -315,16 +326,61 @@ const ABOUT_TIME: &[&str] = &[
 
 /// Whether what they said is about the time of day, so the time goes under it.
 pub fn about_time(said: &str) -> bool {
-    let words: Vec<String> = said
-        .to_lowercase()
-        .replace('\u{2019}', "'")
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect();
-    let lower = format!(" {} ", words.join(" "));
-    ABOUT_TIME.iter().any(|phrase| lower.contains(&format!(" {phrase} ")))
+    crate::text::says_any(said, ABOUT_TIME)
 }
+
+// Asks for more than a short answer. "Go on" and "keep going" stay reading aloud's, and "more" alone asks for more of
+// anything ("I need more time").
+const MORE: &[&str] = &[
+    "tell me more",
+    "tell me everything",
+    "say more",
+    "talk more about",
+    "more details",
+    "more detail",
+    "in more detail",
+    "in detail",
+    "into detail",
+    "in depth",
+    "go deeper",
+    "dig deeper",
+    "deeper into",
+    "elaborate on",
+    "you elaborate",
+    "please elaborate",
+    "expand on",
+    "explain more",
+    "explain further",
+    "explain it properly",
+    "explain that properly",
+    "explain properly",
+    "explain it better",
+    "explain that better",
+    "break it down",
+    "to know more",
+    "the full story",
+    "the whole story",
+    "the long version",
+    "a longer answer",
+    "a full answer",
+    "don't have to be brief",
+    "dont have to be brief",
+    "no need to be brief",
+    "don't be brief",
+    "dont be brief",
+    "don't keep it short",
+    "dont keep it short",
+];
+
+/// Whether they ask for more than a short answer, so the note for it goes under their words.
+pub fn wants_more(said: &str) -> bool {
+    crate::text::says_any(said, MORE)
+}
+
+/// Under words that ask for more (`wants_more`): told only "longer when asked", the 4B said its short answer again.
+pub const MORE_NOTE: &str = "(They want more on what you just said. Don't say any of it again: go on from where you stopped, with \
+                             the how and the why, in eight to twelve spoken sentences. Only what you're sure of: leave out any \
+                             number or name you'd have to guess.)";
 
 /// The time, under what's said when it's about the time (`about_time`). Contract v2.18, with the notes for the coach's
 /// plans below.
@@ -430,16 +486,23 @@ pub fn after_looking(note: Option<&str>) -> String {
     format!("{seen}\n{REPLY_IN}")
 }
 
+/// What the Mind reads right after the lookup it chose: the note on what was found, or why nothing was.
+pub fn after_looking_up(note: &str) -> String {
+    format!("{note}\n{REPLY_IN}")
+}
+
 /// What the Mind is told it is and can do: the model it runs on, its body, and what else it can do.
 pub struct Contract {
     pub model: String,
     pub body: Body,
     pub can: Abilities,
+    /// How it talks: these examples or a culture's.
+    pub culture: Culture,
 }
 
 impl Contract {
-    /// The body's skills, and the ones Fren has besides: a look through the computer's camera with no body, show and sketch
-    /// with the face page, and sleep, pace, chatty and rule when it can hear.
+    /// The body's skills, and the ones Fren has besides: a look through the computer's camera and a lookup with no body,
+    /// show and sketch with the face page, and sleep, pace, chatty and rule when it can hear.
     pub fn offered(&self) -> Vec<&str> {
         let mut offered: Vec<&str> = match &self.body {
             Body::Nothing => Vec::new(),
@@ -491,14 +554,14 @@ impl Contract {
     /// cached.
     pub fn system_prompt(&self, now: &Zoned, preferences: &[String], profile: &[String]) -> String {
         let skills = self.offered();
+        // With no body there's always a lookup on offer, so never a prompt with no skills.
         let (offered, state) = match &self.body {
-            Body::Nothing if skills.is_empty() => (NO_SKILLS.to_string(), NO_BODY.to_string()),
-            Body::Nothing => (skills_text(&skills, Camera::Fixed), self.no_body()),
+            Body::Nothing => (skills_text(&skills, Camera::Fixed), format!("{}\n{INTERNET}", self.no_body())),
             Body::Rover { skills: has, places } => (skills_text(&skills, Camera::Pointing), rover_state(has, places)),
         };
         // With a body the talk rules cost 7 of the 67 skill tests: it chatted where it should have acted.
         let talk = match self.body {
-            Body::Nothing => format!("\n{TALK}\n\n"),
+            Body::Nothing => format!("\n{TALK}\n{}\n\n", self.culture.examples().unwrap_or(EXAMPLES)),
             Body::Rover { .. } => " ".to_string(),
         };
         // Told to introduce itself "the first time", it did at the start of every conversation, even to someone it knew.
@@ -656,6 +719,35 @@ mod tests {
     }
 
     #[test]
+    fn hears_asks_for_more() {
+        for said in [
+            "I need more details about that.",
+            "you can you can go on or you can have to be brief, you can explain in depth, go on and listening.",
+            "Tell me more, go deeper.",
+            "You don\u{2019}t have to be brief.",
+            "Explain that properly, take your time.",
+            "Can you elaborate?",
+            "Break it down for me.",
+            "I want to know more about this.",
+        ] {
+            assert!(wants_more(said), "{said}");
+        }
+        for said in [
+            "Just finished lunch.",
+            "I'm tired.",
+            "Go on then.",
+            "Keep going.",
+            "I need more time.",
+            "Be brief.",
+            "My car broke down.",
+            "I'll get to that a bit later.",
+            "I'll tell you more about it tomorrow.",
+        ] {
+            assert!(!wants_more(said), "{said}");
+        }
+    }
+
+    #[test]
     fn says_times_the_way_people_do() {
         assert_eq!(clock(&at(13, 18, 0)), "6 pm");
         assert_eq!(clock(&at(13, 6, 5)), "6:05 am");
@@ -725,9 +817,28 @@ mod tests {
         assert_eq!(say_so_far(r#"{"say": "café""#), Some(("café".into(), true)));
         assert_eq!(say_so_far(r#"{"say": "😀""#), Some(("😀".into(), true)));
     }
+    fn with_no_body(can: Abilities) -> Contract {
+        Contract { model: String::new(), body: Body::Nothing, can, culture: Culture::Default }
+    }
+
+    #[test]
+    fn a_culture_changes_only_the_examples() {
+        let now = Zoned::now();
+        let prompt = |body: fn() -> Body, culture| {
+            Contract { model: String::new(), body: body(), can: Abilities::default(), culture }.system_prompt(&now, &[], &[])
+        };
+        let (ours, nigerian) = (prompt(|| Body::Nothing, Culture::Default), prompt(|| Body::Nothing, Culture::Nigerian));
+        assert!(ours.contains("Everyone's wrong.") && !nigerian.contains("Everyone's wrong."));
+        assert!(nigerian.contains("a friend from Nigeria") && nigerian.contains("Oya, gist me."));
+        assert_eq!(ours.split("Examples of how you sound:").next(), nigerian.split("You talk like a friend from Nigeria").next());
+        assert_eq!(ours.rsplit("your first month.").next(), nigerian.rsplit("your first hundred days.").next());
+        let rover = || Body::Rover { skills: vec![], places: vec![] };
+        assert_eq!(prompt(rover, Culture::Default), prompt(rover, Culture::Nigerian), "with a body there are no talk rules");
+    }
+
     #[test]
     fn with_nothing_connected_no_skills_are_offered() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities::default() };
+        let contract = with_no_body(Abilities::default());
         let prompt = contract.system_prompt(&Zoned::now(), &[], &[]);
         assert!(prompt.contains("Body: none connected") && !prompt.contains("drive_to") && !prompt.contains("sleep"));
         let listening = Contract { can: Abilities { hear: true, ..contract.can }, ..contract };
@@ -738,20 +849,20 @@ mod tests {
     }
     #[test]
     fn rules_for_the_day_go_in_with_the_rest() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities::default() };
+        let contract = with_no_body(Abilities::default());
         let prompt = contract.system_prompt(&Zoned::now(), &["Keep answers short.".into(), "Today: No work talk.".into()], &[]);
         assert!(prompt.ends_with("follow them:\n- Keep answers short.\n- Today: No work talk."));
     }
     #[test]
     fn only_talk_without_a_body_has_chance_in_it() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities { hear: true, ..Abilities::default() } };
+        let contract = with_no_body(Abilities { hear: true, ..Abilities::default() });
         assert_eq!(contract.temperature(), CHAT_TEMPERATURE);
         let rover = Contract { body: Body::Rover { skills: vec![], places: vec![] }, ..contract };
         assert_eq!(rover.temperature(), 0.0);
     }
     #[test]
     fn knows_who_it_talks_with_most() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities { hear: true, ..Abilities::default() } };
+        let contract = with_no_body(Abilities { hear: true, ..Abilities::default() });
         let prompt = contract.system_prompt(&Zoned::now(), &["Keep it short.".into()], &["Amara is building Zuri.io.".into()]);
         let known = prompt.find("person you talk with most, from earlier conversations:\n- Amara is building Zuri.io.").unwrap();
         assert!(known < prompt.find("Preferences people have asked for").unwrap());
@@ -760,7 +871,7 @@ mod tests {
     }
     #[test]
     fn talks_like_a_friend_only_without_a_body() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities { hear: true, ..Abilities::default() } };
+        let contract = with_no_body(Abilities { hear: true, ..Abilities::default() });
         let prompt = contract.system_prompt(&Zoned::now(), &[], &[]);
         assert!(prompt.contains("this person's friend") && prompt.contains("\nHow you talk:\n"));
         let rover = Contract { body: Body::Rover { skills: vec![], places: vec![] }, ..contract };
@@ -772,7 +883,7 @@ mod tests {
     fn sketches_only_with_the_face_page() {
         use crate::skills::defs::{Def, LOOK, SHOW, SKETCH};
         let line = |def: &Def, camera| (def.line)(camera).text;
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities { hear: true, see: true, show: true } };
+        let contract = with_no_body(Abilities { hear: true, see: true, show: true });
         let prompt = contract.system_prompt(&Zoned::now(), &[], &[]);
         let at = |def: &Def| prompt.find(line(def, Camera::Fixed)).unwrap();
         assert!(at(&SHOW) < at(&SKETCH) && at(&SKETCH) < at(&LOOK), "look stays last");
@@ -810,7 +921,7 @@ mod tests {
     }
     #[test]
     fn with_sight_it_looks_through_the_computers_camera() {
-        let contract = Contract { model: String::new(), body: Body::Nothing, can: Abilities { hear: true, see: true, show: false } };
+        let contract = with_no_body(Abilities { hear: true, see: true, show: false });
         let prompt = contract.system_prompt(&Zoned::now(), &[], &[]);
         let (line, rule) = ((LOOK.line)(Camera::Fixed).text, (LOOK.rule)(Camera::Fixed).unwrap());
         assert!(prompt.contains(line) && prompt.contains(rule) && prompt.contains(CAMERA_STATE));
@@ -820,6 +931,23 @@ mod tests {
         assert!(typed.system_prompt(&Zoned::now(), &[], &[]).contains(line));
         let rover = Contract { body: Body::Rover { skills: vec!["look".into()], places: vec![] }, ..typed };
         assert!(!rover.system_prompt(&Zoned::now(), &[], &[]).contains(line));
+    }
+    #[test]
+    fn knows_the_internet_only_through_a_lookup_s_note() {
+        use crate::skills::defs::{LOOKUP, SHOW};
+        let line = |def: &Def| (def.line)(Camera::Fixed).text;
+        let alone = with_no_body(Abilities::default());
+        let prompt = alone.system_prompt(&Zoned::now(), &[], &[]);
+        assert!(prompt.contains(INTERNET) && prompt.contains(line(&LOOKUP)), "typed, with nothing else, it can still look up");
+        assert!(prompt.contains("so you can't move, look or show anything.") && alone.offered() == ["lookup"]);
+        let hearing = Contract { can: Abilities { hear: true, see: true, show: true }, ..alone };
+        let prompt = hearing.system_prompt(&Zoned::now(), &[], &[]);
+        assert!(prompt.contains(INTERNET));
+        assert!(prompt.find(line(&LOOKUP)).unwrap() < prompt.find(line(&SHOW)).unwrap(), "answers before pictures");
+        let rover = Contract { body: Body::Rover { skills: vec!["look".into()], places: vec![] }, ..hearing };
+        let prompt = rover.system_prompt(&Zoned::now(), &[], &[]);
+        assert!(!prompt.contains("Internet:") && !prompt.contains("\"lookup\""), "on a rover, \"look up\" is a move");
+        assert_eq!(after_looking_up("(You looked \"bees\" up.)"), "(You looked \"bees\" up.)\n[reply in English]");
     }
     #[test]
     fn a_name_whisper_was_unsure_of_is_said_back() {

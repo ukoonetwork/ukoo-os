@@ -12,11 +12,11 @@ mod tests {
     use ukoo_core::Message;
     use ukoo_core::contract::{self, Abilities, Body};
 
-    use crate::audio::clauses::Clauses;
+    use crate::audio::clauses::{Clauses, for_kokoro};
     use crate::audio::ears::{self, END_OF_SPEECH, read_wav};
     use crate::audio::mouth;
     use crate::audio::parakeet::Parakeet;
-    use crate::audio::voices::Voice;
+    use crate::audio::voices::{Voice, onset, starts_at};
     use crate::memory::{recall, store::Store, upkeep};
     use crate::mind::Mind;
     use crate::mind::ollama::Client;
@@ -32,7 +32,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn reads_ahead_when_the_history_moves() {
-        let ollama = Client::new("http://localhost:11434").unwrap();
+        let ollama = Client::for_evals();
         let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let line = |i: usize| {
@@ -77,7 +77,7 @@ mod tests {
     #[test]
     #[ignore]
     fn pauses_mid_turn() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let models = crate::models_folder();
         let kept = std::env::var("UKOO_SPEECH").map(PathBuf::from).unwrap_or_else(|_| crate::memory_folder().join("speech"));
         let parakeet = Parakeet::load(&models).unwrap();
         let mut files = Vec::new();
@@ -134,15 +134,15 @@ mod tests {
     /// UKOO_CLIPS=<folder of 16 kHz WAVs> UKOO_DB=<a copy of a memory> [UKOO_MIND=<model>] \
     /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama): each stage as Fren does it now,
     /// Parakeet starting at the pause and openers made in advance, against Parakeet on all of it after the silence and
-    /// the first clause made then.
+    /// the first clause made then. "Heard" also counts the silence Kokoro's sound starts with, before the voice.
     #[tokio::test]
     #[ignore]
     async fn voice_round_trip() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let models = crate::models_folder();
         let clips = PathBuf::from(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: a folder of recordings"));
         let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let ollama = Client::new("http://localhost:11434").unwrap();
-        let parakeet = Parakeet::load(&root.join("models")).unwrap();
+        let ollama = Client::for_evals();
+        let parakeet = Parakeet::load(&models).unwrap();
         // UKOO_MIND tries another model; Fren's is qwen3:14b.
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| contract::MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
@@ -155,17 +155,24 @@ mod tests {
         // UKOO_KOKORO_THREADS tries another number of threads.
         let threads = std::env::var("UKOO_KOKORO_THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(mouth::THREADS);
         let (to_voice, clauses) = std::sync::mpsc::channel::<String>();
-        let (voiced, took) = std::sync::mpsc::channel::<Duration>();
-        let tts = root.join("models/tts/kokoro-multi-lang-v1_0");
+        // How long each clause took to make, and how long its sound is silent before the voice starts.
+        let (voiced, took) = std::sync::mpsc::channel::<(Duration, Duration)>();
+        let tts = models.join("tts/kokoro-multi-lang-v1_0");
         std::thread::spawn(move || {
             mouth::urgent();
             let kokoro = mouth::kokoro(&tts, "model.onnx", threads).unwrap();
-            let speak = GenerationConfig { sid: Voice::default().speaker(), speed: mouth::SPEED, ..Default::default() };
+            let voice = Voice::default();
+            let speak = GenerationConfig { sid: voice.speaker(), speed: mouth::SPEED, ..Default::default() };
             kokoro.generate_with_config("Hi.", &speak, None::<fn(&[f32], f32) -> bool>);
+            let rate = kokoro.sample_rate();
             for clause in clauses {
                 let started = Instant::now();
-                kokoro.generate_with_config(&clause, &speak, None::<fn(&[f32], f32) -> bool>);
-                voiced.send(started.elapsed()).ok();
+                let made = kokoro.generate_with_config(&for_kokoro(&clause), &speak, None::<fn(&[f32], f32) -> bool>);
+                let sound = made.map(|audio| voice.says(audio.samples(), rate as u32, &clause)).unwrap_or_default();
+                // A reply's first clause plays into a quiet speaker, from just before its voice, as Fren's does.
+                let sound = &sound[starts_at(&sound, rate as u32)..];
+                let took = started.elapsed();
+                voiced.send((took, Duration::from_secs_f64(onset(sound) as f64 / f64::from(rate)))).ok();
             }
         });
 
@@ -177,24 +184,29 @@ mod tests {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         // What Fren has ready to say at once: the openers it makes while idle, and any short clause made before.
         let mut kept: HashSet<String> = mouth::OPENERS.iter().map(|opener| opener.to_string()).collect();
-        let mut rows: Vec<[f64; 10]> = Vec::new();
+        let mut rows: Vec<[f64; 14]> = Vec::new();
         let mut dones = Vec::new();
+        let mut voiced_beside: Vec<(String, f64)> = Vec::new();
         let mut cut_off = 0;
         println!(
-            "{:<5} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6}  first clause",
-            "clip", "hear", "then", "recall", "prompt", "word", "clause", "voice", "now", "then"
+            "{:<5} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  first clause",
+            "clip", "hear", "then", "recall", "prompt", "word", "clause", "voice", "now", "then", "early", "tokens", "silent", "heard"
         );
         for file in &files {
             let samples = read_wav(file).unwrap();
             // As Fren hears it now: Parakeet gets the guess at the pause, and only what it takes past the silence counts.
-            let mut pieces = ears::pieces_of(&root.join("models"), &samples);
+            let mut pieces = ears::pieces_of(&models, &samples);
             // More than one piece: Fren would have taken its turn before the recording ended, cutting the person off.
             cut_off += usize::from(pieces.len() > 1);
             let Some((whole, guessed)) = pieces.pop() else { continue };
             let heard_at = Instant::now();
-            let (said, hear) = match &guessed {
-                Some((guess, ahead)) => (parakeet.hear(guess).map(|heard| heard.text), heard_at.elapsed().saturating_sub(*ahead)),
-                None => (parakeet.hear(&whole).map(|heard| heard.text), heard_at.elapsed()),
+            // `early`: how long before the silence ends the guess's words are ready, were the Mind to start on them.
+            let (said, hear, early) = match &guessed {
+                Some((guess, ahead)) => {
+                    let said = parakeet.hear(guess).map(|heard| heard.text);
+                    (said, heard_at.elapsed().saturating_sub(*ahead), ahead.saturating_sub(heard_at.elapsed()))
+                }
+                None => (parakeet.hear(&whole).map(|heard| heard.text), heard_at.elapsed(), Duration::ZERO),
             };
             let said = match said {
                 Ok(said) if !said.is_empty() => said,
@@ -233,8 +245,9 @@ mod tests {
                     (reply.done, clause)
                 }
             };
-            let voice_then = took.recv().unwrap();
+            let (voice_then, silent) = took.recv().unwrap();
             dones.push(ms(reply.done));
+            voiced_beside.push((clause.clone(), ms(voice_then)));
             let voice = if kept.contains(&clause) { Duration::ZERO } else { voice_then };
             if clause.split_whitespace().count() <= mouth::KEPT_WORDS {
                 kept.insert(clause.clone());
@@ -253,20 +266,54 @@ mod tests {
                 total,
                 then,
                 remembered,
+                ms(early),
+                reply.prompt_tokens.unwrap_or(0) as f64,
+                ms(silent),
+                total + ms(silent),
             ];
             let name = file.file_stem().unwrap().to_string_lossy();
             let guess = if guessed.is_some() { "" } else { " (no guess)" };
             println!(
-                "{name:<5} {:>6.0} {:>6.0} {:>6.0} {:>7.0} {:>7.0} {:>7.0} {:>6.0} {:>6.0} {:>6.0}  {clause:?}{guess}",
-                row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
+                "{name:<5} {:>6.0} {:>6.0} {:>6.0} {:>7.0} {:>7.0} {:>7.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0} {:>6.0}  {clause:?}{guess}",
+                row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[10], row[11], row[12], row[13]
             );
             for line in &memories.lines {
                 println!("      remembered: {line}");
             }
             rows.push(row);
         }
+        // The same first clauses again with the Mind idle: what voicing them beside its writing costs.
+        let alone: Vec<f64> = voiced_beside
+            .iter()
+            .map(|(clause, _)| {
+                to_voice.send(clause.clone()).unwrap();
+                ms(took.recv().unwrap().0)
+            })
+            .collect();
+        println!(
+            "Kokoro on each first clause: {:.0} ms beside the Mind's writing, {:.0} ms with the Mind idle (medians)",
+            median(voiced_beside.iter().map(|(_, took)| *took).collect()),
+            median(alone)
+        );
         let column = |i: usize| median(rows.iter().map(|r| r[i]).collect());
         let under = rows.iter().filter(|r| r[7] < 1500.0).count();
+        println!(
+            "heard: the voice starts {:.0} ms into the first clause's sound (median), so the first sound is heard {:.0} ms after the words end; {} of {} under 1.5 s",
+            column(12),
+            column(13),
+            rows.iter().filter(|r| r[13] < 1500.0).count(),
+            rows.len()
+        );
+        let at_the_guess: Vec<f64> = rows.iter().map(|r| r[7] - r[10]).collect();
+        println!(
+            "begun at the guess: the words are ready {:.0} ms before the silence ends (median), for a total of {:.0} ms, {} of {} under 1.5 s; ready-made first clauses: {}; prompt {:.0} tokens (median)",
+            column(10),
+            median(at_the_guess.clone()),
+            at_the_guess.iter().filter(|total| **total < 1500.0).count(),
+            rows.len(),
+            rows.iter().filter(|r| r[6] == 0.0).count(),
+            column(11)
+        );
         println!("Kokoro on {threads} threads; the whole reply written in {:.0} ms (median); {cut_off} recordings cut off", median(dones));
         println!(
             "median ms: end of speech {:.0}, hear {:.0} (whole recording {:.0}), recall {:.0}, prompt read {:.0}, first word {:.0}, first clause {:.0}, voice {:.0}; total {:.0} now, {:.0} without the guess or openers; {under} of {} under 1.5 s; words remembered {:.0}",

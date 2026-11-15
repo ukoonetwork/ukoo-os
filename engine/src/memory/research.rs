@@ -21,8 +21,6 @@ use crate::mind::ollama::Client;
 // non-commercial use in a feed reader, so a shipped Ukoo OS needs another source (UKOO-LATER.md, licences).
 const NEWS: &str = "https://www.bing.com/news/search";
 const WINDOWS: [&str; 2] = ["interval=\"7\"", "interval=\"8\""];
-// Anything bigger isn't an article's page.
-const MOST_BYTES: u64 = 4_000_000;
 const CHOICE_TOKENS: i32 = 16;
 const NOTE_TOKENS: i32 = 300;
 
@@ -63,6 +61,8 @@ impl Store {
     fn research(&self) -> rusqlite::Result<&Connection> {
         let conn = self.conn();
         conn.execute_batch(TABLES)?;
+        // Until 14 Nov a dropped topic was only marked, and kept the words that asked for it.
+        conn.execute("DELETE FROM topics WHERE dropped_at IS NOT NULL", [])?;
         Ok(conn)
     }
 
@@ -82,12 +82,20 @@ impl Store {
         Ok(true)
     }
 
-    /// Stops following a topic; false when it wasn't followed.
-    pub fn unfollow(&self, words: &str, at: i64) -> Result<bool> {
-        let changed = self
-            .research()?
-            .execute("UPDATE topics SET dropped_at = ?2 WHERE lower(words) = lower(?1) AND dropped_at IS NULL", params![words, at])?;
-        Ok(changed > 0)
+    /// Stops following a topic and deletes it, with what was read for it, since it keeps the words that asked for it;
+    /// false when it wasn't followed.
+    pub fn unfollow(&self, words: &str) -> Result<bool> {
+        Ok(self.research()?.execute("DELETE FROM topics WHERE lower(words) = lower(?1)", [words])? > 0)
+    }
+
+    /// Deletes the topics followed during conversation `id`, with what was read for them, as it's forgotten. Topics
+    /// don't record their conversation, so its time says which: conversations never overlap.
+    pub(crate) fn forget_topics_of(&self, id: i64) -> rusqlite::Result<usize> {
+        self.research()?.execute(
+            "DELETE FROM topics WHERE since BETWEEN (SELECT started_at FROM conversations WHERE id = ?1)
+             AND (SELECT max(at) FROM turns WHERE conversation_id = ?1)",
+            [id],
+        )
     }
 
     /// The topics followed, oldest first.
@@ -191,7 +199,7 @@ pub fn heard(store: &Store, said: &str, riding: Option<&Raised>, at: i64) -> Res
         }
         Asked::Drop(topic) => {
             let topic = pointed(topic);
-            let was = !topic.is_empty() && store.unfollow(&topic, at)?;
+            let was = !topic.is_empty() && store.unfollow(&topic)?;
             let still: Vec<String> = store.followed()?.into_iter().map(|topic| topic.words).collect();
             let done = was.then(|| format!("Stopped following the news on \"{topic}\"."));
             Heard { note: research::dropped(&topic, was, &still), done, raised: None, follows: false }
@@ -247,9 +255,10 @@ async fn read_topic(store: &Store, ollama: &Client, mind: &Mind, lookups: &Looku
     Ok(chosen)
 }
 
-async fn search(lookups: &Lookups, words: &str) -> Result<Vec<Story>> {
+/// The stories Bing's news search has on `words`, from the last day, else the last week: research mode's and a lookup's.
+pub(crate) async fn search(lookups: &Lookups, words: &str) -> Result<Vec<Story>> {
     for window in WINDOWS {
-        let feed = lookups.client().get(NEWS).query(&[("q", words), ("format", "rss"), ("qft", window)]).send().await?;
+        let feed = lookups.news().get(NEWS).query(&[("q", words), ("format", "rss"), ("qft", window)]).send().await?;
         let stories = research::stories(&feed.error_for_status()?.text().await?).map_err(|e| anyhow!("the news feed didn't read: {e}"))?;
         if !stories.is_empty() {
             return Ok(stories);
@@ -259,14 +268,8 @@ async fn search(lookups: &Lookups, words: &str) -> Result<Vec<Story>> {
 }
 
 /// The article's words from its page; none when the page can't be had or isn't one.
-async fn article(lookups: &Lookups, link: &str) -> Option<String> {
-    let page = lookups.client().get(link).send().await.ok()?.error_for_status().ok()?;
-    let html =
-        page.headers().get(reqwest::header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).is_some_and(|kind| kind.contains("html"));
-    if !html || page.content_length().is_some_and(|bytes| bytes > MOST_BYTES) {
-        return None;
-    }
-    Some(research::article_text(&page.text().await.ok()?))
+pub(crate) async fn article(lookups: &Lookups, link: &str) -> Option<String> {
+    Some(research::article_text(&lookups.page(link).await.ok()?, research::ARTICLE_CHARS))
 }
 
 /// Which story the Mind would tell, from 0; none when none is worth it.
@@ -297,7 +300,7 @@ async fn write_note(ollama: &Client, mind: &Mind, story: &Story, text: &str) -> 
 }
 
 /// The day a story came out, as the Mind reads it.
-fn day(story: &Story) -> String {
+pub(crate) fn day(story: &Story) -> String {
     story
         .published
         .and_then(|at| Timestamp::from_second(at).ok())
@@ -329,7 +332,7 @@ pub async fn command(store: &Store, ollama: &Client, change: Option<Command>) ->
         }
         Some(Command::Drop { words }) => {
             let words = words.join(" ");
-            match store.unfollow(&words, at)? {
+            match store.unfollow(&words)? {
                 true => println!("Stopped following \"{words}\"."),
                 false => println!("\"{words}\" wasn't followed."),
             }
@@ -370,6 +373,7 @@ mod tests {
     use jiff::Zoned;
 
     use super::*;
+    use crate::memory::store::{MemoryId, Speaker};
 
     fn story(link: &str) -> Story {
         Story { title: format!("Story at {link}"), link: link.into(), source: "Example".into(), published: None, summary: "S".into() }
@@ -381,11 +385,27 @@ mod tests {
         assert!(store.follow("cricket", "Keep me posted on cricket.", 1).unwrap());
         assert!(!store.follow("Cricket", "", 2).unwrap(), "the same topic, however it's written");
         assert_eq!(store.followed().unwrap().len(), 1);
-        assert!(store.unfollow("CRICKET", 3).unwrap());
-        assert!(!store.unfollow("cricket", 4).unwrap());
+        assert!(store.unfollow("CRICKET").unwrap());
+        assert!(!store.unfollow("cricket").unwrap());
         assert!(store.followed().unwrap().is_empty());
         assert!(store.follow("cricket", "again", 5).unwrap(), "followed again");
         assert_eq!(store.followed().unwrap()[0].why, "again");
+    }
+
+    #[test]
+    fn forgetting_a_conversation_forgets_the_topics_it_followed() {
+        let store = Store::in_memory().unwrap();
+        let first = store.start_conversation(100).unwrap();
+        store.add_turn(first, 110, Speaker::Person, "Keep me posted on cricket.", None).unwrap();
+        store.follow("cricket", "Keep me posted on cricket.", 110).unwrap();
+        store.add_turn(first, 111, Speaker::Ukoo, "Will do.", None).unwrap();
+        store.end_conversation(first).unwrap();
+        let second = store.start_conversation(200).unwrap();
+        store.add_turn(second, 210, Speaker::Person, "Follow farming too.", None).unwrap();
+        store.follow("farming", "Follow farming too.", 210).unwrap();
+        store.forget(MemoryId::Conversation(first)).unwrap();
+        let left: Vec<String> = store.followed().unwrap().into_iter().map(|topic| topic.words).collect();
+        assert_eq!(left, ["farming"]);
     }
 
     #[test]
@@ -414,11 +434,11 @@ mod tests {
         assert_eq!(untold.iter().map(|r| r.note.as_str()).collect::<Vec<_>>(), ["Note two.", "Note one."], "newest first, kept once");
         assert_eq!((untold[1].topic.as_str(), untold[1].why.as_str()), ("cricket", "why"));
         store.told(untold[0].id, 400).unwrap();
-        store.unfollow("cricket", 400).unwrap();
+        store.unfollow("cricket").unwrap();
         assert!(store.untold(400, 5).unwrap().is_empty(), "told, or on a topic dropped");
         store.follow("cricket", "", 500).unwrap();
         assert!(store.untold(100 + research::FRESH_FOR, 5).unwrap().is_empty(), "old news");
-        assert_eq!(store.readings(5).unwrap().len(), 2);
+        assert_eq!(store.readings(5).unwrap().len(), 1, "a dropped topic's reading goes with it");
     }
 
     #[test]
@@ -460,8 +480,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn reads_and_tells_the_news() {
-        let (store, ollama, lookups) =
-            (Store::in_memory().unwrap(), Client::new("http://localhost:11434").unwrap(), Lookups::new().unwrap());
+        let (store, ollama, lookups) = (Store::in_memory().unwrap(), Client::for_evals(), Lookups::new().unwrap());
         let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities::default()).await.unwrap();
         for words in ["solid-state batteries", "cricket", "vertical farming"] {
             store.follow(words, "", 0).unwrap();
@@ -512,7 +531,13 @@ mod tests {
             let opened = mind.after_quiet(&ollama, &system, &[], hello).await.unwrap().unwrap_or_default();
             println!("  hello:  {opened}");
             let history = [Message::assistant(serde_json::json!({ "say": opened, "do": [] }).to_string())];
-            let more = contract::message("Tell me more about that.", &[], Raised::new(&reading).this_turn().as_deref());
+            // As a turn now answers it (contract v2.29): the story's page read on, or what rides when it won't open.
+            let mut raised = Raised::new(&reading);
+            let note = match article(&lookups, &reading.link).await.filter(|page| !page.trim().is_empty()) {
+                Some(page) => ukoo_core::lookup::read_on(&reading.topic, &page),
+                None => format!("{}\n{}", raised.this_turn().unwrap_or_default(), ukoo_core::lookup::read_on_failed(&reading.topic)),
+            };
+            let more = contract::message("Tell me more about that.", &[], Some(&note));
             println!("  more:   {}", mind.after_quiet(&ollama, &system, &history, more).await.unwrap().unwrap_or_default());
         }
         println!(
@@ -527,7 +552,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn says_what_it_follows() {
-        let (store, ollama) = (Store::in_memory().unwrap(), Client::new("http://localhost:11434").unwrap());
+        let (store, ollama) = (Store::in_memory().unwrap(), Client::for_evals());
         let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities::default()).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let lines = [

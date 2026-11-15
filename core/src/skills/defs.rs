@@ -32,6 +32,7 @@ pub enum Claim {
     Moving,
     Stopping,
     Looking,
+    LookingUp,
 }
 
 impl Claim {
@@ -45,6 +46,7 @@ impl Claim {
             Claim::Moving => "moving",
             Claim::Stopping => "stopping",
             Claim::Looking => "looking",
+            Claim::LookingUp => "looking it up",
         }
     }
 }
@@ -277,8 +279,24 @@ pub static SKETCH: Def = Def {
     ..BASE
 };
 
+// Contract v2.28: asked in words the engine's phrases miss ("do some research on…"), the Mind promised a lookup that
+// never came, or put a question into show; now it asks for one, and answers again from what the engine found.
+const LOOKUP_LINE: &str = r#"- {"skill": "lookup", "query": <the subject, in a few words>}: look it up online, in Wikipedia and the news, when they ask you to find out, check, search or research something, or for news or anything recent. You know nothing of it until a note comes back, so "say" only something short like "Let me look that up." Not for what you already know, and nothing about them in "query"."#;
+
+pub static LOOKUP: Def = Def {
+    name: "lookup",
+    args: |_, _| (json!({ "query": { "type": "string" } }), &["query"]),
+    target: Target::Fren,
+    // With no body only, as the Internet line: on a rover, "look up" is a move.
+    own: |body, _| matches!(body, Body::Nothing),
+    // Before show, so the line for answers comes before the one for pictures.
+    line: |_| Line { at: 118, text: LOOKUP_LINE },
+    claim: Some(Claim::LookingUp),
+    ..BASE
+};
+
 /// In the order the reply's schema lists them.
-pub static DEFS: [&Def; 12] = [&DRIVE_TO, &DRIVE, &TURN, &STOP, &SCAN, &SLEEP, &PACE, &CHATTY, &RULE, &LOOK, &SHOW, &SKETCH];
+pub static DEFS: [&Def; 13] = [&DRIVE_TO, &DRIVE, &TURN, &STOP, &SCAN, &SLEEP, &PACE, &CHATTY, &RULE, &LOOK, &SHOW, &SKETCH, &LOOKUP];
 
 impl Skill {
     /// Its definition: the match names every skill, so a new one can't be left without.
@@ -296,6 +314,7 @@ impl Skill {
             Skill::Look { .. } => &LOOK,
             Skill::Show { .. } => &SHOW,
             Skill::Sketch { .. } => &SKETCH,
+            Skill::Lookup { .. } => &LOOKUP,
         }
     }
 }
@@ -320,6 +339,7 @@ mod tests {
             Skill::Look { direction: None },
             Skill::Show { kind: ShowKind::Image, query: Some("a giraffe".into()) },
             Skill::Sketch { topic: "Balcony garden".into(), ideas: vec!["Three pots".into(), "Six hours of sun".into()] },
+            Skill::Lookup { query: "physical AI".into() },
         ];
         assert_eq!(skills.len(), DEFS.len());
         for camera in [Camera::Pointing, Camera::Fixed] {

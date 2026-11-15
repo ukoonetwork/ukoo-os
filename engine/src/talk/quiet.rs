@@ -12,11 +12,13 @@ use ukoo_core::manners::{giving_room, said_in, says_again, spoken};
 use ukoo_core::research::{self, Raised, Reading};
 
 use crate::body::show::Lookups;
+use crate::memory::aloud as place;
 use crate::memory::plans::{Plan, State};
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Summarized};
 use crate::mind::Mind;
 use crate::mind::ollama::Client;
+use crate::talk::aloud::Saved;
 use crate::talk::chat::{Parts, Seen};
 use crate::talk::chatty::{self, Topic};
 use crate::talk::coach::{self, Due, Room};
@@ -38,7 +40,6 @@ pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, i
     let now = Zoned::now();
     let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
     let from = contract::history_start(&seen.messages);
-    seen.read_from = Some(from);
     let history = &seen.messages[from..];
     let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, false, &said_in(history)));
     let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line)) {
@@ -89,7 +90,8 @@ async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned, riding: &mut O
             store.set_setting(&chatty::asked_setting(question), &at.to_string())?;
             Ok(Some(chatty::QUESTIONS[question].to_string()))
         }
-        Some(Topic::Plan { .. }) | None => Ok(None),
+        // Chatty mode's picks never hold these.
+        Some(Topic::Plan { .. } | Topic::Unfinished(_)) | None => Ok(None),
     }
 }
 
@@ -103,8 +105,9 @@ fn questions_asked(store: &Store) -> Result<Vec<Option<i64>>> {
     (0..chatty::QUESTIONS.len()).map(|i| Ok(store.setting(&chatty::asked_setting(i))?.and_then(|at| at.parse().ok()))).collect()
 }
 
-/// What a new conversation opens on, as chatty mode picks a line: a fact due soon or learned lately, or one of its
-/// questions, marked so it isn't brought up again for 30 days. None when there's nothing left to raise.
+/// What a new conversation opens on, as chatty mode picks a line: a plan to ask about, a reading to go on with, a fact
+/// due soon or learned lately, or one of its questions, marked so it isn't brought up again for 30 days. None when
+/// there's nothing left to raise.
 pub(super) fn opening_topic(store: &Store, now: &Zoned) -> Result<Option<Topic>> {
     let at = now.timestamp().as_second();
     // What they said they'd do comes first: whether it happened is what a friend would ask. Private words said in
@@ -115,13 +118,18 @@ pub(super) fn opening_topic(store: &Store, now: &Zoned) -> Result<Option<Topic>>
         let due = Timestamp::from_second(plan.due_at)?.to_zoned(now.time_zone().clone());
         return Ok(Some(Topic::Plan { said: plan.said, due: contract::day_and_time(&due, now) }));
     }
+    // A reading that stopped partway is their own thread, offered once; "carry on reading" still finds it after.
+    if let Some(saved) = place::saved(store)?.filter(|saved| !saved.offered) {
+        place::keep(store, &Saved { offered: true, ..saved.clone() })?;
+        return Ok(Some(Topic::Unfinished(saved)));
+    }
     let topic =
         chatty::pick_with(waiting(store, at)?, &store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll());
     match &topic {
         Some(Topic::Reading(reading)) => store.told(reading.id, at)?,
         Some(Topic::Fact { id, .. }) => store.mark_raised(*id, at)?,
         Some(Topic::Question(question)) => store.set_setting(&chatty::asked_setting(*question), &at.to_string())?,
-        Some(Topic::Plan { .. }) | None => {}
+        Some(Topic::Plan { .. } | Topic::Unfinished(_)) | None => {}
     }
     Ok(topic)
 }
@@ -202,7 +210,6 @@ pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, in
     let now = Zoned::now();
     let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
     let from = contract::history_start(&seen.messages);
-    seen.read_from = Some(from);
     let history = &seen.messages[from..];
     let trace = std::env::var_os("UKOO_TRACE").is_some();
     match mind.beat(ollama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {

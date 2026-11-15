@@ -1,7 +1,6 @@
 //! Fren's own voice, picked with `ukoo voice`: the robot voice, or one of Kokoro's natural voices. The voices of the
 //! people Fren hears are `speakers`.
 
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -10,11 +9,14 @@ use clap::ValueEnum;
 use crate::audio::melody::{CALM, Ending};
 use crate::audio::mouth::Mouth;
 use crate::memory::store::Store;
-use crate::talk::chat::MODELS;
 
 const SETTING: &str = "voice";
 // What a voice says when it's picked.
 const SAMPLE: &[&str] = &["Hi,", "this is how I'll sound from now on."];
+// Quieter than this share of a clause's loudest sample is silence: about 34 dB down.
+const QUIET: f32 = 0.02;
+// Kept before the voice starts, so its first sound isn't clipped.
+const LEAD_IN: Duration = Duration::from_millis(10);
 
 /// A voice, as `ukoo voice` names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
@@ -62,6 +64,18 @@ impl Voice {
     }
 }
 
+/// Where the voice starts in a clause's sound: Kokoro begins each one with a little silence.
+pub(crate) fn onset(samples: &[f32]) -> usize {
+    let loudest = samples.iter().fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+    samples.iter().position(|sample| sample.abs() >= loudest * QUIET).unwrap_or(samples.len())
+}
+
+/// Where a clause's sound (at `rate`) starts playing when nothing else is: just before its voice, since the silence
+/// Kokoro puts in front of it would only delay the first sound.
+pub(crate) fn starts_at(samples: &[f32], rate: u32) -> usize {
+    onset(samples).saturating_sub((LEAD_IN.as_secs_f64() * f64::from(rate)) as usize)
+}
+
 /// `ukoo voice`: picks the voice for the next `ukoo talk` and lets it say a line, or lists the voices.
 pub async fn command(store: &Store, voice: Option<Voice>) -> Result<()> {
     let Some(voice) = voice else {
@@ -75,7 +89,7 @@ pub async fn command(store: &Store, voice: Option<Voice>) -> Result<()> {
     };
     store.set_setting(SETTING, voice.name())?;
     println!("The {} voice, from the next `ukoo talk`.", voice.name());
-    match Mouth::new(Path::new(MODELS), voice) {
+    match Mouth::new(&crate::models_folder(), voice) {
         Ok(mouth) => {
             for clause in SAMPLE {
                 mouth.say(clause);
@@ -99,8 +113,9 @@ mod tests {
     use sherpa_onnx::{GenerationConfig, LinearResampler};
 
     use super::*;
-    use crate::audio::clauses::for_kokoro;
+    use crate::audio::clauses::{Clauses, at_dashes, for_kokoro};
     use crate::audio::mouth::{SPEED, THREADS, kokoro};
+    use crate::audio::sounds::dash;
 
     #[test]
     fn the_robot_is_the_default() {
@@ -143,6 +158,19 @@ mod tests {
     }
 
     #[test]
+    fn a_clause_plays_from_just_before_its_voice() {
+        let rate = 24_000;
+        let mut sound = vec![0.0; 2_400];
+        sound.extend(vec![0.001; 240]);
+        sound.extend((0..4_800).map(|i| (i as f32 * 0.05).sin() * 0.5));
+        assert_eq!(onset(&sound), 2_641, "a breath far below the voice is silence");
+        assert_eq!(starts_at(&sound, rate), 2_641 - 240, "10 ms stay before the voice");
+        assert_eq!(starts_at(&sound[2_641..], rate), 0, "a clause that starts loud plays as made");
+        assert_eq!(starts_at(&[0.0; 100], rate), 0, "nothing in it is louder than the rest");
+        assert_eq!(starts_at(&[], rate), 0);
+    }
+
+    #[test]
     fn only_the_robot_is_sung_again() {
         let hum: Vec<f32> = (0..12_000).map(|i| (std::f32::consts::TAU * 200.0 * i as f32 / 24_000.0).sin() * 0.5).collect();
         let sung = Voice::Robot.says(&hum, 24_000, "Hi.");
@@ -155,8 +183,8 @@ mod tests {
     #[test]
     #[ignore]
     fn says_a_sample() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
-        let out = std::env::var("UKOO_MADE").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../learn/made"), PathBuf::from);
+        let models = crate::models_folder().join("tts");
+        let out = std::env::var("UKOO_MADE").map_or_else(|_| crate::learn_folder().join("made"), PathBuf::from);
         let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
         let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
         std::fs::create_dir_all(&out).unwrap();
@@ -181,11 +209,104 @@ mod tests {
         }
     }
 
+    /// cargo test --release -- --ignored kokoro_by_length --nocapture: what Kokoro takes for first clauses of each
+    /// length, at Fren's pace and thread count, and how long each one's sound stays silent before the voice starts.
+    #[test]
+    #[ignore]
+    fn kokoro_by_length() {
+        let models = crate::models_folder().join("tts");
+        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
+        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: SPEED, ..Default::default() };
+        kokoro.generate_with_config("Hi.", &settings, None::<fn(&[f32], f32) -> bool>);
+        let rate = kokoro.sample_rate();
+        for clause in [
+            "Yo,",
+            "Okay,",
+            "Otieno,",
+            "See you later,",
+            "Why should anyone trust you",
+            "Rice and beef is a solid combo.",
+            "Taxing big corporations is a solid move,",
+            "Massage therapy is a great way to help people relax",
+        ] {
+            // The fastest of three, so a busy moment on the Mac doesn't count against one of them.
+            let (mut best, mut sound) = (f64::MAX, Vec::new());
+            for _ in 0..3 {
+                let start = Instant::now();
+                let audio = kokoro.generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
+                sound = Voice::Robot.says(audio.samples(), rate as u32, clause);
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            let seconds = |samples: usize| samples as f64 / f64::from(rate);
+            println!(
+                "{:>4.0} ms for {:.2} s of sound, silent for its first {:.0} ms, {:.0} ms once trimmed  {clause:?}",
+                best * 1000.0,
+                seconds(sound.len()),
+                seconds(onset(&sound)) * 1000.0,
+                seconds(onset(&sound) - starts_at(&sound, rate as u32)) * 1000.0
+            );
+        }
+    }
+
+    /// UKOO_MADE=<dir> cargo test --release -- --ignored says_replies --nocapture: replies whose first sentence runs
+    /// long, cut and voiced clause by clause as Fren says them, as replies-<voice>.wav (16 kHz) with a second between
+    /// replies, to hear where the first clause ends and the bip at a dash
+    #[test]
+    #[ignore]
+    fn says_replies() {
+        const REPLIES: &[&str] = &[
+            "Bro, you're getting into physics and ML? I'd say start with 'The Feynman Lectures on Physics'\u{2014}it's dense but worth \
+             it. And for ML, 'Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow' is a beast.",
+            "Taxing big corporations is a solid move, but only if the money reaches schools and roads.",
+            "Rice and beef is a solid combo. Add some greens and you've got a proper meal.",
+            "Massage therapy is a great way to help people relax, and good therapists stay booked.",
+            "The mind of the machine is just the start. What matters is what it does with it.",
+            "Sleep is the best way to fix most problems, or at least to stop making them worse.",
+            "One API is the way to go, because nobody wants to plug into ten different banks.",
+            "Hectic days are the ones that make the best stories, as long as you rest after.",
+            "Skipping is how it starts. Go for ten minutes, then decide.",
+        ];
+        let models = crate::models_folder().join("tts");
+        let out = std::env::var("UKOO_MADE").map_or_else(|_| crate::learn_folder().join("made"), PathBuf::from);
+        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
+        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        for voice in Voice::value_variants() {
+            let settings = GenerationConfig { sid: voice.speaker(), speed: SPEED, ..Default::default() };
+            let mut said = Vec::new();
+            for reply in REPLIES {
+                let mut clauses = Clauses::default();
+                let mut cut = clauses.push(reply);
+                cut.extend(clauses.finish());
+                if *voice == Voice::Robot {
+                    println!("{}", cut.join(" | "));
+                }
+                for (n, clause) in cut.iter().enumerate() {
+                    for (m, words) in at_dashes(clause).into_iter().enumerate() {
+                        if m > 0 {
+                            said.extend(dash(16_000));
+                        }
+                        let audio = kokoro.generate_with_config(&for_kokoro(words), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
+                        let sound = voice.says(audio.samples(), kokoro.sample_rate() as u32, words);
+                        // A reply's first clause plays into a quiet speaker; the rest follow on.
+                        let from = if n + m == 0 { starts_at(&sound, kokoro.sample_rate() as u32) } else { 0 };
+                        said.extend(resampler.resample(&sound[from..], true));
+                        resampler.reset();
+                    }
+                }
+                said.extend(vec![0.0; 16_000]);
+            }
+            let file = out.join(format!("replies-{}.wav", voice.name()));
+            std::fs::write(&file, crate::audio::ears::wav(&said)).unwrap();
+            println!("{:.1} s of speech in {}", said.len() as f64 / 16_000.0, file.display());
+        }
+    }
+
     /// cargo test --release -- --ignored kokoro_speed --nocapture
     #[test]
     #[ignore]
     fn kokoro_speed() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/tts");
+        let models = crate::models_folder().join("tts");
         // Core ML was tried on 28 Oct: 1.9 s for a 1.1 s clause, against 0.3 s on the CPU.
         // The int8 model was tried on 3 Nov: about twice as slow on the CPU, 0.67 s against 0.31 s for a 1.1 s clause.
         for (dir, model) in [("kokoro-multi-lang-v1_0", "model.onnx"), ("kokoro-int8-multi-lang-v1_0", "model.int8.onnx")] {

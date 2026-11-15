@@ -1,6 +1,6 @@
 //! The first meeting's steps, run: its lines, its answers kept, and the tries of each word.
 
-use std::time::Instant;
+use std::time::Duration;
 
 use anyhow::Result;
 use jiff::Timestamp;
@@ -13,42 +13,100 @@ use crate::memory::speech;
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::talk::chat::Parts;
 use crate::talk::chatty;
-use crate::talk::onboarding::{self, Change, FirstMeeting, Word};
+use crate::talk::onboarding::{self, Change, FirstMeeting, TryStep, Word};
 use crate::talk::reply::say_line;
 use crate::talk::screen::Screen;
 
-/// The first conversation's try going on: a word waiting for Fren to finish its line, the recording, and when "stop"
-/// was heard over it.
+/// The first conversation's try going on: the word Fren's line asked for, until the line ends; then a try of its name
+/// being recorded, or Fren counting for a stop, which the ears hear however short it is.
 #[derive(Default)]
 pub(super) struct Tries {
-    pub(super) after_line: Option<Word>,
-    pub(super) recording: Option<(Word, Instant, oneshot::Receiver<Vec<f32>>)>,
-    pub(super) stop_at: Option<Instant>,
+    pub(super) asked: Option<Word>,
+    pub(super) recording: Option<oneshot::Receiver<Vec<f32>>>,
+    pub(super) counting: bool,
 }
 
-/// The first conversation, when it's due: with an empty memory, carrying on after a restart, or asked for (`--meet`).
-pub(super) fn first_meeting(store: &Store, asked: bool, hears: bool) -> Result<Option<FirstMeeting>> {
-    if asked {
-        return Ok(Some(FirstMeeting::new(hears)));
+impl Tries {
+    /// Whether a try waits on Fren: for its line to end, or its count.
+    pub(super) fn waiting(&self) -> bool {
+        self.asked.is_some() || self.counting
     }
-    Ok(match store.setting(onboarding::PROGRESS)? {
-        Some(progress) => FirstMeeting::resume(&progress, hears),
-        None if store.counts()?.0 == 0 => Some(FirstMeeting::new(hears)),
-        None => None,
-    })
 }
 
-/// Says the first conversation's next line and sets up its try: recorded after the line for Fren's name, over it for
-/// "stop".
+/// Noted when the first conversation starts.
+pub(super) const HOW: &str = "The first conversation: a few questions, then its name and \"stop\" said a few times. \"Skip\" moves on, \"not now\" leaves it for later.";
+
+/// The first conversation, asked for with "set me up": on from where it was left, or from the start. It never starts
+/// by itself, since being made to do it before asking felt forced (14 Nov).
+pub(super) fn set_up(store: &Store, hears: bool) -> Result<FirstMeeting> {
+    let progress = store.setting(onboarding::PROGRESS)?;
+    Ok(progress.and_then(|progress| FirstMeeting::resume(&progress, hears)).unwrap_or_else(|| FirstMeeting::new(hears)))
+}
+
+/// Whether Fren offers the first conversation at its next wake: once, with a new memory.
+pub(super) fn offer_due(store: &Store) -> Result<bool> {
+    Ok(store.setting(onboarding::PROGRESS)?.is_none() && store.counts()?.0 == 0)
+}
+
+/// Says the first conversation's next line, and asks for its try once the line ends.
 pub(super) fn meet(parts: Parts<'_>, steps: &FirstMeeting, ears: &Option<Ears>, tries: &mut Tries) {
     let line = steps.line();
     say_line(parts, &line.text, false);
-    *tries = Tries::default();
-    match (line.tries, ears) {
-        (Some(Word::Stop), Some(ears)) => tries.recording = Some((Word::Stop, Instant::now(), ears.record(onboarding::STOP_SECONDS))),
-        (Some(word), Some(_)) => tries.after_line = Some(word),
-        _ => {}
+    *tries = Tries { asked: line.tries.filter(|_| ears.is_some()), ..Tries::default() };
+}
+
+/// A try waiting on Fren, looked at every so often: once its line ends, a try of its name is recorded, or Fren counts
+/// for a stop; a count that ended with none heard is a miss.
+pub(super) fn tick(
+    parts: Parts<'_>,
+    steps: &mut FirstMeeting,
+    ears: &Option<Ears>,
+    tries: &mut Tries,
+    learner: &mut Learner,
+) -> Result<()> {
+    let quiet = parts.mouth.map_or(Duration::MAX, |mouth| mouth.quiet_for());
+    match onboarding::try_step(tries.asked, tries.counting, quiet) {
+        TryStep::Wait => {}
+        TryStep::Record => {
+            tries.asked = None;
+            tries.recording = ears.as_ref().map(|ears| ears.record(onboarding::TRY_SECONDS));
+        }
+        TryStep::Count => {
+            (tries.asked, tries.counting) = (None, true);
+            parts.screen.clear_prompt();
+            say_line(parts, onboarding::COUNT, false);
+            parts.screen.prompt();
+        }
+        TryStep::Missed => {
+            parts.screen.clear_prompt();
+            tried(parts, steps, ears, tries, learner, Word::Stop, None)?;
+            parts.screen.prompt();
+        }
     }
+    Ok(())
+}
+
+/// A try is over, with the sound of the word said in it, or none: kept, and Fren says what comes next.
+pub(super) fn tried(
+    parts: Parts<'_>,
+    steps: &mut FirstMeeting,
+    ears: &Option<Ears>,
+    tries: &mut Tries,
+    learner: &mut Learner,
+    word: Word,
+    sound: Option<&[f32]>,
+) -> Result<()> {
+    let (store, screen) = (parts.store, parts.screen);
+    if let Some(sound) = sound
+        && let Err(e) = learner.tried(keyword_of(word), sound)
+    {
+        screen.note(&format!("Couldn't keep that try: {e:#}"));
+    }
+    let changes = steps.tried(sound.is_some());
+    settle(store, screen, learner, changes)?;
+    store.set_setting(onboarding::PROGRESS, &steps.progress())?;
+    meet(parts, steps, ears, tries);
+    Ok(())
 }
 
 /// What the first conversation changed, made so.
@@ -90,17 +148,17 @@ pub(super) fn remember_answer(store: &Store, asked: &str, said: &str) -> Result<
     Ok(())
 }
 
-/// A try being recorded, once it's done; never, with none.
-pub(super) async fn recorded(recording: &mut Option<(Word, Instant, oneshot::Receiver<Vec<f32>>)>) -> Option<(Word, Instant, Vec<f32>)> {
-    let Some((word, began, receiver)) = recording.as_mut() else {
+/// The try of its name being recorded, once it's done; never, with none.
+pub(super) async fn recorded(recording: &mut Option<oneshot::Receiver<Vec<f32>>>) -> Option<Vec<f32>> {
+    let Some(receiver) = recording.as_mut() else {
         return std::future::pending().await;
     };
-    let (word, began, sound) = (*word, *began, receiver.await.ok());
+    let sound = receiver.await.ok();
     *recording = None;
-    sound.map(|sound| (word, began, sound))
+    sound
 }
 
-pub(super) fn keyword_of(word: Word) -> Keyword {
+fn keyword_of(word: Word) -> Keyword {
     match word {
         Word::Name => Keyword::Call,
         Word::Stop => Keyword::Stop,

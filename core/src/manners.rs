@@ -60,11 +60,14 @@ pub fn giving_room(beat: &str, asked: bool) -> Option<String> {
     (!nothing_left).then_some(said)
 }
 
-/// After a reply that ended on a question, the next one may not: a sentence ending in "?" waits until a statement follows
-/// it, and one still waiting at the end is left off, unless it's all there is. Four questions in a row made talking to
-/// Fren feel like an interview.
+/// After a reply that ended on a question, the next one may not: past its first sentence, a sentence ending in "?" waits
+/// until a statement follows it, and one still waiting at the end is left off. Four questions in a row made talking to
+/// Fren feel like an interview. The first sentence goes out as it's written, since it's never left off: alone it's all
+/// there is, and with more after it it isn't the closing one. Held, it kept the first sound waiting for a whole sentence.
 pub struct NoSecondQuestion {
     on: bool,
+    /// Still in the reply's first sentence.
+    first: bool,
     held: String,
     said: String,
     pub dropped: bool,
@@ -72,7 +75,7 @@ pub struct NoSecondQuestion {
 
 impl NoSecondQuestion {
     pub fn new(on: bool) -> Self {
-        Self { on, held: String::new(), said: String::new(), dropped: false }
+        Self { on, first: true, held: String::new(), said: String::new(), dropped: false }
     }
 
     /// What of the reply can go out now.
@@ -81,10 +84,25 @@ impl NoSecondQuestion {
             self.said.push_str(piece);
             return piece.to_string();
         }
+        let (mut out, mut piece) = (String::new(), piece);
+        if self.first {
+            let text = format!("{}{piece}", self.said);
+            let Some(next) = sentence_starts(&text, &['.', '!', '?', '…']).first().copied() else {
+                self.said.push_str(piece);
+                return piece.to_string();
+            };
+            let (first, rest) = piece.split_at(next.saturating_sub(self.said.len()));
+            self.first = false;
+            self.said.push_str(first);
+            out.push_str(first);
+            piece = rest;
+        }
         self.held.push_str(piece);
-        let Some(end) = after_statement(&self.held) else { return String::new() };
-        let out: String = self.held.drain(..end).collect();
-        self.said.push_str(&out);
+        if let Some(end) = sentence_starts(&self.held, &['.', '!', '…']).last().copied() {
+            let statements: String = self.held.drain(..end).collect();
+            self.said.push_str(&statements);
+            out.push_str(&statements);
+        }
         out
     }
 
@@ -251,12 +269,13 @@ pub fn said_in(messages: &[Message]) -> Vec<String> {
         .collect()
 }
 
-/// Where the next sentence starts, after the last one in `text` that ends in a full stop or "!", or None.
-fn after_statement(text: &str) -> Option<usize> {
+/// Where a sentence starts in `text` after each one ending in a mark in `marks`: past the mark, closing quotes and the
+/// space after, or the end of `text` when nothing follows the space yet. "3.5" ends nothing.
+fn sentence_starts(text: &str, marks: &[char]) -> Vec<usize> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut start = None;
+    let mut starts = Vec::new();
     for (i, &(_, c)) in chars.iter().enumerate() {
-        if !matches!(c, '.' | '!' | '…') {
+        if !marks.contains(&c) {
             continue;
         }
         let mut j = i + 1;
@@ -267,10 +286,10 @@ fn after_statement(text: &str) -> Option<usize> {
             while j < chars.len() && chars[j].1.is_whitespace() {
                 j += 1;
             }
-            start = Some(chars.get(j).map_or(text.len(), |&(at, _)| at));
+            starts.push(chars.get(j).map_or(text.len(), |&(at, _)| at));
         }
     }
-    start
+    starts
 }
 
 /// What Fren said before it was stopped, marked as cut short; none if it hadn't started.
@@ -384,10 +403,23 @@ mod tests {
         assert_eq!(run(true, &["What do you ", "mean?"]), ("What do you mean?".into(), false), "a question alone stays");
         assert_eq!(run(true, &["Fine! ", "Really? ", "Sure?"]), ("Fine! ".into(), true));
         assert_eq!(run(false, &["Fine. ", "What then?"]), ("Fine. What then?".into(), false));
-        // Nothing goes out until a statement ends, so a closing question is never half said.
+        assert_eq!(run(true, &["Why? ", "Really?"]), ("Why? ".into(), true), "nothing but questions");
+        // Past the first sentence nothing goes out until a statement ends, so a closing question is never half said.
         let mut asking = NoSecondQuestion::new(true);
-        assert_eq!(asking.push("Is it 3.5 or"), "");
-        assert_eq!(asking.push(" 4? It's 4. "), "Is it 3.5 or 4? It's 4. ");
+        assert_eq!(asking.push("Good, "), "Good, ", "the first sentence goes out as it's written");
+        assert_eq!(asking.push("bro. What's the"), "bro. ");
+        assert_eq!(asking.push(" deal?"), "");
+        assert_eq!(asking.finish(), None);
+        // A reply that opens on a question doesn't wait for the sentence after it.
+        let mut asking = NoSecondQuestion::new(true);
+        assert_eq!(asking.push("Not too much? That's"), "Not too much? ");
+        assert_eq!(
+            asking.push(" the kind of answer that hides a whole story. What's"),
+            "That's the kind of answer that hides a whole story. "
+        );
+        let mut asking = NoSecondQuestion::new(true);
+        assert_eq!(asking.push("Is it 3.5 or"), "Is it 3.5 or", "\"3.5\" ends no sentence");
+        assert_eq!(asking.push(" 4? It's 4. "), " 4? It's 4. ");
     }
 
     #[test]

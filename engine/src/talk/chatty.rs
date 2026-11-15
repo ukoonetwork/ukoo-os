@@ -15,6 +15,7 @@ use ukoo_core::skills::Switch;
 
 use crate::audio::speakers::Whose;
 use crate::memory::when;
+use crate::talk::aloud::Saved;
 
 /// The setting that holds the name Fren calls its owner by.
 pub const OWNER_NAME: &str = "owner_name";
@@ -210,6 +211,8 @@ pub enum Topic {
     Plan { said: String, due: String },
     /// A story research mode read and hasn't told yet.
     Reading(Reading),
+    /// A page being read aloud that stopped partway on another day, offered once at a hello.
+    Unfinished(Saved),
 }
 
 impl Topic {
@@ -220,6 +223,7 @@ impl Topic {
             Topic::Question(i) => QUESTIONS[*i],
             Topic::Plan { said, .. } => said,
             Topic::Reading(reading) => &reading.title,
+            Topic::Unfinished(saved) => &saved.title,
         }
     }
 }
@@ -326,14 +330,25 @@ pub fn asks_to_repeat(text: &str) -> bool {
     REPEATS.contains(&all.join(" ").as_str()) || (!core.is_empty() && REPEATS.contains(&core.join(" ").as_str()))
 }
 
-// How Parakeet writes its name: "Fren" came back "friend" in 45 of 48 lines from 12 voices, and "Hey Fren" as "Hey
-// friend" in 24 of 24 (13 Nov). A bare "friend" is everyday talk, so it calls only after "hey".
-const HEARD_AS: &str = "friend";
+// How Parakeet writes "Fren". "Friend" is everyday talk, so it calls only where people call someone, never mid-sentence.
+const HEARD_AS: [&str; 2] = ["friend", "friends"];
+const GREETINGS: [&str; 6] = ["hey", "hi", "hello", "yo", "ok", "okay"];
 
-/// Whether the words call it: "Hey Fren" as Parakeet writes it, or its name spelled out.
+/// Whether the words call it, its name as Parakeet writes it: on its own or opening the line before a pause ("Friend,
+/// what time is it?"), or after a greeting ("Yo friend"); or its name spelled out.
 pub fn calls_it(text: &str) -> bool {
     let (words, name) = (words(text), contract::NAME.to_lowercase());
-    words.contains(&name) || words.windows(2).any(|pair| pair[0] == "hey" && pair[1] == HEARD_AS)
+    let heard = |word: &str| HEARD_AS.contains(&word);
+    words.contains(&name)
+        || words.windows(2).any(|pair| GREETINGS.contains(&pair[0].as_str()) && heard(&pair[1]))
+        || words.first().is_some_and(|first| heard(first) && (words.len() == 1 || set_off(text)))
+}
+
+/// Whether the line's first word ends at a punctuation mark, as a name said to someone does: "Friend, …", "Friend. …".
+fn set_off(text: &str) -> bool {
+    let first = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let after = first.trim_start_matches(|c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}');
+    after.starts_with([',', '.', '!', '?', ';', ':'])
 }
 
 /// Whether speech that began `began` ago and ended `ended` ago can be a reply to what Fren finished saying `quiet` ago:
@@ -651,9 +666,22 @@ mod tests {
     fn hears_its_name_and_goodbyes() {
         assert!(calls_it("Hey friend, what time is it?"), "\"Hey Fren\" as Parakeet writes it");
         assert!(calls_it("Hey, friend."));
+        assert!(calls_it("Hi friend."), "\"Hi Fren\" as Parakeet writes it");
+        assert!(calls_it("Hello friend, are you there?"));
+        assert!(calls_it("Yo, friend."));
         assert!(calls_it("Fren, what time is it?"), "typed");
+        assert!(calls_it("Friend."), "the name alone, as Parakeet writes it");
+        assert!(calls_it("Friends?"));
+        assert!(calls_it("friend"));
+        assert!(calls_it("Friend, what time is it?"), "opening the line before a pause");
+        assert!(calls_it("Yo friends."));
+        assert!(calls_it("Okay friend."));
         assert!(!calls_it("My friend is coming over later."));
+        assert!(!calls_it("I said hi to my friend."), "a greeting, but not right before it");
         assert!(!calls_it("What's the weather like, friend?"), "a bare friend is everyday talk");
+        assert!(!calls_it("Friends are the best thing in life."), "opening a sentence, not called");
+        assert!(!calls_it("A friend."));
+        assert!(!calls_it("Yo, I need to get a girlfriend."));
         assert!(!calls_it("The people next door are loud tonight."));
 
         assert!(says_stop("Stop!"));
