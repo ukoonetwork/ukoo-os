@@ -12,7 +12,7 @@ use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::audio::echo::Canceller;
-use crate::audio::keywords::{Catcher, Event, Example, Keyword, Keywords, Watched};
+use crate::audio::keywords::{self, Catcher, Event, Example, Keyword, Keywords, Watched};
 use crate::audio::mouth::{self, Mouth};
 use crate::audio::parakeet::Parakeet;
 use crate::audio::room::RoomSound;
@@ -197,8 +197,9 @@ impl Ears {
 
     /// Loads Parakeet, opens the microphone and listens while awake, even while `mouth` talks: the echo canceller takes
     /// its voice out. What it hears comes out of the receiver.
-    /// `keyword_detector` is the owner's, if there is one (learn/keywords.py writes it). `brake` stops the body it's
-    /// connected to, the moment "stop" is heard.
+    /// `keyword_detector` is where the owner's is, or will be once learning makes one (learn/keywords.py writes it);
+    /// until then the one for any voice listens, from `models`. `brake` stops the body it's connected to, the moment
+    /// "stop" is heard.
     pub async fn start(
         models: &Path,
         mouth: Arc<Mouth>,
@@ -242,7 +243,8 @@ impl Ears {
         let detector = VoiceActivityDetector::create(&detector(models), 30.0).context("the voice detector didn't load")?;
         let over = VoiceActivityDetector::create(&overheard(models), 30.0).context("the voice detector didn't load")?;
         let early = VoiceActivityDetector::create(&pausing(models), 30.0).context("the voice detector didn't load")?;
-        let mut keywords = match keyword_detector.filter(|path| path.exists()).map(Keywords::load) {
+        let in_use = keyword_detector.and_then(|owners| keywords::detector_in_use(owners, models));
+        let mut keywords = match in_use.map(|path| Keywords::load(&path)) {
             Some(Ok(keywords)) => Some(keywords),
             Some(Err(e)) => {
                 eprintln!("Fren won't hear its name or \"stop\": {e:#}");

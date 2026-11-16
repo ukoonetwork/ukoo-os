@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -341,6 +342,13 @@ impl Store {
         let sql = format!("{CONVERSATION} GROUP BY c.id ORDER BY c.started_at DESC, c.id DESC LIMIT ?1");
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([limit as i64], conversation_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// When each conversation started, by its id.
+    pub fn conversation_starts(&self) -> Result<HashMap<i64, i64>> {
+        let mut stmt = self.conn.prepare("SELECT id, started_at FROM conversations")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

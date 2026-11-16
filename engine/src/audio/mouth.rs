@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -18,11 +18,11 @@ use crate::audio::clauses::{at_dashes, for_kokoro, speakable};
 use crate::audio::sounds;
 use crate::audio::voices::{Voice, starts_at};
 
-// A little under Kokoro's normal pace, which people found fast; the pace skill moves it a step at a time.
-pub(crate) const SPEED: f32 = 0.9;
-const STEP: f32 = 0.1;
-const SLOWEST: f32 = 0.6;
-const FASTEST: f32 = 1.2;
+// Kokoro's pace at each step from normal, -3 to 3; normal, 0.9, is a little under Kokoro's own, which people found
+// fast. Measured on three lines (16 Nov), each step changes how long they take by about 10 to 20%, where Kokoro's own
+// 0.1 steps above 0.9 changed it by 4 to 7%: a step faster sounded like none.
+const PACES: [f32; 7] = [0.6, 0.7, 0.8, 0.9, 1.15, 1.3, 1.4];
+pub(crate) const STEPS: i8 = 3;
 // Four, though eight voiced the first clause in 0.31 s instead of 0.43 s in a test: on the first live run with eight
 // (5 Nov), started beside Docker, the Mac froze, and eight had slowed both voice and Mind while Fren spoke before.
 pub(crate) const THREADS: i32 = 4;
@@ -106,8 +106,10 @@ struct Shared {
     /// What was said of the reply the last stop cut short, until someone asks.
     cut_off: Mutex<Option<String>>,
     hushed: Notify,
-    /// How fast Kokoro speaks, as f32 bits.
-    speed: AtomicU32,
+    /// How fast it speaks, in steps from the normal pace.
+    pace: AtomicI8,
+    /// How loud it plays, 0 to 1, as f32 bits.
+    volume: AtomicU32,
     /// What's been handed to the voice thread and isn't queued yet, in order: a clause, or nothing for a tone. A
     /// change of pace makes these again.
     waiting: Mutex<VecDeque<Option<String>>>,
@@ -136,7 +138,8 @@ impl Shared {
             paused: AtomicBool::new(false),
             cut_off: Mutex::new(None),
             hushed: Notify::new(),
-            speed: AtomicU32::new(SPEED.to_bits()),
+            pace: AtomicI8::new(0),
+            volume: AtomicU32::new(1.0_f32.to_bits()),
             waiting: Mutex::new(VecDeque::new()),
             late: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
@@ -241,17 +244,17 @@ impl Mouth {
                 None => samples.to_vec(),
             };
             loaded.send(Ok(())).ok();
-            let mut kept: HashMap<(String, u32), Vec<f32>> = HashMap::new();
-            let mut make = |clause: &str, speed: u32| {
-                if let Some(samples) = kept.get(&(clause.to_string(), speed)) {
+            let mut kept: HashMap<(String, i8), Vec<f32>> = HashMap::new();
+            let mut make = |clause: &str, pace: i8| {
+                if let Some(samples) = kept.get(&(clause.to_string(), pace)) {
                     return Some(samples.clone());
                 }
-                let settings = GenerationConfig { sid: voice.speaker(), speed: f32::from_bits(speed), ..Default::default() };
+                let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
                 let samples = kokoro
                     .generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>)
                     .map(|audio| to_speaker(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause)))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
-                    kept.insert((clause.to_string(), speed), samples.clone());
+                    kept.insert((clause.to_string(), pace), samples.clone());
                 }
                 Some(samples)
             };
@@ -263,7 +266,7 @@ impl Mouth {
                         Ok(next) => Some(next),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             if let Some(opener) = openers.next() {
-                                make(opener, making.speed.load(Ordering::SeqCst));
+                                make(opener, making.pace.load(Ordering::SeqCst));
                             }
                             continue;
                         }
@@ -282,7 +285,7 @@ impl Mouth {
                     _ if !current() => (None, None),
                     Sound::Loud(_) => unreachable!("taken out above"),
                     Sound::Tone(samples) => (Some(samples), None),
-                    Sound::Words(clause) => (make(&clause, making.speed.load(Ordering::SeqCst)), Some(clause)),
+                    Sound::Words(clause) => (make(&clause, making.pace.load(Ordering::SeqCst)), Some(clause)),
                 };
                 // Under the marks' lock, so a stop can't let stale words through, and so a change of pace finds each
                 // clause either queued or waiting, never both or neither.
@@ -341,6 +344,11 @@ impl Mouth {
         self.play(sounds::soft_tone(self.rate));
     }
 
+    /// The alarm before a reminder's line.
+    pub fn alarm(&self) {
+        self.play(sounds::alarm(self.rate));
+    }
+
     /// A laugh or a sigh, in its turn with the words; not after a stop.
     pub fn flourish(&self, flourish: Flourish) {
         if !self.shared.muted.load(Ordering::SeqCst) {
@@ -367,16 +375,20 @@ impl Mouth {
         self.words.send((self.shared.generation.load(Ordering::SeqCst), sound)).ok();
     }
 
-    /// Speaks slower, faster or at the normal pace from now on, and makes again at the new pace whatever of the reply
-    /// hasn't started playing. Returns the new speed.
-    pub fn pace(&self, change: Speed) -> f32 {
-        let now = f32::from_bits(self.shared.speed.load(Ordering::SeqCst));
-        let speed = match change {
-            Speed::Slower => now - STEP,
-            Speed::Faster => now + STEP,
-            Speed::Normal => SPEED,
-        };
-        self.set_speed(speed);
+    /// Speaks a step slower, a step faster or at the normal pace from now on, as `pace_to` does. Returns the new pace.
+    pub fn change_pace(&self, change: Speed) -> i8 {
+        let now = self.pace();
+        self.pace_to(match change {
+            Speed::Slower => now - 1,
+            Speed::Faster => now + 1,
+            Speed::Normal => 0,
+        })
+    }
+
+    /// Speaks `pace` steps from the normal pace from now on, and makes again at the new pace whatever of the reply
+    /// hasn't started playing. Returns the pace, kept in range.
+    pub fn pace_to(&self, pace: i8) -> i8 {
+        self.shared.pace.store(pace.clamp(-STEPS, STEPS), Ordering::SeqCst);
         let again: Vec<String> = {
             let mut marks = self.shared.marks.lock().unwrap();
             // What's still waiting is dropped by the voice thread when it comes to it, and made again below.
@@ -399,17 +411,21 @@ impl Mouth {
         for clause in again {
             self.send(Sound::Words(clause));
         }
-        self.speed()
+        self.pace()
     }
 
-    pub fn set_speed(&self, speed: f32) {
-        // Rounded to the step, so going down and back up lands on the same speeds.
-        let speed = ((speed / STEP).round() * STEP).clamp(SLOWEST, FASTEST);
-        self.shared.speed.store(speed.to_bits(), Ordering::SeqCst);
+    /// How fast it speaks, in steps from the normal pace.
+    pub fn pace(&self) -> i8 {
+        self.shared.pace.load(Ordering::SeqCst)
     }
 
-    pub fn speed(&self) -> f32 {
-        f32::from_bits(self.shared.speed.load(Ordering::SeqCst))
+    /// Plays at `volume` of its full sound from now on, 0 to 1, ramped so it never clicks.
+    pub fn set_volume(&self, volume: f32) {
+        self.shared.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::SeqCst);
+    }
+
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Ordering::SeqCst))
     }
 
     /// How long what's queued takes to play, and how many clauses are still being made: a reading hands over its next
@@ -553,10 +569,12 @@ fn open_speakers(shared: Arc<Shared>) -> Result<(cpal::Stream, u32)> {
             last = Some((at, frames));
             let tap = shared.tap.get();
             let mut played = tap.map(|_| Vec::with_capacity(frames));
-            let target = match (shared.ducked.load(Ordering::SeqCst), shared.paused.load(Ordering::SeqCst)) {
+            let (ducked, paused) = (shared.ducked.load(Ordering::SeqCst), shared.paused.load(Ordering::SeqCst));
+            let volume = f32::from_bits(shared.volume.load(Ordering::SeqCst));
+            let target = match (ducked, paused) {
                 (_, true) => 0.0,
-                (true, false) => DUCKED,
-                (false, false) => 1.0,
+                (true, false) => DUCKED * volume,
+                (false, false) => volume,
             };
             let mut audio = match shared.audio.try_lock() {
                 Ok(audio) => Some(audio),
@@ -570,8 +588,8 @@ fn open_speakers(shared: Arc<Shared>) -> Result<(cpal::Stream, u32)> {
             let mut taken = 0;
             for frame in data.chunks_mut(channels) {
                 gain += (target - gain).clamp(-step, step);
-                // Paused, it fades out and then keeps its place.
-                let next = if gain > 0.0 { audio.as_mut().and_then(|audio| audio.pop_front()) } else { None };
+                // Paused, it fades out and then keeps its place; at no volume it goes on unheard, so it still finishes.
+                let next = if gain > 0.0 || !paused { audio.as_mut().and_then(|audio| audio.pop_front()) } else { None };
                 taken += usize::from(next.is_some());
                 let sample = next.unwrap_or(0.0) * gain;
                 frame.fill(sample);
@@ -623,6 +641,11 @@ fn louder(samples: Vec<f32>) -> Vec<f32> {
     samples.into_iter().map(|sample| (sample * LOUD).tanh()).collect()
 }
 
+/// Kokoro's speed for a pace, in steps from normal.
+pub(crate) fn speed_at(pace: i8) -> f32 {
+    PACES[(pace.clamp(-STEPS, STEPS) + STEPS) as usize]
+}
+
 /// Kokoro from `dir`, on `threads` CPU threads.
 pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts> {
     let path = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
@@ -660,6 +683,15 @@ mod tests {
         assert_eq!(marks.unstarted(6), Some((8, vec!["Third.".to_string()])), "what's left of the second keeps playing");
         assert_eq!((marks.queued, marks.said(6).as_str()), (8, "First. Second."));
         assert_eq!(marks.unstarted(8), None);
+    }
+
+    #[test]
+    fn each_step_of_pace_is_faster_than_the_last() {
+        assert_eq!(speed_at(0), 0.9, "normal");
+        for pace in -STEPS..STEPS {
+            assert!(speed_at(pace + 1) > speed_at(pace), "{pace}");
+        }
+        assert_eq!((speed_at(-9), speed_at(9)), (PACES[0], PACES[6]), "kept in range");
     }
 
     #[test]

@@ -62,6 +62,9 @@ const COUNTED: &[&str] = &[
     "points",
     "of",
 ];
+// Sounds a time can be broken up with when it's said: "at uh at twelve twelve sixteen p.m".
+const FILLERS: &[&str] = &["uh", "um", "uhm", "er", "erm"];
+
 const HOURS: [&str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 // A bare "at 2" never means 2 in the morning: said at 22:00, it's 2 pm tomorrow. "2 am" still does.
 const NIGHT_ENDS: i8 = 6;
@@ -190,6 +193,9 @@ fn time_tokens(text: &str) -> Vec<String> {
             tokens.push(raw.to_string());
         }
     }
+    // A word said twice in a row is a stumble, "twelve twelve sixteen" is 12:16; "ten ten" for 10:10 is lost with it.
+    tokens.retain(|token| !FILLERS.contains(&token.as_str()));
+    tokens.dedup();
     tokens
 }
 
@@ -310,7 +316,7 @@ fn clock_at(tokens: &[String], i: usize) -> Option<(Clock, usize)> {
         && let Some((m, l)) = number_at(tokens, i + 2).filter(|(m, _)| (1..10).contains(m))
     {
         (minute, used) = (m as i8, 2 + l);
-    } else if let Some((m, l)) = number_at(tokens, i + 1).filter(|(m, l)| (10..60).contains(m) && (*l == 2 || m % 5 == 0)) {
+    } else if let Some((m, l)) = number_at(tokens, i + 1).filter(|(m, _)| (10..60).contains(m)) {
         (minute, used) = (m as i8, 1 + l);
     }
     let (half, extra) = half_after(word(i + used));
@@ -483,6 +489,16 @@ mod tests {
         assert_eq!(when("at quarter to nine", &two), Some((13, 20, 45)));
         assert_eq!(when("around twenty five past seven", &two), Some((13, 19, 25)));
         assert_eq!(when("at quarter to one", &at(13, 11, 0)), Some((13, 12, 45)));
+        assert_eq!(when("at seven eleven", &two), Some((13, 19, 11)));
+    }
+
+    /// Once, said at 12:14, both were read as noon and set for the next day.
+    #[test]
+    fn minutes_after_a_dash_or_a_stumble() {
+        let now = at(13, 12, 14);
+        assert_eq!(when("at uh at twelve twelve sixteen p.m", &now), Some((13, 12, 16)));
+        assert_eq!(when("Remind me to call her at 12-16.", &now), Some((13, 12, 16)));
+        assert_eq!(when("at twelve sixteen", &now), Some((13, 12, 16)));
     }
 
     #[test]

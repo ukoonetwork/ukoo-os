@@ -162,7 +162,7 @@ mod tests {
             mouth::urgent();
             let kokoro = mouth::kokoro(&tts, "model.onnx", threads).unwrap();
             let voice = Voice::default();
-            let speak = GenerationConfig { sid: voice.speaker(), speed: mouth::SPEED, ..Default::default() };
+            let speak = GenerationConfig { sid: voice.speaker(), speed: mouth::speed_at(0), ..Default::default() };
             kokoro.generate_with_config("Hi.", &speak, None::<fn(&[f32], f32) -> bool>);
             let rate = kokoro.sample_rate();
             for clause in clauses {

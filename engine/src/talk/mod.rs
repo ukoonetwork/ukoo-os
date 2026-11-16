@@ -7,6 +7,9 @@ pub mod beat;
 pub mod chat;
 pub mod chatty;
 pub mod coach;
+mod company;
+#[cfg(test)]
+mod corrected;
 mod lookup;
 pub mod meeting;
 mod notes;

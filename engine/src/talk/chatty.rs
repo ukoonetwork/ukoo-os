@@ -25,9 +25,10 @@ const REPLY_WINDOW: Duration = Duration::from_secs(30);
 // People start answering a moment before Fren finishes. Before that, they weren't answering it. The clip Whisper gets
 // starts 0.8 s ahead of the words, so 1.5 s here left only 0.7 s.
 const EARLY_ANSWER: Duration = Duration::from_secs(3);
-/// With a voice it doesn't know near, a piece too short to tell whose it is counts as a reply only if it starts this soon
-/// after Fren's line. The README has why 8 s.
+/// Speech that starts this soon after Fren's line is answering it. The README has why 8 s.
 const QUICK_REPLY: Duration = Duration::from_secs(8);
+// Shorter, a line doubted all through is mostly a name Fren doesn't know ("Draw the Maris."), worth a check, not a drop.
+const UNCLEAR_FROM: usize = 4;
 // Past this, "312 s after" says no more than "long after".
 const WORTH_COUNTING: Duration = Duration::from_secs(120);
 /// How long a line waits for an answer before Fren calls.
@@ -323,11 +324,37 @@ const REPEATS: &[&str] = &[
 // Words around such a request that don't change it: "Sorry, Fren, what?"
 const BESIDE_A_REPEAT: &[&str] = &["fren", "sorry", "please", "um", "uh", "hey", "oh", "ok", "okay", "wait"];
 
-/// Whether the words, all of them, ask Fren to say again what it just said.
+/// Whether the words, all of them, ask Fren to say again what it just said, once or more ("Huh? Say that again.").
 pub fn asks_to_repeat(text: &str) -> bool {
-    let all = words(text);
-    let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !BESIDE_A_REPEAT.contains(word)).collect();
-    REPEATS.contains(&all.join(" ").as_str()) || (!core.is_empty() && REPEATS.contains(&core.join(" ").as_str()))
+    let mut asked = false;
+    for piece in text.split(['.', ',', '?', '!', ';', '…']) {
+        let all = words(piece);
+        let core = request(&all);
+        if REPEATS.contains(&all.join(" ").as_str()) || is_a_request(&core) {
+            asked = true;
+        } else if !core.is_empty() {
+            return false;
+        }
+    }
+    asked
+}
+
+/// Whether the words are a request to say it again, with "now" or "there" after one of more than a word: "What did you
+/// just say now?", but not "What now?".
+fn is_a_request(core: &[&str]) -> bool {
+    let listed = |words: &[&str]| !words.is_empty() && REPEATS.contains(&words.join(" ").as_str());
+    let before = match core {
+        [rest @ .., "just", "now"] | [rest @ .., "now" | "there"] => rest,
+        _ => &[],
+    };
+    listed(core) || (before.len() > 1 && listed(before))
+}
+
+/// A piece's words without those that don't change a request: around it, or "to me" and "for me" inside it.
+fn request(all: &[String]) -> Vec<&str> {
+    let to_me = |at: usize| all.get(at..at + 2).is_some_and(|pair| matches!(pair[0].as_str(), "to" | "for") && pair[1] == "me");
+    let beside = |at: usize| BESIDE_A_REPEAT.contains(&all[at].as_str()) || to_me(at) || (at > 0 && to_me(at - 1));
+    (0..all.len()).filter(|&at| !beside(at)).map(|at| all[at].as_str()).collect()
 }
 
 // How Parakeet writes "Fren". "Friend" is everyday talk, so it calls only where people call someone, never mid-sentence.
@@ -358,6 +385,13 @@ pub fn is_a_reply(began: Duration, ended: Duration, quiet: Duration) -> bool {
     ended <= quiet && began <= quiet + EARLY_ANSWER && quiet.saturating_sub(began) <= REPLY_WINDOW
 }
 
+/// Whether Parakeet doubted so many of the words in `text`, `doubted` of them, that Fren couldn't make it out: two in
+/// five or more, in a line long enough to be more than a name.
+pub fn unclear(text: &str, doubted: usize) -> bool {
+    let all = words(text).len();
+    all >= UNCLEAR_FROM && doubted * 5 >= all * 2
+}
+
 /// A piece of speech heard while Fren is awake, as the rules for what it answers see it.
 pub struct Piece {
     /// How long ago it began and ended.
@@ -370,6 +404,8 @@ pub struct Piece {
     /// Fren's own voice, heard back.
     pub own_voice: bool,
     pub whose: Whose,
+    /// Fren couldn't make out most of its words.
+    pub unclear: bool,
 }
 
 /// Where the conversation stands when a piece is heard.
@@ -385,29 +421,46 @@ pub struct Floor {
     pub quiet: Duration,
     /// A voice it doesn't know was heard lately: a song's, a TV's or someone else's.
     pub strangers: bool,
+    /// Every voice counts: someone was introduced.
+    pub everyone: bool,
 }
 
-/// Whether Fren takes `piece` as a turn. Its name always counts; a voice it doesn't know never counts otherwise. While
-/// one is near, a piece too short to tell whose it is counts only if it was said over Fren or answers it quickly.
+/// Whether Fren takes `piece` as a turn. Its name always counts. A piece it couldn't make out counts only as an answer
+/// to it or said over it. Unless every voice counts, a voice it doesn't know never does otherwise, and while one is
+/// near, a piece too short to tell whose it is counts only if said over Fren.
 pub fn is_for_it(piece: &Piece, floor: &Floor) -> bool {
     if !piece.own_voice && piece.calls_it {
         return true;
     }
-    if piece.whose == Whose::Stranger {
+    let reply = !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet);
+    // Out of the blue, words it can't make out are likelier a song or talk to someone else than words for Fren.
+    if piece.unclear && !(reply || piece.over || floor.awaited) {
         return false;
     }
-    let reply = !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet);
-    if floor.strangers && piece.whose == Whose::Unsure {
-        let quick = reply && floor.quiet.saturating_sub(piece.began) <= QUICK_REPLY;
-        return !piece.own_voice && (piece.over || quick);
+    if !floor.everyone {
+        if piece.whose == Whose::Stranger {
+            return false;
+        }
+        // A talk playing on starts its short pieces soon after Fren's line too, so answering quickly proves nothing.
+        if floor.strangers && piece.whose == Whose::Unsure {
+            return !piece.own_voice && piece.over;
+        }
     }
     floor.open || (!piece.own_voice && (floor.awaited || piece.over || reply))
 }
 
-/// What the screen says about a piece of `whose` voice that wasn't for Fren, heard where `floor` says.
-pub fn dropped(floor: &Floor, whose: Whose) -> String {
-    if whose == Whose::Stranger {
+/// Whether `piece` answered Fren's line quickly, as most of its owner's replies do.
+pub fn answers_quickly(piece: &Piece, floor: &Floor) -> bool {
+    !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet) && floor.quiet.saturating_sub(piece.began) <= QUICK_REPLY
+}
+
+/// What the screen says about a piece that wasn't for Fren, heard where `floor` says.
+pub fn dropped(floor: &Floor, piece: &Piece) -> String {
+    if piece.whose == Whose::Stranger && !floor.everyone {
         return format!("Heard a voice it doesn't know: dropped. Say \"{}\" to talk to it.", contract::CALL);
+    }
+    if piece.unclear {
+        return format!("Couldn't make out most of that: dropped. Say \"{}\" to talk to it.", contract::CALL);
     }
     let when = if floor.talked_over {
         "after someone talked over Fren".to_string()
@@ -735,16 +788,37 @@ mod tests {
 
     #[test]
     fn says_why_it_dropped_something() {
-        let quiet = |secs| Floor { open: false, awaited: false, talked_over: false, quiet: Duration::from_secs(secs), strangers: false };
-        assert!(dropped(&quiet(33), Whose::Unsure).contains("33 s after Fren last spoke"));
-        assert!(dropped(&quiet(0), Whose::Known).contains("while Fren was talking"));
-        assert!(dropped(&quiet(900), Whose::Known).contains("long after"));
-        assert!(dropped(&Floor { talked_over: true, ..quiet(5) }, Whose::Unsure).contains("talked over"));
-        assert!(dropped(&quiet(5), Whose::Stranger).contains("a voice it doesn't know"));
+        let quiet = |secs| Floor {
+            open: false,
+            awaited: false,
+            talked_over: false,
+            quiet: Duration::from_secs(secs),
+            strangers: false,
+            everyone: false,
+        };
+        let piece = |whose| Piece {
+            began: Duration::ZERO,
+            ended: Duration::ZERO,
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose,
+            unclear: false,
+        };
+        assert!(dropped(&quiet(33), &piece(Whose::Unsure)).contains("33 s after Fren last spoke"));
+        assert!(dropped(&quiet(0), &piece(Whose::Known)).contains("while Fren was talking"));
+        assert!(dropped(&quiet(900), &piece(Whose::Known)).contains("long after"));
+        assert!(dropped(&Floor { talked_over: true, ..quiet(5) }, &piece(Whose::Unsure)).contains("talked over"));
+        assert!(dropped(&quiet(5), &piece(Whose::Stranger)).contains("a voice it doesn't know"));
         assert!(
-            dropped(&Floor { strangers: true, ..quiet(12) }, Whose::Unsure).contains("12 s after Fren last spoke, with other voices near")
+            dropped(&Floor { strangers: true, ..quiet(12) }, &piece(Whose::Unsure))
+                .contains("12 s after Fren last spoke, with other voices near")
         );
-        assert!(dropped(&quiet(33), Whose::Unsure).ends_with("Say \"Hey Fren\" to talk to it."));
+        assert!(dropped(&quiet(33), &piece(Whose::Unsure)).ends_with("Say \"Hey Fren\" to talk to it."));
+        let unclear = Piece { unclear: true, ..piece(Whose::Known) };
+        assert_eq!(dropped(&quiet(133), &unclear), "Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.");
+        let everyone = Floor { everyone: true, ..quiet(133) };
+        assert!(dropped(&everyone, &Piece { whose: Whose::Stranger, ..unclear }).starts_with("Couldn't make out"), "every voice counts");
     }
 
     #[test]
@@ -760,6 +834,13 @@ mod tests {
             "I didn't catch that.",
             "Huh?",
             "What was that, Fren?",
+            "Say it again, say it again.",
+            "What? What did you say?",
+            "Huh? Say that again.",
+            "Can you say that to me again?",
+            "Could you repeat that for me?",
+            "What? What did you just say now?",
+            "What was that just now?",
         ] {
             assert!(asks_to_repeat(asked), "{asked}");
         }
@@ -769,8 +850,14 @@ mod tests {
             "What should I eat?",
             "Fren.",
             "Sorry I'm late.",
+            "Sorry, I'm late.",
             "Say something.",
             "Repeat after me: I am a robot.",
+            "What for?",
+            "What now?",
+            "What? Say it in French.",
+            // a talk's, misheard: the Mind's to answer.
+            "Can you say that to you in?",
         ] {
             assert!(!asks_to_repeat(not), "{not}");
         }
@@ -779,11 +866,13 @@ mod tests {
     #[test]
     fn takes_turns_from_voices_it_knows() {
         let secs = Duration::from_secs_f32;
-        let piece = |whose| Piece { began: secs(3.0), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose };
-        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: false };
+        let piece =
+            |whose| Piece { began: secs(3.0), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose, unclear: false };
+        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: false, everyone: false };
         assert!(is_for_it(&piece(Whose::Known), &open));
         assert!(is_for_it(&piece(Whose::Unsure), &open), "too short to tell: as before the voice check");
         assert!(!is_for_it(&piece(Whose::Stranger), &open), "a voice it doesn't know, mid-conversation");
+        assert!(is_for_it(&piece(Whose::Stranger), &Floor { everyone: true, ..open }), "after someone was introduced");
         // 9 Nov: a YouTube video began 17 s after Fren's line and went on for 22 s.
         let video = Piece { began: secs(22.0), ..piece(Whose::Stranger) };
         assert!(!is_for_it(&video, &Floor { quiet: secs(39.0), ..open }));
@@ -798,13 +887,23 @@ mod tests {
     }
 
     #[test]
-    fn with_other_voices_near_a_short_piece_needs_its_name_or_a_quick_answer() {
+    fn with_other_voices_near_a_short_piece_needs_its_name() {
         let secs = Duration::from_secs_f32;
         // 1 s long, too short to tell whose: a sung line, a TV's scrap, or the owner's "Okay."
-        let short = Piece { began: secs(1.5), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose: Whose::Unsure };
-        let near = Floor { open: true, awaited: false, talked_over: false, quiet: secs(7.5), strangers: true };
+        let short = Piece {
+            began: secs(1.5),
+            ended: secs(0.5),
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose: Whose::Unsure,
+            unclear: false,
+        };
+        let near = Floor { open: true, awaited: false, talked_over: false, quiet: secs(7.5), strangers: true, everyone: false };
         let later = Floor { quiet: secs(21.5), ..near };
-        assert!(is_for_it(&short, &near), "begun 6 s after its line");
+        assert!(!is_for_it(&short, &near), "begun 6 s after its line: a talk playing on begins that soon too");
+        assert!(answers_quickly(&short, &near) && !answers_quickly(&short, &later));
+        assert!(is_for_it(&short, &Floor { everyone: true, ..later }), "after someone was introduced");
         assert!(!is_for_it(&short, &later), "begun 20 s after: likelier the song than an answer");
         assert!(is_for_it(&short, &Floor { strangers: false, ..later }), "with no other voice near, as before");
         assert!(!is_for_it(&short, &Floor { awaited: true, ..later }), "not even while a line of Fren's waits");
@@ -814,6 +913,39 @@ mod tests {
         assert!(!is_for_it(&Piece { own_voice: true, ..short }, &near), "its own voice heard back");
         let known = Piece { began: secs(3.5), whose: Whose::Known, ..short };
         assert!(is_for_it(&known, &later), "a voice it knows, long enough to tell, as before");
+    }
+
+    #[test]
+    fn knows_a_line_it_could_not_make_out() {
+        // the owner rapping a song's lines, 6 of 13 words doubted when heard again (8 live).
+        assert!(unclear("I'm on a kunkunchi nakoho tunchi. I got some fine riches I can", 6));
+        assert!(unclear("Reach, um, identifying keywords.", 2), "2 of 4");
+        assert!(!unclear("Just remind me to call Esther in five minutes.", 2), "a name in a line it made out");
+        assert!(!unclear("Draw the Maris.", 2), "too short: a name worth checking");
+        assert!(!unclear("", 0));
+    }
+
+    #[test]
+    fn a_line_it_could_not_make_out_counts_only_as_an_answer() {
+        let secs = Duration::from_secs_f32;
+        // in the owner's voice, 2 min after Fren's last line, with the window open.
+        let rapped = Piece {
+            began: secs(9.0),
+            ended: secs(1.0),
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose: Whose::Known,
+            unclear: true,
+        };
+        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(133.0), strangers: false, everyone: false };
+        assert!(!is_for_it(&rapped, &open), "out of the blue");
+        assert!(is_for_it(&Piece { unclear: false, ..rapped }, &open), "made out, as before");
+        assert!(is_for_it(&rapped, &Floor { quiet: secs(10.0), ..open }), "an answer to its line gets its check");
+        assert!(is_for_it(&Piece { calls_it: true, ..rapped }, &open), "its name always counts");
+        assert!(is_for_it(&Piece { over: true, ..rapped }, &open), "said over it, and it gave way");
+        assert!(is_for_it(&rapped, &Floor { awaited: true, ..open }), "a line of Fren's waits for an answer");
+        assert!(!is_for_it(&rapped, &Floor { everyone: true, ..open }), "every voice counts, still not words it can't make out");
     }
 
     #[test]

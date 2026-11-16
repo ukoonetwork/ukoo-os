@@ -333,14 +333,33 @@ fn few_words(text: &str, most: usize) -> String {
 // Before a sketch word, these make it the speaker's own drawing: "I'll sketch it", "she will draw it", "going to draw".
 const THEIR_OWN: &[&str] = &["i", "i'll", "we", "we'll", "he", "she", "they", "he'll", "she'll", "they'll", "will", "to"];
 
-/// Whether the words ask for a sketch, or say yes to Fren's question offering one: they name one (sketch or draw, a
-/// whiteboard or the board, a mind map) and aren't the person drawing it themselves. "I'll sketch it on paper later."
-/// got one every time.
+const SKETCH: [&str; 4] = ["sketch", "sketches", "sketching", "sketched"];
+const DRAW: [&str; 4] = ["draw", "draws", "drawing", "drawn"];
+
+/// Whether the words ask for a sketch, or say yes to Fren's question offering one: they name one (a sketch, drawing it
+/// out, a whiteboard or the board, a mind map) and aren't the person drawing it themselves. "I'll sketch it on paper
+/// later." got one every time.
 pub fn asks_for_a_sketch(said: &str, offer: Option<&str>) -> bool {
     let words = sketch_words(said);
-    let to_fren = words.iter().any(|word| word == "you");
-    let asked = names_a_sketch(&words).into_iter().any(|i| to_fren || i == 0 || !THEIR_OWN.contains(&words[i - 1].as_str()));
+    let asked = names_a_sketch(&words).into_iter().any(|i| asked_of_fren(&words, i));
     asked || offer.is_some_and(|last| last.trim_end().ends_with('?') && !names_a_sketch(&sketch_words(last)).is_empty())
+}
+
+/// Whether the words ask Fren to draw what a sketch can't, a thing or a person ("Draw me a mango."), or whether it can
+/// draw at all: once each got a board of made-up words.
+pub fn asks_for_a_drawing(said: &str) -> bool {
+    let words = sketch_words(said);
+    (0..words.len()).any(|i| DRAW.contains(&words[i].as_str()) && !draws_the_talk(&words, i) && asked_of_fren(&words, i))
+}
+
+/// Whether the sketch word at `i` is asked of Fren, not the speaker drawing it themselves.
+fn asked_of_fren(words: &[String], i: usize) -> bool {
+    words.iter().any(|word| word == "you") || i == 0 || !THEIR_OWN.contains(&words[i - 1].as_str())
+}
+
+/// Whether "draw" at `i` points back at the talk: "Draw what we've got", "draw this out".
+fn draws_the_talk(words: &[String], i: usize) -> bool {
+    words.get(i + 1).is_some_and(|word| word == "what") || words.iter().skip(i + 1).take(3).any(|word| word == "out")
 }
 
 fn sketch_words(text: &str) -> Vec<String> {
@@ -354,8 +373,8 @@ fn names_a_sketch(words: &[String]) -> Vec<usize> {
         .filter(|&i| {
             let (word, before, after) =
                 (words[i].as_str(), i.checked_sub(1).map(|b| words[b].as_str()), words.get(i + 1).map(String::as_str));
-            word.starts_with("sketch")
-                || word.starts_with("draw")
+            SKETCH.contains(&word)
+                || (DRAW.contains(&word) && draws_the_talk(words, i))
                 || matches!(word, "whiteboard" | "diagram")
                 || (word == "board" && matches!(before, Some("the" | "a")))
                 || (word == "map" && (after == Some("out") || before == Some("mind")))
@@ -565,12 +584,12 @@ mod tests {
     fn a_sketch_counts_only_when_its_asked_for() {
         let asked = [
             "Sketch it.",
+            "Sketch. New sketch.",
             "Can you sketch that out for me?",
             "Draw what we've got so far on the screen.",
             "Put the plan on the board.",
             "Can you draw this out as a mind map?",
             "Map out what we said.",
-            "Draw me a cat.",
             "I'd love a sketch of this.",
         ];
         for said in asked {
@@ -583,12 +602,39 @@ mod tests {
             "My sister drew our whole garden once.",
             "Thanks, that really helps.",
             "What should I plant first?",
+            "Draw me a cat.",
+            "Can you draw?",
+            "Could you open the drawer?",
+            "That sounds sketchy, can you check?",
         ];
         for said in not {
             assert!(!asks_for_a_sketch(said, None), "{said}");
         }
         assert!(asks_for_a_sketch("Yes please.", Some("Want me to sketch this out?")));
         assert!(!asks_for_a_sketch("Yes please.", Some("I sketched one earlier.")));
+    }
+
+    #[test]
+    fn drawing_a_thing_is_no_sketch() {
+        for said in [
+            "Draw me a cat.",
+            "Can you draw me a mango?",
+            "Can you draw?",
+            "Draw Amara.",
+            "Yeah, draw draw tomatoes",
+            "Try drawing the first telephone.",
+        ] {
+            assert!(asks_for_a_drawing(said) && !asks_for_a_sketch(said, None), "{said}");
+        }
+        for said in [
+            "Draw what we've got so far.",
+            "Can you draw this out?",
+            "Sketch it.",
+            "I'll draw it myself tonight.",
+            "Could you open the drawer?",
+        ] {
+            assert!(!asks_for_a_drawing(said), "{said}");
+        }
     }
 
     #[test]

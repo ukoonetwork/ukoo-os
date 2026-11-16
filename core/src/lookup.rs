@@ -1,18 +1,44 @@
-//! Looking something up when asked: what the words ask to look up, and what the Mind reads of what was found (contract
-//! v2.27). The Mind can't go online, so the engine looks during the turn and its note under their words says what it
-//! found. Fetching is the engine's.
+//! Looking something up when asked: what the words ask to look up, and where it's read (contract v2.27). The Mind can't
+//! go online, so the engine looks during the turn and its note under their words says what it found (`found`). Fetching
+//! is the engine's.
 
 use crate::research::{self, Asked as Research};
 use crate::skills::Skill;
-use crate::text::{self, cut};
+use crate::text;
 
-/// Where a lookup reads.
+mod found;
+
+pub use found::{
+    Found, Headline, Outcome, Page, WEB_CHARS, WebPage, adding, answers, kept_home, looked_already, no_forecast, note, nothing_to_look_up,
+    outcome, read_on, read_on_failed, riding,
+};
+
+/// What kind of lookup it is, which says where it's read (`reads`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sources {
-    /// "What's new in …": the news alone.
+    /// "What's new in …": the news, and the web when there's a web search.
     News,
-    /// "Look up …": the opening of the best Wikipedia page, and the news.
-    WikipediaAndNews,
+    /// "Look up …": the web when there's a web search; else the opening of the best Wikipedia page, and the news.
+    General,
+}
+
+/// The sources a lookup asks, all at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reads {
+    pub wikipedia: bool,
+    pub news: bool,
+    pub web: bool,
+}
+
+impl Sources {
+    /// Where it's read, with or without a web search. With one, Wikipedia isn't asked: the web's results held its page
+    /// whenever that was the best answer (16 Nov), and one source keeps the note short.
+    pub fn reads(self, web: bool) -> Reads {
+        match self {
+            Sources::News => Reads { wikipedia: false, news: true, web },
+            Sources::General => Reads { wikipedia: !web, news: !web, web },
+        }
+    }
 }
 
 /// What they asked to look up. An empty query points back at what they said before: "look it up".
@@ -162,8 +188,6 @@ const ABOUT_THE_TALK: &[&str] = &[
 ];
 // How far back "look it up" points: a few exchanges.
 const MOST_BACK: usize = 6;
-// About 60 tokens of the Mind's 4,096 a story; Bing's summaries ran near 170 characters on 14 Nov.
-const SUMMARY_CHARS: usize = 300;
 // Only the news knows these: Wikipedia's best page for "who won the match last night" was a film, "Last Night in Soho".
 const RECENT: &[&str] = &[
     "today",
@@ -192,7 +216,7 @@ pub fn asked(said: &str) -> Option<Lookup> {
     }
     let words = text::words(said);
     let topic = |phrases: &[&str]| text::after(&words, phrases, ENDS, MOST_WORDS).map(|topic| tidy(&topic));
-    let sources = if text::holds_any(&words, RECENT) { Sources::News } else { Sources::WikipediaAndNews };
+    let sources = if text::holds_any(&words, RECENT) { Sources::News } else { Sources::General };
     let wide = |query: String| Lookup { query, sources };
     topic(NEWS)
         .filter(|topic| !topic.is_empty())
@@ -208,6 +232,122 @@ pub fn asked(said: &str) -> Option<Lookup> {
                 .and_then(query)
                 .map(wide)
         })
+        .or_else(|| fact(said))
+}
+
+// Questions a small Mind answers from memory, and gets wrong: Once, UFren v5, which hadn't learned the `lookup`
+// skill, answered a talk's question about a US policy from memory, wrongly. Laws and policies, prices, release dates, who
+// holds a post or won, and anything current.
+const FACTS: &[&str] = &[
+    "law",
+    "laws",
+    "legal",
+    "illegal",
+    "policy",
+    "policies",
+    "regulation",
+    "regulations",
+    "ban",
+    "bans",
+    "banned",
+    "tax",
+    "taxes",
+    "tariff",
+    "tariffs",
+    "sanctions",
+    "visa",
+    "price",
+    "prices",
+    "cost",
+    "costs",
+    "exchange rate",
+    "release",
+    "releases",
+    "release date",
+    "released",
+    "launch",
+    "launches",
+    "launched",
+    "election",
+    "elections",
+    "who won",
+    "president",
+    "prime minister",
+    "ceo",
+    "governor",
+    "mayor",
+    "latest",
+    "current",
+    "currently",
+];
+// What's released, asked when: "Oh, it comes with the house?" asks nothing to look up.
+const RELEASES: &[&str] = &["come out", "comes out", "coming out"];
+// What a question opens with, once what's said before it is off.
+const QUESTIONS: &[&str] = &[
+    "who", "who's", "what", "what's", "which", "when", "when's", "where", "how", "is", "are", "was", "were", "does", "do", "did", "can",
+    "will", "has", "have",
+];
+// Said before a question: "Hey Fren, so…".
+const OPENERS: &[&str] = &["so", "and", "but", "well", "oh", "okay", "ok", "hey", "hi", "hello", "fren", "yeah", "um", "uh", "alright"];
+// Asking it without asking anything of its own: "Do you know when…".
+const FRAMES: &[&str] = &["do you know", "can you tell me", "could you tell me", "tell me", "any idea", "i wonder"];
+// About them, beside PERSONAL: "What's the latest you've stayed up?"
+const THEIRS: &[&str] = &["you're", "you've", "you'd", "you'll", "we're", "we've", "we'd", "we'll", "i'd", "i'll"];
+// Longer ones are more often talk than a question to look up.
+const MOST_QUESTION_WORDS: usize = 20;
+
+/// A question about something a small Mind gets wrong from memory (FACTS), looked up as asked: for a talk's question Exa
+/// found the law, where the Mind's few words found articles around it. Not one about them, the time or the weather, nor
+/// one that names nothing else ("Is that legal?").
+pub fn fact(said: &str) -> Option<Lookup> {
+    let question = |sentence: String| -> Option<Lookup> {
+        let asked = unframed(&sentence);
+        let words = text::words(&asked);
+        let opening = words.first().map(|word| word.lower.as_str()).unwrap_or_default();
+        let opens = QUESTIONS.contains(&opening);
+        let on_facts = text::holds_any(&words, FACTS) || (["when", "when's"].contains(&opening) && text::holds_any(&words, RELEASES));
+        let theirs = words.iter().any(|word| personal(&word.text) || THEIRS.contains(&word.lower.as_str()));
+        // A short word names something when it's written as a name: "the US", "AI".
+        let named = words.iter().any(|word| {
+            names(&word.text)
+                && !FACTS.contains(&word.lower.as_str())
+                && (word.text.chars().count() >= 4 || word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()))
+        });
+        // Opening like one, a sentence is a question unless it ends as a statement: "When administrations change, policies change."
+        let asks = (sentence.ends_with('?') || (opens && !sentence.ends_with(['.', '!'])))
+            && words.len() <= MOST_QUESTION_WORDS
+            && on_facts
+            && named
+            && !theirs
+            && !forecast(&asked)
+            && !crate::contract::about_time(&asked);
+        let news = text::holds_any(&words, RECENT) || text::holds_any(&words, NEWSY);
+        asks.then(|| Lookup {
+            query: asked.trim_end_matches(['?', '.', '!']).to_string(),
+            sources: if news { Sources::News } else { Sources::General },
+        })
+    };
+    crate::manners::sentences(said).into_iter().rev().find_map(question)
+}
+
+/// A sentence from its question on: "Hey Fren, do you know if the US bans…" asks "the US bans…".
+fn unframed(sentence: &str) -> String {
+    let bare = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('\u{2019}', "'");
+    let mut words: Vec<&str> = sentence.split_whitespace().collect();
+    while words.first().is_some_and(|word| OPENERS.contains(&bare(word).as_str())) {
+        words.remove(0);
+    }
+    let starts = |words: &[&str], phrase: &str| {
+        let n = phrase.split(' ').count();
+        n <= words.len() && words[..n].iter().map(|word| bare(word)).collect::<Vec<_>>().join(" ") == phrase
+    };
+    if let Some(frame) = FRAMES.iter().find(|frame| starts(&words, frame)) {
+        words.drain(..frame.split(' ').count());
+        if words.first().is_some_and(|word| ["if", "whether"].contains(&bare(word).as_str())) {
+            words.remove(0);
+        }
+    }
+    words.join(" ")
 }
 
 // Beside RECENT, these ask for the news alone: "the latest on physical AI". Asked what's going on with physical AI,
@@ -230,7 +370,7 @@ pub fn chosen(subject: &str, said: &str) -> Option<Lookup> {
     let query = query(tidy(words.join(" ").trim_matches(['"', '\u{201c}', '\u{201d}', '.', ',', ';', ':', '!', '?'])))?;
     let both = text::words(&format!("{query} {said}"));
     let news = text::holds_any(&both, RECENT) || text::holds_any(&both, NEWSY);
-    Some(Lookup { query, sources: if news { Sources::News } else { Sources::WikipediaAndNews } })
+    Some(Lookup { query, sources: if news { Sources::News } else { Sources::General } })
 }
 
 /// Whether a skill the Mind chose goes ahead in a turn that looked something up: not another lookup, nor the camera's
@@ -250,8 +390,13 @@ const PICTURE: &[&str] = &["show", "picture", "pictures", "photo", "photos", "im
 
 /// What a topic asks to look up: None when it's about a person ("your trip"), empty when it only points ("that").
 fn query(topic: String) -> Option<String> {
-    let first = topic.split_whitespace().next().unwrap_or_default().to_lowercase();
-    (!PERSONAL.contains(&first.as_str())).then(|| research::pointed(topic))
+    (!personal(topic.split_whitespace().next().unwrap_or_default())).then(|| research::pointed(topic))
+}
+
+/// Whether a word says whom it's about, "your" or "us", rather than naming something. "US" written so is the country: in
+/// c59 (16 Nov) the Mind's "US military equipment purchases…" was kept home as if it were about them.
+fn personal(word: &str) -> bool {
+    word != "US" && PERSONAL.contains(&word.to_lowercase().as_str())
 }
 
 /// The topic without the words around it that only say where or for whom to look.
@@ -353,176 +498,6 @@ fn names(word: &str) -> bool {
     !word.is_empty() && ![FILLER, ASKING, PERSONAL, ABOUT_THE_TALK].iter().any(|words| words.contains(&word.as_str()))
 }
 
-/// The opening of a Wikipedia page.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Page {
-    pub title: String,
-    pub intro: String,
-    pub link: String,
-}
-
-/// A story in the news, as the Mind reads it after a lookup.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Headline {
-    pub title: String,
-    pub source: String,
-    /// The day it came out, written out.
-    pub day: String,
-    pub summary: String,
-    pub link: String,
-}
-
-/// What a lookup found: the opening of the best Wikipedia page, and the top stories in the news.
-#[derive(Debug, Default, PartialEq)]
-pub struct Found {
-    pub page: Option<Page>,
-    pub news: Vec<Headline>,
-}
-
-impl Found {
-    /// What "read me that" reads: the Wikipedia page, else the first story.
-    pub fn link(&self) -> &str {
-        self.page.as_ref().map(|page| page.link.as_str()).or_else(|| self.news.first().map(|story| story.link.as_str())).unwrap_or_default()
-    }
-
-    /// What it found, as the Mind reads it.
-    fn lines(&self) -> String {
-        let mut lines = Vec::new();
-        if let Some(page) = &self.page {
-            lines.push(format!("Wikipedia's page \"{}\" begins: \"{}\"", page.title, page.intro));
-        }
-        if !self.news.is_empty() {
-            let stories: Vec<String> = self
-                .news
-                .iter()
-                .map(|story| {
-                    let from: Vec<&str> = [story.source.as_str(), story.day.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
-                    let from = if from.is_empty() { String::new() } else { format!(" ({})", from.join(", ")) };
-                    let summary = cut(&story.summary, SUMMARY_CHARS);
-                    let summary = if summary.is_empty() { String::new() } else { format!(": {summary}") };
-                    format!("\"{}\"{from}{summary}", story.title)
-                })
-                .collect();
-            lines.push(format!("In the news: {}.", stories.join("; ")));
-        }
-        lines.join(" ")
-    }
-}
-
-/// How a lookup went.
-#[derive(Debug, PartialEq)]
-pub enum Outcome {
-    Found(Found),
-    /// Wikipedia and the news answered, with nothing on it.
-    Nothing,
-    /// Nothing came back, and something didn't answer.
-    Failed,
-}
-
-/// How a lookup went: what was found counts even when the rest failed.
-pub fn outcome(found: Found, failed: bool) -> Outcome {
-    match (found.page.is_none() && found.news.is_empty(), failed) {
-        (false, _) => Outcome::Found(found),
-        (true, true) => Outcome::Failed,
-        (true, false) => Outcome::Nothing,
-    }
-}
-
-/// What goes under their words after a lookup. Asked without being told what it couldn't find, the Mind made the news
-/// up in research mode's evals (2 of 12), so a lookup that found nothing says so too.
-pub fn note(query: &str, outcome: &Outcome) -> String {
-    match outcome {
-        Outcome::Found(found) => format!(
-            "(You just looked \"{query}\" up online for them. {} Answer from what you found, in your own words, with one specific \
-             detail, and say where it's from. Don't add names, numbers or dates it doesn't give; if it doesn't answer what they \
-             asked, say so.)",
-            found.lines()
-        ),
-        Outcome::Nothing => {
-            format!(
-                "(You looked \"{query}\" up online just now and found nothing on it. Say so in a few words, and don't make anything up.)"
-            )
-        }
-        Outcome::Failed => format!(
-            "(You tried to look \"{query}\" up online just now and couldn't get through. Say so in a few words, and don't make \
-             anything up.)"
-        ),
-    }
-}
-
-/// What goes under "look it up" when nothing said before says what.
-pub fn nothing_to_look_up() -> String {
-    "(They asked you to look something up, but you didn't catch what: ask them, in a few words.)".to_string()
-}
-
-/// What the Mind reads when the lookup it chose was about them: nothing about them goes online.
-pub fn kept_home(subject: &str) -> String {
-    format!("(\"{subject}\" is about them, and nothing about them goes online, so you didn't look it up. Say so in a few words.)")
-}
-
-/// What the Mind reads when it was asked to look up the weather.
-pub fn no_forecast() -> String {
-    "(You can't look up the weather: Wikipedia and the news, all your lookups read, have no forecast for where they are. \
-     Say so in a few words, and don't guess it.)"
-        .to_string()
-}
-
-/// What the Mind reads when it said it would look up what the engine had already looked up: the note again. With no
-/// connection it said "Let me try looking that up again." 3 times in 3 (15 Nov).
-pub fn looked_already(note: &str) -> String {
-    format!("(You've looked it up already, so don't say you'll look again.)\n{note}")
-}
-
-// A reply this long that doesn't say it's about to look is already an answer.
-const ANSWER_WORDS: usize = 8;
-
-/// Whether a reply that chose a lookup, and doesn't say it's about to look, has answered already from what the Mind knows:
-/// asked how far the moon is, it gave the distance and looked it up as well (15 Nov).
-pub fn answers(say: &str) -> bool {
-    say.split_whitespace().count() >= ANSWER_WORDS
-}
-
-/// What goes back to the Mind when the lookup it chose found something after it had already answered: only what's new.
-pub fn adding(query: &str, found: &Found) -> String {
-    format!(
-        "(You've answered from what you know, and now your lookup of \"{query}\" is back. {} Add only what this says that you \
-         didn't, in a sentence or two, and where it's from. If it adds nothing, leave \"say\" empty.)",
-        found.lines()
-    )
-}
-
-/// The note that rides with the turns after a lookup found something.
-pub fn riding(query: &str, found: &Found) -> String {
-    format!(
-        "(What you found when you looked \"{query}\" up: {} Beyond this you don't know more about it; say so if they ask.)",
-        found.lines()
-    )
-}
-
-// Enough of the page for a full answer, in about as much of the Mind's 4,096 tokens as a lookup's note.
-const READ_ON_CHARS: usize = 1_800;
-
-/// What goes under "tell me more" just after a lookup or a story Fren told (contract v2.29): more of the page it came
-/// from, in place of the note riding with the turn, which says there's no more to know.
-pub fn read_on(topic: &str, page: &str) -> String {
-    let page = page.trim();
-    let read = cut(page, READ_ON_CHARS);
-    let more = if read.len() < page.len() { "…" } else { "" };
-    format!(
-        "(They want more on \"{topic}\", so you opened the page it came from and read on: \"{read}{more}\" Tell them more from \
-         it in your own words, in eight to twelve spoken sentences, without saying again what you've told them. Only what \
-         the page says: no names, numbers or dates it doesn't give.)"
-    )
-}
-
-/// What goes under "tell me more" when that page wouldn't open: what rides with the turn is all it knows.
-pub fn read_on_failed(topic: &str) -> String {
-    format!(
-        "(They want more on \"{topic}\", but the page it came from wouldn't open, so you know no more than you've told them. \
-         Say so in a sentence or two, and don't make anything up.)"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,7 +507,16 @@ mod tests {
     }
 
     fn wide(query: &str) -> Option<Lookup> {
-        Some(Lookup { query: query.to_string(), sources: Sources::WikipediaAndNews })
+        Some(Lookup { query: query.to_string(), sources: Sources::General })
+    }
+
+    #[test]
+    fn reads_the_web_when_there_is_one() {
+        let reads = |wikipedia, news, web| Reads { wikipedia, news, web };
+        assert_eq!(Sources::General.reads(false), reads(true, true, false));
+        assert_eq!(Sources::General.reads(true), reads(false, false, true), "the web's results hold Wikipedia's page");
+        assert_eq!(Sources::News.reads(false), reads(false, true, false));
+        assert_eq!(Sources::News.reads(true), reads(false, true, true));
     }
 
     #[test]
@@ -596,6 +580,53 @@ mod tests {
     }
 
     #[test]
+    fn looks_up_the_us_but_nothing_about_us() {
+        let c59 = "US military equipment purchases from outside the US";
+        assert_eq!(chosen(c59, "Check the internet."), wide(c59), "a real talk");
+        assert_eq!(asked("Look up US election results."), wide("US election results"));
+        assert_eq!(asked("What's new with us?"), None);
+        assert_eq!(chosen("us and our plans", "Look it up."), None);
+    }
+
+    #[test]
+    fn looks_up_questions_a_small_mind_gets_wrong() {
+        let c59 = "Is there a policy that stops the US from buying military equipment from abroad?";
+        assert_eq!(asked(c59), wide(c59.trim_end_matches('?')), "answered from memory, wrongly, once (16 Nov)");
+        for (said, query) in [
+            ("When does the next iPhone come out?", "When does the next iPhone come out"),
+            ("Hey Fren, do you know when the next iPhone comes out?", "when the next iPhone comes out"),
+            ("Can you tell me if the UK bans TikTok?", "the UK bans TikTok"),
+            ("Is weed legal in Kenya?", "Is weed legal in Kenya"),
+            ("How much does a Tesla Model 3 cost?", "How much does a Tesla Model 3 cost"),
+            ("Who is the president of Ghana?", "Who is the president of Ghana"),
+            ("I'm driving to Mombasa. What's the price of fuel in Kenya?", "What's the price of fuel in Kenya"),
+        ] {
+            assert_eq!(fact(said), wide(query), "{said}");
+        }
+        assert_eq!(fact("Who won the election in Ghana last night?"), news("Who won the election in Ghana last night"));
+        // About them, the time or the weather, naming nothing else, or not a question.
+        for said in [
+            "When does my flight leave?",
+            "How much did your phone cost?",
+            "What do you think about the new tax law?",
+            "What's the latest you've stayed up?",
+            "What time is the launch?",
+            "Is there a weather forecast for the election?",
+            "Is that legal?",
+            "Who won?",
+            "What's the capital of Kenya?",
+            "How do I make chapati?",
+            "The new tax law starts in January.",
+            // In the friends' corpus.
+            "Oh it comes with the house?",
+            "And when administrations change, policies change.",
+            "How much money this costs.",
+        ] {
+            assert_eq!(fact(said), None, "{said}");
+        }
+    }
+
+    #[test]
     fn leaves_the_weather_alone() {
         for query in ["weather today", "the weather for tomorrow in Nairobi", "Weather forecast", "rain forecast"] {
             assert!(forecast(query), "{query}");
@@ -603,18 +634,6 @@ mod tests {
         for query in ["physical AI", "whether it's worth it", "the history of Lagos"] {
             assert!(!forecast(query), "{query}");
         }
-        assert!(no_forecast().contains("no forecast for where they are"));
-    }
-
-    #[test]
-    fn after_an_answer_a_lookup_only_adds() {
-        assert!(answers("The moon is about 384,400 kilometers away from Earth on average."));
-        assert!(!answers("Let me look that up.") && !answers(""));
-        let note = adding("distance to the moon", &found());
-        assert!(note.contains("You've answered from what you know") && note.contains("Battery recycling reuses"), "{note}");
-        assert!(note.ends_with("If it adds nothing, leave \"say\" empty.)"));
-        let again = looked_already("(You tried to look \"bees\" up online just now and couldn't get through.)");
-        assert!(again.starts_with("(You've looked it up already") && again.ends_with("couldn't get through.)"));
     }
 
     #[test]
@@ -664,7 +683,7 @@ mod tests {
     #[test]
     fn knows_what_to_look_up_and_where() {
         let back = |sources| Lookup { query: String::new(), sources };
-        let wide = Sources::WikipediaAndNews;
+        let wide = Sources::General;
         let pointed = |said: &str| Some(said.to_string());
         assert_eq!(what_to_look_up(back(wide), pointed("Who invented the telephone?")), Some(("Who invented the telephone?".into(), wide)));
         assert_eq!(
@@ -748,71 +767,5 @@ mod tests {
             Some("How many people live in the biggest city in the whole of"),
             "a dozen words at most"
         );
-    }
-
-    fn found() -> Found {
-        Found {
-            page: Some(Page {
-                title: "Battery recycling".into(),
-                intro: "Battery recycling reuses the materials in batteries.".into(),
-                link: "https://en.wikipedia.org/wiki/Battery_recycling".into(),
-            }),
-            news: vec![
-                Headline {
-                    title: "A plant opens in Nakuru".into(),
-                    source: "Example News".into(),
-                    day: "12 November 2026".into(),
-                    summary: "It takes 40 tonnes a day.".into(),
-                    link: "https://example.com/plant".into(),
-                },
-                Headline {
-                    title: "No summary".into(),
-                    source: String::new(),
-                    day: String::new(),
-                    summary: String::new(),
-                    link: "l".into(),
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn tells_the_mind_what_it_found() {
-        assert_eq!(found().link(), "https://en.wikipedia.org/wiki/Battery_recycling");
-        let note = note("battery recycling", &Outcome::Found(found()));
-        assert!(note.contains("Wikipedia's page \"Battery recycling\" begins: \"Battery recycling reuses"), "{note}");
-        assert!(
-            note.contains(
-                "In the news: \"A plant opens in Nakuru\" (Example News, 12 November 2026): It takes 40 tonnes a day.; \"No summary\"."
-            ),
-            "{note}"
-        );
-        assert!(note.contains("Don't add names, numbers or dates"), "{note}");
-        let news_only = Found { page: None, ..found() };
-        assert_eq!(news_only.link(), "https://example.com/plant");
-        assert!(riding("battery recycling", &news_only).contains("Beyond this you don't know more"));
-    }
-
-    #[test]
-    fn says_when_it_found_nothing_or_couldn_t_look() {
-        assert_eq!(outcome(Found::default(), false), Outcome::Nothing);
-        assert_eq!(outcome(Found::default(), true), Outcome::Failed);
-        assert!(matches!(outcome(found(), true), Outcome::Found(_)), "what came back counts");
-        assert!(note("bees", &Outcome::Nothing).contains("found nothing on it"));
-        assert!(note("bees", &Outcome::Failed).contains("couldn't get through"));
-    }
-
-    #[test]
-    fn reads_on_in_the_page_it_came_from() {
-        let read = read_on("Atom Computing", "  Atom Computing won a $100 million award to build fault-tolerant machines.\n");
-        assert!(read.contains("read on: \"Atom Computing won a $100 million award to build fault-tolerant machines.\" Tell"), "{read}");
-        assert!(read.contains("eight to twelve spoken sentences") && read.contains("no names, numbers or dates it doesn't give"), "{read}");
-        let long = read_on("bees", &"Bees make honey. ".repeat(200));
-        assert!(long.len() < READ_ON_CHARS + 600 && long.contains("honey…\" Tell"), "cut, and said so: {long}");
-        assert!(read_on_failed("bees").contains("wouldn't open, so you know no more than you've told them"));
-        let mut raised = crate::research::Raised::looked_up("bees", "https://example.com/bees", String::new());
-        assert!(raised.just_told(), "the turn after it was found");
-        raised.this_turn();
-        assert!(!raised.just_told() && raised.fresh(), "a turn later it still rides, but more isn't about it");
     }
 }

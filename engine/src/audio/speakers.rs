@@ -69,7 +69,7 @@ impl Speakers {
 
 /// Which pieces to learn the owner's voice from, given newest first as their conversation and seconds: long enough to
 /// tell, at most FROM_EACH from one conversation and LEARN_FROM in all.
-fn chosen(pieces: &[(i64, f32)]) -> Vec<usize> {
+pub(crate) fn chosen(pieces: &[(i64, f32)]) -> Vec<usize> {
     let mut from: HashMap<i64, usize> = HashMap::new();
     let mut chosen = Vec::new();
     for (i, (conversation, seconds)) in pieces.iter().enumerate() {
@@ -141,7 +141,7 @@ struct Guest {
 pub struct Voices {
     owner: Option<Vec<f32>>,
     guests: Vec<Guest>,
-    /// When a voice it doesn't know was last heard, in seconds.
+    /// When a voice it doesn't know, or words it couldn't make out, were last heard, in seconds.
     stranger_heard: Option<i64>,
 }
 
@@ -177,6 +177,11 @@ impl Voices {
             self.stranger_heard = Some(now);
         }
         whose
+    }
+
+    /// Words it couldn't make out were dropped at `now`: a song's or someone else's, whatever the voice.
+    pub fn unclear_heard(&mut self, now: i64) {
+        self.stranger_heard = Some(now);
     }
 
     /// Whether a voice it doesn't know, a song's, a TV's or someone else's, was heard lately.
@@ -266,6 +271,9 @@ mod tests {
         let mut unsure = Voices::default();
         assert_eq!(unsure.heard(Some(&singer), false, 30), Whose::Unsure);
         assert!(!unsure.strangers_near(30), "before it knows its owner's voice, nobody is a stranger");
+        unsure.unclear_heard(40);
+        assert!(unsure.strangers_near(40 + NEAR_FOR - 1), "words it couldn't make out, whoever's they were");
+        assert!(!unsure.strangers_near(40 + NEAR_FOR));
     }
 
     /// UKOO_DB=<a copy of a memory, its speech folder beside it> cargo test --release -- --ignored tells_the_owner_from_the_room

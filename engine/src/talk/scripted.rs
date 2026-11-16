@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use ukoo_core::contract::{Abilities, Body};
+use ukoo_core::contract::{self, Abilities, Body};
+use ukoo_core::manners::GOING_IN_CIRCLES;
+use ukoo_core::numbers;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
 
@@ -84,8 +86,13 @@ impl Room {
 
     /// The last message of each request the Mind answered, leaving out warm-ups and read-aheads.
     fn asked(&self) -> Vec<String> {
+        self.requests().into_iter().filter_map(|sent| sent.last().map(|(_, content)| content.clone())).collect()
+    }
+
+    /// The messages of each request the Mind answered: a warm-up or a read-ahead ends on Fren's turn, and isn't one.
+    fn requests(&self) -> Vec<Vec<(&'static str, String)>> {
         let script = self.script.lock().unwrap();
-        script.sent.iter().filter_map(|sent| sent.last().filter(|(role, _)| *role == "user").map(|(_, content)| content.clone())).collect()
+        script.sent.iter().filter(|sent| sent.last().is_some_and(|(role, _)| *role == "user")).cloned().collect()
     }
 }
 
@@ -161,6 +168,35 @@ async fn a_reminder_with_no_time_asks_and_the_answer_sets_it() {
     room.says("In an hour.").await;
     let plan = room.store.plans(5).unwrap().pop().expect("a plan");
     assert_eq!(plan.said, "Remind me to call the bank.");
+}
+
+#[tokio::test]
+async fn a_reminder_asked_for_again_is_said_to_be_set_and_the_ones_set_are_shown() {
+    let mut room = Room::new("set-already", Abilities::default(), &[OK, OK, OK]).await;
+    room.says("Can you remind me to call Tunde in 20 minutes?").await;
+    // As once where this got "When would you like me to remind you to call Tunde?".
+    room.says("Will you remember to to to remind me to call Tunde?").await;
+    let asked = room.asked();
+    assert!(
+        asked[1].contains("(That's set already: you'll remind them in 20 minutes") && !asked[1].contains("didn't say when"),
+        "{asked:?}"
+    );
+    assert_eq!(room.store.plans(5).unwrap().len(), 1);
+    room.says("Do I have any pending reminders?").await;
+    assert!(room.asked()[2].contains("as they asked: \"Can you remind me to call Tunde in 20 minutes?\""), "{:?}", room.asked());
+}
+
+#[tokio::test]
+async fn a_phone_number_nobody_gave_isnt_said() {
+    let made_up = r#"{"say": "Tunde's number is 0712 345 678.", "do": []}"#;
+    let given = r#"{"say": "It's 0712 345 678, you told me.", "do": []}"#;
+    let mut room = Room::new("numbers", Abilities::default(), &[made_up, OK, given]).await;
+    // As once where Fren made one up.
+    room.says("What's Tunde's number?").await;
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, numbers::NOT_GIVEN.to_string()));
+    room.says("Tunde's number is 0712 345 678.").await;
+    room.says("What's Tunde's number again?").await;
+    assert_eq!(room.kept().last().unwrap().1, "It's 0712 345 678, you told me.");
 }
 
 #[tokio::test]
@@ -284,6 +320,19 @@ async fn a_sketch_goes_up_as_its_tidied_words_and_only_when_asked() {
 }
 
 #[tokio::test]
+async fn asked_to_draw_a_thing_it_puts_up_no_board_and_says_why() {
+    let reply =
+        r#"{"say": "Got it. Drawing a mango.", "do": [{"skill": "sketch", "topic": "Mango", "ideas": ["A ripe mango", "A green mango"]}]}"#;
+    let mut room = Room::new("draw-a-thing", Abilities { show: true, ..Abilities::default() }, &[reply]).await;
+    // once the 4B put up a board of made-up words for each thing and person it was asked to draw.
+    room.says("Draw me a mango.").await;
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 0, "no board");
+    let said = "Got it. Drawing a mango. Actually, I can't draw pictures, only sketch what we've talked about.";
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, said.to_string()));
+    assert_eq!(room.did(), [None], "and memory keeps no sketch");
+}
+
+#[tokio::test]
 async fn what_was_just_read_goes_to_the_mind_while_a_reading_is_paused() {
     let mut room = Room::new("aloud", Abilities::default(), &[OK]).await;
     let words = "Prices fell by 90% in a decade. The ossified grid couldn't keep up.";
@@ -401,6 +450,49 @@ async fn more_just_after_a_lookup_reads_on_or_says_it_cannot() {
 }
 
 #[tokio::test]
+async fn a_reply_said_before_word_for_word_is_asked_for_again() {
+    let again = r#"{"say": "I can't look up pictures of the first telephone, but I can describe it.", "do": []}"#;
+    let new = r#"{"say": "Fine: a wooden box, a crank on the side and a cone you spoke into.", "do": []}"#;
+    let mut room = Room::new("said-again", Abilities::default(), &[again, again, new]).await;
+    room.says("Can you show me the first telephone?").await;
+    // As once where the 4B said that line six times in a row.
+    room.says("Try drawing it.").await;
+    // Their words go again with a note under them, and nothing of the reply said again, which the 4B would copy.
+    let requests = room.requests();
+    let (first, again) = (&requests[requests.len() - 2], &requests[requests.len() - 1]);
+    assert_eq!(&first[..first.len() - 1], &again[..again.len() - 1]);
+    let asked = &again.last().unwrap().1;
+    assert!(asked.starts_with("Try drawing it.\n") && asked.contains(contract::SAID_IT_ALREADY), "{asked}");
+    assert_eq!(room.kept().last().unwrap().1, "Fine: a wooden box, a crank on the side and a cone you spoke into.");
+}
+
+#[tokio::test]
+async fn a_reply_said_again_after_the_note_gets_an_honest_line() {
+    let line = "I don't know how to interact with a family member who is weakening. That sounds like a tough situation.";
+    let again = format!(r#"{{"say": "{line}", "do": []}}"#);
+    let mut room = Room::new("said-twice", Abilities::default(), &[&again, &again, &again]).await;
+    room.says("My grandmother is getting weaker.").await;
+    // As once where this got nothing at all.
+    room.says("Hello, what are you saying?").await;
+    assert!(room.asked().last().unwrap().contains(contract::SAID_IT_ALREADY));
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, GOING_IN_CIRCLES.to_string()));
+}
+
+#[tokio::test]
+async fn asked_to_say_it_again_it_says_its_last_line_word_for_word() {
+    let line = "Neuralink makes implants that read and write brain signals.";
+    let reply = format!(r#"{{"say": "{line}", "do": []}}"#);
+    let mut room = Room::new("say-again", Abilities::default(), &[&reply]).await;
+    room.says("What does Neuralink do?").await;
+    // once the request said twice went to the Mind, which talked about repeating instead.
+    for again in ["Can you say that to me again?", "Say it again, say it again."] {
+        room.says(again).await;
+        assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, line.to_string()), "{again}");
+    }
+    assert_eq!(room.asked().len(), 1, "without the Mind");
+}
+
+#[tokio::test]
 async fn an_answer_whose_lookup_found_nothing_stands_alone() {
     let answered = r#"{"say": "The moon is about 384,400 kilometres away, give or take.", "do": [{"skill": "lookup", "query": "distance to the moon"}]}"#;
     let mut room = Room::new("lookup-answered", Abilities::default(), &[answered]).await;
@@ -445,4 +537,32 @@ async fn after_a_lookup_a_picture_nobody_asked_for_goes() {
     let mut room = Room::new("lookup-picture", shows, &replies).await;
     room.says("Look it up.").await;
     assert_eq!(room.did(), [None], "memory keeps no picture, and none was looked for");
+}
+
+#[tokio::test]
+async fn a_correction_gets_the_ask_answered_again_as_if_heard_right() {
+    let replies = [r#"{"say": "Pita Pita? Sounds like a fun new project.", "do": []}"#, OK];
+    let mut room = Room::new("corrected", Abilities::default(), &replies).await;
+    room.says("Give me marketing ideas for Pita Pita.").await;
+    room.says("Pika Pika I meant.").await;
+    let requests = room.requests();
+    let (_, last) = requests[1].last().unwrap();
+    assert!(last.starts_with("Give me marketing ideas for Pita Pita. Pika Pika I meant.\n"), "{last}");
+    assert!(!requests[1].iter().any(|(_, content)| content.contains("fun new project")), "the reply to the misheard words goes");
+    let kept: Vec<String> = room.kept().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(
+        kept,
+        ["Give me marketing ideas for Pita Pita.", "Pita Pita? Sounds like a fun new project.", "Pika Pika I meant.", "Got it."]
+    );
+}
+
+#[tokio::test]
+async fn a_correction_doesnt_look_up_the_misheard_words_again() {
+    let mut room = Room::new("corrected-lookup", Abilities::default(), &[OK, OK]).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("Look up Kisumo.").await;
+    room.says("I meant Kisumu.").await;
+    let asked = room.asked();
+    assert!(asked[0].contains("\"Kisumo\" up online"), "{asked:?}");
+    assert!(asked[1].starts_with("Look up Kisumo. I meant Kisumu.") && !asked[1].contains("up online"), "{asked:?}");
 }

@@ -129,7 +129,7 @@ fn a_plan_wakes_it_and_it_sleeps_again_when_nobody_answers() {
     let mut turns = Turns::new(true, None, Voices::default(), 0, start);
     let ready = || Event::PlanReady { plan: 7, text: "Time to call mum.".into() };
     let said = turns.step(ready(), &after(start, 0, false));
-    assert_eq!(said, [note("Plan p7: its time has come."), Action::Woke, Action::Say("Time to call mum.".into())]);
+    assert_eq!(said, [note("Plan p7: its time has come."), Action::Woke, Action::Remind("Time to call mum.".into())]);
     assert!(turns.awake() && turns.awaiting().is_some_and(|line| line.plan == Some(7)));
     let check = |quiet| Event::AnswerCheck { quiet: secs(quiet) };
     assert_eq!(turns.step(check(10), &after(start, 10, false)), [Action::CallOut("Time to call mum.".into())], "at any hour");
@@ -205,25 +205,36 @@ fn talked_over_it_lets_a_beat_go_but_chatty_mode_waits() {
     assert_eq!(turns.beat_at(), Some(start + secs(7)), "a new quiet spell, counted from when they stopped");
 }
 
-/// Words that ended a second ago, with Fren quiet for `quiet` seconds.
-fn heard(text: &str, quiet: u64) -> Event {
-    heard_as(text, quiet, false)
-}
-
-/// The same, in Fren's own voice or not.
-fn heard_as(text: &str, quiet: u64, own_voice: bool) -> Event {
-    Event::Heard(Words {
+/// Words that ended a second ago, with Fren quiet for `quiet` seconds and no print of the voice.
+fn spoken(text: &str, quiet: u64) -> Words {
+    Words {
         text: text.to_string(),
         ago: secs(1),
         lasted: secs(2),
         took: Duration::from_millis(200),
         over: false,
         quiet: secs(quiet),
-        own_voice,
+        own_voice: false,
         voice: None,
+        doubted: 0,
         trace: false,
         meeting: false,
-    })
+    }
+}
+
+/// Those words, heard.
+fn heard(text: &str, quiet: u64) -> Event {
+    Event::Heard(spoken(text, quiet))
+}
+
+/// The same, in Fren's own voice or not.
+fn heard_as(text: &str, quiet: u64, own_voice: bool) -> Event {
+    Event::Heard(Words { own_voice, ..spoken(text, quiet) })
+}
+
+/// The same, with a print of the voice they were said in.
+fn heard_in(text: &str, quiet: u64, voice: &[f32]) -> Event {
+    Event::Heard(Words { voice: Some(voice.to_vec()), ..spoken(text, quiet) })
 }
 
 #[test]
@@ -266,6 +277,98 @@ fn someone_who_called_it_is_heard_for_thirty_seconds() {
     assert_eq!(guest.last(), Some(&Action::TakeTurn { started: None, chatty: true }), "the first voice after its name");
     let later = turns.step(heard("Can you hear me?", 60), &after(start, 140, true));
     assert!(matches!(&later[..], [Action::Note(_)]), "40 s after the call: {later:?}");
+}
+
+#[test]
+fn its_name_said_alone_lets_the_next_voice_in() {
+    let start = Instant::now();
+    let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    let mut taken = |event: Event, n: u64| matches!(turns.step(event, &after(start, n, true)).last(), Some(Action::TakeTurn { .. }));
+    assert!(taken(heard_in("What's a good name for a goat?", 40, &owner), 5), "its owner");
+    assert!(!taken(heard_in("Nice to meet you, I'm Sam.", 10, &guest), 20), "a voice it doesn't know");
+    assert!(!taken(heard_as("Say hey Fren to talk to me.", 0, true), 22), "its own voice");
+    assert!(!taken(heard_in("Nice to meet you, I'm Sam.", 10, &guest), 24), "its own voice saying its name calls nobody");
+    assert!(taken(heard("Hey Fren.", 10), 30), "too short to tell whose");
+    assert!(taken(heard_in("Nice to meet you, I'm Sam.", 3, &guest), 40), "the first voice after its name");
+    assert!(taken(heard_in("How long have you been around?", 3, &guest), 100), "a guest from then on");
+}
+
+fn taken(actions: &[Action]) -> bool {
+    matches!(actions.last(), Some(Action::TakeTurn { .. }))
+}
+
+#[test]
+fn words_it_could_not_make_out_need_its_name_and_so_do_short_lines_after_them() {
+    let start = Instant::now();
+    let owner = vec![1.0, 0.0, 0.0];
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    assert!(taken(&turns.step(heard_in("Remind me to call Esther in five minutes.", 3, &owner), &after(start, 5, true))));
+    // 2 min after Fren's last line, the owner rapped a song's lines in their own voice.
+    let lyrics = "I'm on a kunkunchi nakoho tunchi. I got some fine riches I can";
+    let rapped = Words { voice: Some(owner.clone()), doubted: 6, ..spoken(lyrics, 133) };
+    let dropped = turns.step(Event::Heard(rapped), &after(start, 140, true));
+    assert_eq!(dropped, [note("Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.")]);
+    let next = turns.step(heard("I don't know what I would do.", 135), &after(start, 142, true));
+    assert!(matches!(&next[..], [Action::Note(text)] if text.contains("with other voices near")), "too short to tell whose: {next:?}");
+    assert!(taken(&turns.step(heard_in("You're supposed to ignore that.", 137, &owner), &after(start, 144, true))), "a line it made out");
+    let answer = Words { voice: Some(owner.clone()), doubted: 3, ..spoken("For Ukuneto Pasha one.", 4) };
+    assert!(taken(&turns.step(Event::Heard(answer), &after(start, 150, true))), "an answer to its line, names and all");
+}
+
+#[test]
+fn meeting_a_friend_lets_every_voice_in_until_the_conversation_ends() {
+    let start = Instant::now();
+    let (owner, friend, tv) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true));
+    assert!(!taken(&turns.step(heard_in("Hi, I'm Sam.", 20, &friend), &after(start, 20, true))), "a voice it doesn't know");
+    assert!(!taken(&turns.step(heard("I'm going to meet my friend tomorrow.", 25), &after(start, 22, true))));
+    let met = turns.step(heard("Meet my friend.", 25), &after(start, 25, true));
+    let open = "Listening to every voice until this conversation ends: \"only listen to me\" goes back.";
+    assert!(met.contains(&note(open)) && taken(&met), "the introduction is a turn too: {met:?}");
+    assert!(taken(&turns.step(heard_in("Hi, I'm Sam.", 3, &friend), &after(start, 35, true))), "the friend");
+    assert!(taken(&turns.step(heard("Cool.", 30), &after(start, 60, true))), "a line too short to tell whose");
+    assert!(taken(&turns.step(heard_in("And now, the news.", 3, &tv), &after(start, 70, true))), "every voice, a TV's too");
+    let only_me = turns.step(heard("Only listen to me.", 3), &after(start, 80, true));
+    assert!(only_me.contains(&note(BACK_TO_KNOWN)) && taken(&only_me));
+    assert!(!taken(&turns.step(heard_in("And now, the news.", 3, &tv), &after(start, 90, true))));
+    turns.step(heard("Talk to everyone.", 3), &after(start, 100, true));
+    let closed = turns.step(Event::ListenDue { quiet: secs(901), talking: false }, &after(start, 1000, true));
+    assert!(closed.contains(&note(BACK_TO_KNOWN)), "{closed:?}");
+    assert!(!taken(&turns.step(heard_in("And now, the news.", 3, &tv), &after(start, 1010, true))), "the conversation is over");
+}
+
+#[test]
+fn a_new_voice_that_answers_it_is_asked_in_once_a_conversation() {
+    let start = Instant::now();
+    let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true));
+    let asks = |actions: &[Action]| actions.iter().any(|action| matches!(action, Action::Say(_)));
+    assert!(!asks(&turns.step(heard_in("Nice to meet you.", 25, &guest), &after(start, 20, true))), "begun long after its line");
+    let answered = turns.step(heard_in("Nice to meet you.", 5, &guest), &after(start, 30, true));
+    assert!(asks(&answered) && !taken(&answered), "an answer to its line: {answered:?}");
+    assert!(!asks(&turns.step(heard_in("So, how are you?", 5, &guest), &after(start, 40, true))), "once a conversation");
+    turns.step(Event::ListenDue { quiet: secs(901), talking: false }, &after(start, 1000, true));
+    assert!(asks(&turns.step(heard_in("Hello?", 5, &guest), &after(start, 1010, true))), "the next conversation");
+}
+
+#[test]
+fn with_other_voices_near_a_quick_short_line_needs_its_name() {
+    let start = Instant::now();
+    let (owner, talk) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true));
+    turns.step(heard_in("Secondary sources are where we start.", 30, &talk), &after(start, 20, true));
+    // 16 Nov: a talk playing on got its short lines answered this way, each begun soon after Fren's line.
+    assert!(!taken(&turns.step(heard("So I added four buckets.", 4), &after(start, 30, true))));
+    assert!(taken(&turns.step(heard("Hey Fren, yeah.", 4), &after(start, 40, true))));
 }
 
 #[test]

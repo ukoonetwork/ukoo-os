@@ -1,19 +1,19 @@
 //! What people say to Fren, kept as sound next to its memory, so a recognizer can later learn how they speak, and
-//! Fren its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Fren is kept too. In an encrypted
-//! memory every file is sealed (`vault`).
+//! Fren its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Fren is kept too. A conversation's
+//! sound goes a month after it started (`ukoo_core::keeping`). In an encrypted memory every file is sealed (`vault`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use ukoo_core::keeping::{self, Sound};
 
-use crate::audio::wav;
+use crate::audio::{speakers, wav};
 use crate::memory::store::Store;
 use crate::memory::vault::{self, Files};
 
 const SETTING: &str = "keep_speech";
-/// Past this, the oldest conversations' sound goes first: about 17 hours of speech.
-pub const SIZE_CAP: u64 = 2 << 30;
 // 16-bit samples at 16 kHz, after a 44-byte header.
 const HEADER: u64 = 44;
 const BYTES_A_SECOND: f64 = 32_000.0;
@@ -140,26 +140,28 @@ pub fn kept(store: &Store) -> Result<(usize, usize, f64, u64)> {
     Ok((sounds.len(), labelled, sizes.iter().map(|&bytes| seconds(bytes, sealed)).sum(), sizes.iter().sum()))
 }
 
-/// Past `cap`, deletes the oldest conversations' sound until a tenth of the cap is free again.
-pub fn keep_under(store: &Store, cap: u64) -> Result<usize> {
+/// Deletes the sound that's no longer needed (`keeping::to_forget`): a conversation's, a month after it started, unless
+/// the owner's voice is learned from it, and past the cap the oldest. Its words stay. Returns how many conversations'
+/// sound went.
+pub fn tidy(store: &Store, now: i64) -> Result<usize> {
     let Some(speech) = store.speech() else {
         return Ok(0);
     };
     let found = conversations(&speech)?;
-    let mut total: u64 = found.iter().map(|(_, _, bytes)| bytes).sum();
-    if total <= cap {
-        return Ok(0);
-    }
-    let mut cut = 0;
-    for (_, path, bytes) in found {
-        if total <= cap / 10 * 9 {
-            break;
+    let started = store.conversation_starts()?;
+    let sound: Vec<Sound> = found
+        .iter()
+        .map(|&(conversation, _, bytes)| Sound { conversation, started_at: started.get(&conversation).copied(), bytes })
+        .collect();
+    let pieces: Vec<(i64, f32)> = newest_first(store)?.iter().map(|piece| (piece.conversation, piece.seconds)).collect();
+    let voice: HashSet<i64> = speakers::chosen(&pieces).into_iter().map(|i| pieces[i].0).collect();
+    let gone: HashSet<i64> = keeping::to_forget(&sound, &voice, now, keeping::SIZE_CAP).into_iter().collect();
+    for (conversation, folder, _) in &found {
+        if gone.contains(conversation) {
+            vault::remove_folder(folder)?;
         }
-        std::fs::remove_dir_all(path)?;
-        total -= bytes;
-        cut += 1;
     }
-    Ok(cut)
+    Ok(gone.len())
 }
 
 /// Where the keyword examples heard since are kept (ONBOARDING.md): people's voices too, so they go with the speech.
@@ -249,17 +251,37 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_sound_goes_first_past_the_cap() {
-        let (store, dir) = store_in("cap");
+    fn kept_sound_comes_newest_first() {
+        let (store, dir) = store_in("newest");
         switch(&store, true).unwrap();
         for conversation in 1..=3 {
             keep(&store, conversation, conversation, &[0.1; 16_000]).unwrap();
         }
         let newest: Vec<(i64, f32)> = newest_first(&store).unwrap().into_iter().map(|kept| (kept.conversation, kept.seconds)).collect();
         assert_eq!(newest, [(3, 1.0), (2, 1.0), (1, 1.0)]);
-        assert_eq!(keep_under(&store, 100_000).unwrap(), 0);
-        assert_eq!(keep_under(&store, 80_000).unwrap(), 1);
-        assert!(!store.speech_of(1).unwrap().exists() && store.speech_of(3).unwrap().exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn sound_goes_a_month_on_but_its_words_and_the_voices_pieces_stay() {
+        let (store, dir) = store_in("month");
+        switch(&store, true).unwrap();
+        let now = 1_800_000_000;
+        let said = |days_ago: i64, seconds: usize| {
+            let at = now - days_ago * 24 * 60 * 60;
+            let conversation = store.start_conversation(at).unwrap();
+            let turn = store.add_turn(conversation, at, Speaker::Person, "Hi.", None).unwrap();
+            keep(&store, conversation, turn, &vec![0.1; seconds * 16_000]).unwrap();
+            conversation
+        };
+        let (short, voices, recent) = (said(40, 1), said(40, 3), said(1, 1));
+        keep(&store, 99, 99, &[0.1; 16_000]).unwrap();
+        assert_eq!(tidy(&store, now).unwrap(), 1);
+        assert!(!store.speech_of(short).unwrap().exists(), "too short to learn a voice from, and over a month old");
+        assert!(store.speech_of(voices).unwrap().exists(), "the owner's voice is learned from it");
+        assert!(store.speech_of(recent).unwrap().exists());
+        assert!(store.speech_of(99).unwrap().exists(), "a conversation this memory doesn't hold may be newer than it");
+        assert_eq!(store.turns(short).unwrap().len(), 1, "its words stay");
         std::fs::remove_dir_all(dir).ok();
     }
 

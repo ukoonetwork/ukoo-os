@@ -25,6 +25,9 @@ pub(super) struct Status {
     pub(super) body: String,
     pub(super) voice: String,
     pub(super) voiced: bool,
+    /// The voice's speed, in steps from its normal pace, and volume, as last shown; none without a voice.
+    pub(super) speed: Option<i8>,
+    pub(super) volume: Option<f32>,
 }
 
 impl Status {
@@ -37,8 +40,28 @@ impl Status {
             voice: self.voice.clone(),
             voiced: self.voiced,
             minds: self.minds.clone(),
+            speed: self.speed,
+            volume: self.volume,
         });
         Ok(())
+    }
+
+    /// Takes the voice's speed and volume as they are now; true when either changed, so the page needs telling.
+    pub(super) fn follow(&mut self, mouth: &Mouth) -> bool {
+        let now = (Some(mouth.pace()), Some(mouth.volume()));
+        let changed = (self.speed, self.volume) != now;
+        (self.speed, self.volume) = now;
+        changed
+    }
+}
+
+/// A pace in steps from normal, for a note: "at its normal pace", "a step faster", "2 steps slower".
+pub(super) fn paced(pace: i8) -> String {
+    let way = if pace > 0 { "faster" } else { "slower" };
+    match pace.unsigned_abs() {
+        0 => "at its normal pace".to_string(),
+        1 => format!("a step {way}"),
+        steps => format!("{steps} steps {way}"),
     }
 }
 
@@ -147,7 +170,7 @@ impl Screen {
             1 => ", 1 new fact".to_string(),
             n => format!(", {n} new facts"),
         };
-        let dropped = if done.dropped > 0 { format!(", {} without evidence dropped", done.dropped) } else { String::new() };
+        let dropped = if done.dropped > 0 { format!(", {} not kept", done.dropped) } else { String::new() };
         let gist = if done.gist.is_empty() { "nothing worth keeping" } else { &done.gist };
         self.note(&format!("Remembered c{}: {gist}{learned}{dropped} ({:.1} s)", done.id, done.took.as_secs_f64()));
     }
@@ -252,4 +275,16 @@ pub fn speaker_label(speaker: Speaker) -> String {
     let name = contract::NAME.to_lowercase();
     let who = if speaker == Speaker::Ukoo { name.as_str() } else { "you" };
     format!("{who:<width$}", width = name.len().max(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pace_is_said_in_steps() {
+        assert_eq!(paced(0), "at its normal pace");
+        assert_eq!(paced(1), "a step faster");
+        assert_eq!(paced(-3), "3 steps slower");
+    }
 }

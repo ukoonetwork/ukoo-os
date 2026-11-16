@@ -60,6 +60,8 @@ enum Command {
         #[arg(value_parser = mind::culture::parse)]
         culture: Option<ukoo_core::culture::Culture>,
     },
+    /// Which web search lookups ask first (exa or brave), or say which it is and which have keys
+    Web { first: Option<body::web::Service> },
     /// The news Fren follows for you and what it read; follow or drop a topic, or read now
     Research {
         #[command(subcommand)]
@@ -109,6 +111,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
         Command::Culture { culture } => mind::culture::command(&store, culture),
+        Command::Web { first } => body::web::command(&store, first),
         Command::Research { change } => memory::research::command(&store, &ollama, change).await,
     }
 }

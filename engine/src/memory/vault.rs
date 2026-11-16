@@ -290,6 +290,22 @@ impl Keys for Keychain {
     }
 }
 
+/// Another secret the keychain keeps for Ukoo OS, such as the web search's key (README.md, Looking things up); none when it has no such
+/// entry. Read through `security` as the memory's key is.
+pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+    let output =
+        Command::new(SECURITY).args(["find-generic-password", "-s", service, "-a", account, "-w"]).output().context("running security")?;
+    match output.status.code() {
+        Some(0) => {
+            let text =
+                Zeroizing::new(String::from_utf8(output.stdout).with_context(|| format!("\"{service}\" in the keychain isn't text"))?);
+            Ok(Some(Zeroizing::new(text.trim().to_string())))
+        }
+        Some(NOT_FOUND) => Ok(None),
+        _ => bail!("the keychain didn't give \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
+    }
+}
+
 // The key's keychain account, named after no one as the memory's folder is ("pebble" until 13 Nov).
 const ACCOUNT: &str = "memory";
 

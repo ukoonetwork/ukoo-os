@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,9 +27,9 @@ use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::mind::ollama::{Client, same};
-use crate::mind::{Mind, culture};
-use crate::talk::chat::{Args, Seen, VOICE_SPEED, lock, remembered};
-use crate::talk::screen::{Screen, Status, clock, draw_starting, watch_face};
+use crate::mind::{Mind, culture, pick};
+use crate::talk::chat::{Args, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
+use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face};
 use crate::talk::trace::Trace;
 
 /// Where the memory keeps what the last starts took.
@@ -82,7 +82,8 @@ pub(super) async fn start(
     store.end_if_silent(Timestamp::now().as_second())?;
     let waiting = store.unsummarized()?.len();
     let profile = waiting == 0 && store.setting(upkeep::PROFILE)?.is_none() && store.counts()?.1 > 0;
-    let cold = !ollama.loaded().await.is_ok_and(|loaded| loaded.iter().any(|(name, _)| same(name, &args.mind)));
+    let (model, fallback) = pick::starting(&args.mind, &ollama.installed().await.unwrap_or_default());
+    let cold = !ollama.loaded().await.is_ok_and(|loaded| loaded.iter().any(|(name, _)| same(name, &model)));
     let loading = Loading::begin(&screen, Starting::new(&past(store), voice, (waiting + usize::from(profile)) as u32, cold), launch);
     // Fren is offered the skills of whatever body answers, and none when nothing does.
     let (body, rover, reports, found) = match Rover::connect(rover::ROSBRIDGE).await {
@@ -108,7 +109,10 @@ pub(super) async fn start(
     };
 
     let (conversations, facts) = store.counts()?;
-    screen.line(&format!("{} · Ukoo OS · mind {}", contract::NAME, args.mind));
+    screen.line(&format!("{} · Ukoo OS · mind {model}", contract::NAME));
+    if let Some(why) = &fallback {
+        screen.note(why);
+    }
     screen.note(&format!("Memory: {} ({conversations} conversations, {facts} facts)", db.display()));
     screen.note(&found);
     screen.note(&format!("Sight: {sight}"));
@@ -119,7 +123,7 @@ pub(super) async fn start(
     let brake = rover.as_ref().map(Rover::brake);
     let mut audio = Audio::load(store, db, voice, brake.clone(), &screen).await?;
     let can = Abilities { hear: audio.ears.is_some(), see: eyes.is_some(), show: face.is_some() };
-    let mut mind = Mind::new(ollama, &args.mind, body, can).await?;
+    let mut mind = Mind::new(ollama, &model, body, can).await?;
     mind.contract.culture = culture::chosen(store)?;
     let calling = Arc::new(AtomicBool::new(false));
     if let (Some(face), Some(mouth)) = (face, &audio.mouth) {
@@ -137,6 +141,8 @@ pub(super) async fn start(
             (None, _, false) => "off: ukoo talk turns it on".to_string(),
         },
         voiced: audio.ears.is_some(),
+        speed: audio.mouth.as_ref().map(|mouth| mouth.pace()),
+        volume: audio.mouth.as_ref().map(|mouth| mouth.volume()),
     };
     status.show(&screen, store)?;
 
@@ -238,9 +244,12 @@ impl Audio {
         let mouth = match Mouth::new(&models, chosen) {
             Ok(mouth) => {
                 screen.note(&format!("Voice: {}; `ukoo voice` picks another", chosen.name()));
-                if let Some(speed) = store.setting(VOICE_SPEED)?.and_then(|speed| speed.parse().ok()) {
-                    mouth.set_speed(speed);
-                    screen.note(&format!("Speaking at {:.1} of Kokoro's pace, as asked before.", mouth.speed()));
+                if let Some(pace) = store.setting(VOICE_SPEED)?.and_then(|pace| pace.parse().ok()) {
+                    screen.note(&format!("Speaking {}, as asked before.", paced(mouth.pace_to(pace))));
+                }
+                if let Some(volume) = store.setting(VOICE_VOLUME)?.and_then(|volume| volume.parse().ok()) {
+                    mouth.set_volume(volume);
+                    screen.note(&format!("Speaking at {:.0}% volume, as set before.", mouth.volume() * 100.0));
                 }
                 Some(Arc::new(mouth))
             }
@@ -249,19 +258,21 @@ impl Audio {
                 None
             }
         };
+        let owners = db.with_file_name("keywords").join("detector.onnx");
         let (ears, hearing) = match &mouth {
-            Some(mouth) => {
-                match Ears::start(&models, mouth.clone(), Some(&db.with_file_name("keywords").join("detector.onnx")), brake).await {
-                    Ok((ears, hearing)) => {
-                        screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone));
-                        (Some(ears), Some(hearing))
+            Some(mouth) => match Ears::start(&models, mouth.clone(), Some(&owners), brake).await {
+                Ok((ears, hearing)) => {
+                    screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone));
+                    if !owners.exists() && ears.hears_its_name.load(Ordering::SeqCst) {
+                        screen.note("Its name: the detector for any voice.");
                     }
-                    Err(e) => {
-                        screen.note(&format!("No hearing: {e:#}"));
-                        (None, None)
-                    }
+                    (Some(ears), Some(hearing))
                 }
-            }
+                Err(e) => {
+                    screen.note(&format!("No hearing: {e:#}"));
+                    (None, None)
+                }
+            },
             None => (None, None),
         };
         let speakers = match (speakers, &ears) {

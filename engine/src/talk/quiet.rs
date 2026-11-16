@@ -9,6 +9,7 @@ use ukoo_core::Message;
 use ukoo_core::contract;
 use ukoo_core::flourish;
 use ukoo_core::manners::{giving_room, said_in, says_again, spoken};
+use ukoo_core::numbers::{Given, makes_up};
 use ukoo_core::research::{self, Raised, Reading};
 
 use crate::body::show::Lookups;
@@ -42,7 +43,8 @@ pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, i
     let from = contract::history_start(&seen.messages);
     let history = &seen.messages[from..];
     let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, false, &said_in(history)));
-    let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line)) {
+    let numbers = given(&system, history);
+    let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line) && !makes_up(line, &numbers)) {
         Some(line) => line,
         None => {
             if std::env::var_os("UKOO_TRACE").is_some() {
@@ -215,6 +217,10 @@ pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, in
     match mind.beat(ollama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {
         None if trace => screen.note("trace: a quiet spell, and nothing worth adding"),
         None => {}
+        // A line of its own with a phone number nobody gave: "Tunde's number is 0712 345 678." Once, made up.
+        Some(beat) if makes_up(&beat, &given(&system, history)) => {
+            screen.note("A line was ready with a phone number nobody gave: left unsaid.");
+        }
         Some(beat) if trace && says_again(history, &beat) => {
             screen.note(&format!("trace: left unsaid, as it says an earlier line again: {beat}"))
         }
@@ -228,6 +234,13 @@ pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, in
         }
     }
     Ok(())
+}
+
+/// The numbers the Mind was given for a line of its own: in the system prompt and the history.
+fn given(system: &str, history: &[Message]) -> Given {
+    let mut read = vec![Message::system(system.to_string())];
+    read.extend_from_slice(history);
+    Given::from(&read)
 }
 
 /// A little chance for chatty mode's timing, from the clock.

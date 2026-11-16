@@ -34,17 +34,23 @@ use crate::mind::{self, Mind, pick};
 use crate::talk::aloud::{self, Reader, Riding, Unread};
 use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
+use crate::talk::lookup;
 use crate::talk::meeting::{HOW, Tries, meet, offer_due, recorded, remember_answer, set_up, settle, tick, tried};
 use crate::talk::onboarding::{self, FirstMeeting, Word};
 use crate::talk::quiet::{keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
-use crate::talk::reply::{keep_what_was_said, read_ahead, say_line, take_turn};
+use crate::talk::reply::{keep_what_was_said, read_ahead, say_line, say_reminder, take_turn};
 use crate::talk::screen::{Screen, clock};
 use crate::talk::start::{Up, start};
 use crate::talk::trace::Trace;
 use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words};
 
-// Where the memory keeps how fast Fren speaks, as a share of Kokoro's normal pace.
+// Where the memory keeps how fast Fren speaks, in steps from its normal pace; a speed kept before 16 Nov, as Kokoro's own
+// number, doesn't read as one, so Fren starts at normal.
 pub(super) const VOICE_SPEED: &str = "voice_speed";
+// Where the memory keeps how loud Fren speaks, 0 to 1 of its full volume.
+pub(super) const VOICE_VOLUME: &str = "voice_volume";
+// Said when the page sets the speed or volume while Fren is quiet, so the change is heard at once.
+const LIKE_THIS: &str = "Like this.";
 
 // How often chatty mode looks to see whether its line has been answered.
 const ANSWER_CHECK: Duration = Duration::from_millis(250);
@@ -131,8 +137,8 @@ pub(super) struct Chose {
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The model that thinks and talks
-    #[arg(long, default_value = contract::MODEL)]
+    /// The model that thinks and talks; qwen3:14b where the default isn't installed
+    #[arg(long, default_value = pick::DEFAULT)]
     pub(super) mind: String,
 
     /// The model that describes what the camera sees, when sight is on
@@ -174,7 +180,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         voices,
         trace,
     } = start(store, ollama, embedder, db, &args, voice, launch).await?;
-    let lookups = Lookups::new()?;
+    let lookups = lookup::lookups(store, &screen)?;
     // `/mind` puts another Mind in charge mid-run, so each pass takes these parts with the one in charge then.
     let first = Arc::new(mind);
     let mut mind = first.clone();
@@ -240,6 +246,12 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             coach_at.max(Instant::now() + Duration::from_secs(wait as u64))
         });
         sync(&turns, &tries, &ears, &calling);
+        // The page's speed and volume follow the voice, set there or by the pace skill.
+        if let Some(mouth) = &mouth
+            && status.follow(mouth)
+        {
+            status.show(&screen, store)?;
+        }
         // A reading aloud gets its next piece as the voice runs low, and is over once all of it has been said.
         let read_out = match (reader.as_mut(), &mouth) {
             (Some(reader), Some(mouth)) if turns.reading_aloud() => feed(reader, mouth),
@@ -286,6 +298,25 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 FromPage::Wake => Some(Event::Called),
                 FromPage::Hush { halted } => Some(Event::Hush { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()), halted }),
                 FromPage::Mind(name) => Some(Event::PickedMind(name)),
+                FromPage::Speed(pace) => {
+                    if let Some(mouth) = &mouth {
+                        store.set_setting(VOICE_SPEED, &mouth.pace_to(pace).to_string())?;
+                        if !mouth.busy() {
+                            mouth.say(LIKE_THIS);
+                        }
+                    }
+                    None
+                }
+                FromPage::Volume(volume) => {
+                    if let Some(mouth) = &mouth {
+                        mouth.set_volume(volume);
+                        store.set_setting(VOICE_VOLUME, &format!("{:.2}", mouth.volume()))?;
+                        if !mouth.busy() {
+                            mouth.say(LIKE_THIS);
+                        }
+                    }
+                    None
+                }
             },
             Some(heard) = next(&mut hearing) => match heard {
                 Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
@@ -314,8 +345,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         }
                         _ => None,
                     };
-                    let (trace, meeting) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some());
-                    let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, trace, meeting });
+                    let (trace, meeting, doubted) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some(), unsure.len());
+                    let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, doubted, trace, meeting });
                     line = Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure });
                     Some(event)
                 }
@@ -539,6 +570,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     Action::EndReply => screen.end_reply(),
                     Action::ShowStatus => status.show(&screen, store)?,
                     Action::Say(text) => say_line(parts, &text, false),
+                    Action::Remind(text) => say_reminder(parts, &text),
                     Action::CallOut(text) => {
                         let name = store.setting(chatty::OWNER_NAME)?;
                         say_line(parts, &chatty::call_out(name.as_deref(), &text), true);

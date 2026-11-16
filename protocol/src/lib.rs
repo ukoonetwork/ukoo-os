@@ -36,6 +36,12 @@ pub enum ToClient {
         /// The installed models the Mind can be, the one in charge among them; left out when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minds: Vec<String>,
+        /// How fast Fren speaks, in steps from its normal pace (-3 to 3, 0 normal); left out without a voice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<i8>,
+        /// How loud Fren speaks, 0 to 1 of its full volume; left out without a voice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<f32>,
     },
     Timing {
         recall_ms: u64,
@@ -75,6 +81,14 @@ pub enum FromClient {
     /// Another Mind picked, by name.
     Mind {
         name: String,
+    },
+    /// How fast Fren speaks from now on, in steps as `status` gives them; the engine keeps it in range.
+    Speed {
+        value: i8,
+    },
+    /// How loud Fren speaks from now on, as `status` gives it; the engine keeps it in range.
+    Volume {
+        value: f32,
     },
 }
 
@@ -200,6 +214,8 @@ mod tests {
                     voice: "off".into(),
                     voiced: false,
                     minds: Vec::new(),
+                    speed: None,
+                    volume: None,
                 },
                 r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false}"#,
             ),
@@ -208,11 +224,13 @@ mod tests {
                     mind: "qwen3:8b".into(),
                     memory: "2 conversations · 5 facts".into(),
                     body: "none".into(),
-                    voice: "off".into(),
-                    voiced: false,
+                    voice: "on".into(),
+                    voiced: true,
                     minds: vec!["qwen3:14b".into(), "qwen3:8b".into()],
+                    speed: Some(-1),
+                    volume: Some(0.5),
                 },
-                r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false,"minds":["qwen3:14b","qwen3:8b"]}"#,
+                r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"on","voiced":true,"minds":["qwen3:14b","qwen3:8b"],"speed":-1,"volume":0.5}"#,
             ),
             (
                 ToClient::Timing { recall_ms: 41, first_word_ms: Some(820), first_sound_ms: None, done_ms: 2400 },
@@ -285,6 +303,8 @@ mod tests {
             (r#"{"type":"hush"}"#, FromClient::Hush),
             (r#"{"type":"hide"}"#, FromClient::Hide),
             (r#"{"type":"mind","name":"qwen3:8b"}"#, FromClient::Mind { name: "qwen3:8b".into() }),
+            (r#"{"type":"speed","value":1}"#, FromClient::Speed { value: 1 }),
+            (r#"{"type":"volume","value":0.5}"#, FromClient::Volume { value: 0.5 }),
         ];
         for (json, message) in from_client {
             assert_eq!(serde_json::from_str::<FromClient>(json).unwrap(), message);

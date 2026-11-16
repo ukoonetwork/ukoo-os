@@ -230,9 +230,10 @@ impl FirstMeeting {
             Step::AskName { .. } => ("Sorry, what should I call you?".to_string(), None),
             Step::CheckName { name, unclear: false, .. } => (format!("{name}? Did I get that right?"), None),
             Step::CheckName { name, unclear: true, .. } => (format!("Sorry: is it {name}? Yes or no."), None),
-            Step::KeepSpeech { unclear: false } => {
-                ("Can I keep what you say to me as sound, so I learn your voice? It never leaves this computer.".to_string(), None)
-            }
+            Step::KeepSpeech { unclear: false } => (
+                "Can I keep what you say to me as sound for a month, so I learn your voice? It never leaves this computer.".to_string(),
+                None,
+            ),
             Step::KeepSpeech { unclear: true } => ("Sorry: should I keep what you say as sound? Yes or no.".to_string(), None),
             Step::Tries { word: Word::Name, done, misses } => (name_try(*done, *misses), Some(Word::Name)),
             Step::Tries { word: Word::Stop, done, misses } => (stop_try(*done, *misses), Some(Word::Stop)),
@@ -257,7 +258,7 @@ impl FirstMeeting {
                                        hearing your voice. They never leave it, and you can delete them any time."
                 .to_string(),
             Step::Tries { word: Word::Name, .. } => format!(
-                "I'm learning how you say \"{CALL}\", so I wake up when you call me. When I've finished talking, say it once, like \
+                "I'm keeping a few tries of how you say \"{CALL}\", to learn your voice later. When I've finished talking, say it once, like \
                  you're calling me."
             ),
             Step::Tries { word: Word::Stop, .. } => {
@@ -286,7 +287,7 @@ impl FirstMeeting {
     fn goodbye(&self) -> String {
         let camera = if self.sight_later { " The camera works from the next time you start me." } else { "" };
         match self.tried {
-            true => format!("Thanks. I'll learn your voice in the background; until then, press Talk or Enter to wake me.{camera}"),
+            true => format!("Thanks. I'll learn your voice in the background.{camera}"),
             false => format!("Thanks, that's everything.{camera}"),
         }
     }
@@ -534,7 +535,7 @@ pub fn asks_for_setup(said: &str) -> bool {
 
 /// What Fren says once, at a new memory's first wake: the first conversation waits to be asked for.
 pub fn offer() -> String {
-    format!("I can learn your name and how you say \"{CALL}\", so I wake when you call. Say \"set me up\" whenever you like.")
+    format!("I can learn your name and how you say \"{CALL}\". Say \"set me up\" whenever you like.")
 }
 
 /// Whether any of the phrases is in the words.
@@ -706,7 +707,7 @@ mod tests {
         assert_eq!(meeting.heard("Why not?"), Some(vec![Change::KeepSpeech(true)]), "a yes, not a question, and not unclear before it");
         assert_eq!(meeting.heard("Hey friend?"), None, "a try, even said like a question");
         assert_eq!(meeting.heard("How does this work?"), Some(vec![]));
-        assert!(line(&meeting).starts_with("I'm learning how you say") && line(&meeting).ends_with("Say it now."), "{}", line(&meeting));
+        assert!(line(&meeting).starts_with("I'm keeping a few tries") && line(&meeting).ends_with("Say it now."), "{}", line(&meeting));
         assert_eq!(meeting.line().tries, Some(Word::Name), "the try starts over");
         assert_eq!(meeting.progress(), "tries:name:0", "the question wasn't counted");
         for _ in 0..TRIES {

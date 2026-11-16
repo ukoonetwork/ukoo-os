@@ -58,10 +58,10 @@ pub fn history(turns: &[Turn]) -> Vec<Message> {
         .collect()
 }
 
-/// The installed models that can talk, by name: what `/mind` and the page offer.
+/// The installed Minds Fren offers that can talk, by name: what `/mind` and the page list.
 pub async fn minds(ollama: &Client) -> Result<Vec<String>> {
     let mut minds = Vec::new();
-    for (name, _) in ollama.installed().await? {
+    for (name, _) in ollama.installed().await?.into_iter().filter(|(name, _)| pick::offered(name)) {
         // One that can't be read is left out, not the whole list.
         if ollama.capabilities(&name).await.is_ok_and(|capabilities| pick::can_talk(&capabilities)) {
             minds.push(name);
@@ -364,7 +364,7 @@ mod tests {
         results
     }
 
-    /// The Mind the skill-choice evals ask: UKOO_MIND, or Fren's.
+    /// The Mind the skill-choice evals ask: UKOO_MIND, or the 14b the contract is measured on.
     fn mind_name() -> String {
         std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string())
     }
@@ -462,8 +462,12 @@ mod tests {
             ("What am I holding?", "look"),
             ("Show me a picture of a lion.", "show image"),
         ];
+        // A question on facts the engine looks up whatever the Mind chooses (`lookup::fact`) still says how often it chooses.
         for (said, _) in lines.iter().filter(|(_, want)| want.contains("lookup")) {
-            assert!(ukoo_core::lookup::asked(said).is_none(), "the engine's phrases catch {said:?}: it says nothing of the skill");
+            assert!(
+                ukoo_core::lookup::asked(said).is_none() || ukoo_core::lookup::fact(said).is_some(),
+                "the engine's phrases catch {said:?}: it says nothing of the skill"
+            );
         }
         let cases: Vec<(&str, &str)> = lines.into_iter().chain(VOICE).collect();
         report(&choices("looks_up_only_when_asked", Abilities { hear: true, see: true, show: true }, &[], &cases, "lookup").await);

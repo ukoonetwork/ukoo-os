@@ -13,6 +13,7 @@ use crate::talk::aloud::{self, Aloud, Source, Unread};
 use crate::talk::beat::{Beat, Step};
 use crate::talk::chat::{Chose, Started};
 use crate::talk::chatty::{self, Chatty};
+use crate::talk::company::{self, Company};
 use crate::talk::quiet::Going;
 
 /// After this long with nothing said, only what's meant for Fren counts: its name, or a reply to its last line. It
@@ -97,6 +98,8 @@ pub(super) struct Words {
     pub(super) own_voice: bool,
     /// The voice's print, once Fren knows its owner's.
     pub(super) voice: Option<Vec<f32>>,
+    /// How many of the words Parakeet gave a low chance.
+    pub(super) doubted: usize,
     /// Whether to note how the words were judged.
     pub(super) trace: bool,
     /// The first conversation is on.
@@ -140,6 +143,8 @@ pub(super) enum Action {
     ShowStatus,
     /// Say a line of Fren's own.
     Say(String),
+    /// Say a plan's line, after the alarm.
+    Remind(String),
     /// Call the line out to its owner, by name.
     CallOut(String),
     /// Nobody answered the plan's line: its nudge is spent.
@@ -169,6 +174,8 @@ pub(super) enum Action {
 fn note(actions: &mut Vec<Action>, text: &str) {
     actions.push(Action::Note(text.to_string()));
 }
+
+const BACK_TO_KNOWN: &str = "Back to only the voices it knows.";
 
 /// A line that's just "stop", "wait" or the like halts the body before anything else, without waiting for the Mind.
 fn brake_on_stop(said: &str, actions: &mut Vec<Action>) {
@@ -204,6 +211,8 @@ pub(super) struct Turns {
     back_to_sleep: bool,
     /// The voices it takes replies from.
     voices: Voices,
+    /// Who else counts in this conversation: every voice, once someone is introduced.
+    company: Company,
     /// When the last line was dealt with, in seconds: quiet spells count from here.
     quiet_since: i64,
     /// A page being read aloud, or paused for a talk about it.
@@ -227,6 +236,7 @@ impl Turns {
             called: None,
             back_to_sleep: false,
             voices,
+            company: Company::default(),
             quiet_since,
             aloud: None,
         }
@@ -436,9 +446,21 @@ impl Turns {
         actions.push(Action::SwitchMind(name.trim().to_string()));
     }
 
-    /// Being talked over, and having given way, belong to the talk that's ending: the next one starts fresh.
+    /// Being talked over, having given way, and who was let in belong to the talk that's ending: the next starts fresh.
     fn forget_the_floor(&mut self) {
         (self.talked_over, self.gave_way) = (false, false);
+        self.company.end();
+    }
+
+    /// "Meet my friend" lets every voice in until the conversation ends; "only listen to me" goes back.
+    fn choose_company(&mut self, said: &str, actions: &mut Vec<Action>) {
+        if !self.company.everyone() && company::opens_up(said) {
+            self.company.open();
+            note(actions, "Listening to every voice until this conversation ends: \"only listen to me\" goes back.");
+        } else if self.company.everyone() && company::closes_up(said) {
+            self.company.close();
+            note(actions, BACK_TO_KNOWN);
+        }
     }
 
     /// Something that wasn't a turn for Fren just ended, so the beat waits for a new quiet spell or lets it go.
@@ -458,6 +480,7 @@ impl Turns {
         match event {
             Event::Line { text, meeting } => {
                 brake_on_stop(&text, &mut actions);
+                self.choose_company(&text, &mut actions);
                 self.line(&text, false, meeting, now, &mut actions)
             }
             Event::Replied { said, chose } => self.replied(said, chose, now, &mut actions),
@@ -583,7 +606,7 @@ impl Turns {
 
     /// With the ears left open, only what's meant for Fren is a turn, and its own voice never is.
     fn heard(&mut self, words: Words, now: &When, actions: &mut Vec<Action>) {
-        let Words { text, ago, lasted, took, over, quiet, own_voice, voice, trace, meeting } = words;
+        let Words { text, ago, lasted, took, over, quiet, own_voice, voice, doubted, trace, meeting } = words;
         // Whoever says it, awake or not: a moving body stops first and asks later.
         if !own_voice {
             brake_on_stop(&text, actions);
@@ -592,14 +615,21 @@ impl Turns {
         if !self.awake {
             return note(actions, &format!("Asleep, so not a turn: \"{text}\""));
         }
+        // The line that lets everyone in, or sends them out, is heard as if everyone counted.
+        let everyone = self.company.everyone();
+        if !own_voice {
+            self.choose_company(&text, actions);
+        }
         let at = now.secs();
+        let named = chatty::calls_it(&text);
         let piece = chatty::Piece {
             began: ago + lasted,
             ended: ago,
             over,
-            calls_it: chatty::calls_it(&text) || self.called.is_some_and(|called| now.at.saturating_duration_since(called) <= LISTEN_FOR),
+            calls_it: named || self.called.is_some_and(|called| now.at.saturating_duration_since(called) <= LISTEN_FOR),
             own_voice,
             whose: self.voices.heard(voice.as_deref(), own_voice, at),
+            unclear: chatty::unclear(&text, doubted),
         };
         let floor = chatty::Floor {
             open: self.chatty.is_none() && !self.addressed_only,
@@ -607,25 +637,32 @@ impl Turns {
             talked_over: self.talked_over,
             quiet,
             strangers: self.voices.strangers_near(at),
+            everyone: everyone || self.company.everyone(),
         };
         if trace {
             let like =
                 voice.as_deref().and_then(|voice| self.voices.likeness(voice, at)).map_or("-".to_string(), |like| format!("{like:.2}"));
             actions.push(Action::Note(format!(
-                        "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {over}, talked over {}, own voice {own_voice}, voice {like} ({:?}), other voices near {}",
+                        "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {over}, talked over {}, own voice {own_voice}, voice {like} ({:?}), {doubted} words doubted (unclear {}), other voices near {}, every voice counts {}",
                         (ago + lasted).as_secs_f64(),
                         ago.as_secs_f64(),
                         quiet.as_secs_f64(),
                         self.talked_over,
                         piece.whose,
+                        piece.unclear,
                         floor.strangers,
+                        floor.everyone,
                     )));
         }
         let for_it = chatty::is_for_it(&piece, &floor);
-        // A call stays open until a voice long enough to learn is heard.
-        if let Some(voice) = voice.as_deref().filter(|_| for_it) {
+        // A call stays open until a voice long enough to learn is heard. While every voice counts nobody is learned, or
+        // a TV's would still count after "only listen to me".
+        if let Some(voice) = voice.as_deref().filter(|_| for_it && (!floor.everyone || piece.calls_it)) {
             self.voices.talked(voice, at);
             self.called = None;
+        } else if named && !own_voice {
+            // Its name alone is too short to tell whose voice it is: the next voice is theirs, as after the wake word.
+            self.called = Some(now.at);
         }
         let wants_quiet = ears::asks_for_quiet(&text);
         // Talked over, Fren stops (the ears may have already) and lets them have the turn; a reading keeps its place.
@@ -644,7 +681,14 @@ impl Turns {
             self.line(text.trim(), over, meeting, now, actions);
         } else if !own_voice {
             self.hold_up(now);
-            actions.push(Action::Note(chatty::dropped(&floor, piece.whose)));
+            // As after a voice it doesn't know, the short lines that follow need its name: they're likelier more of the same.
+            if piece.unclear {
+                self.voices.unclear_heard(at);
+            }
+            actions.push(Action::Note(chatty::dropped(&floor, &piece)));
+            if !self.reading_aloud() {
+                actions.extend(self.company.ask_in(&piece, &floor, now.roll).map(Action::Say));
+            }
         }
     }
 
@@ -708,6 +752,10 @@ impl Turns {
             self.addressed_only = true;
             let why = format!("Quiet for {} min: still listening, for its name or a reply to it.", OPEN_FOR.as_secs() / 60);
             note(actions, &why);
+            if self.company.everyone() {
+                note(actions, BACK_TO_KNOWN);
+            }
+            self.company.end();
         }
     }
 
@@ -750,7 +798,7 @@ impl Turns {
         }
         (self.back_to_sleep, self.beat) = (self.back_to_sleep || woke, None);
         self.started = Some(Started::plan(text.clone(), now.secs(), plan, woke));
-        actions.push(Action::Say(text));
+        actions.push(Action::Remind(text));
         (self.addressed_only, self.listen_until) = (false, now.at + LISTEN_FOR);
     }
 }

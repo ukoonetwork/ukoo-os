@@ -238,6 +238,14 @@ pub fn catch(said: &str, now: &Zoned) -> Option<Caught> {
     None
 }
 
+/// What they ask to be reminded of: the words after "remind me", "call tunde" in "will you remind me to call Tunde?".
+pub fn reminded_of(said: &str) -> Option<String> {
+    let lower = plain(said);
+    let (_, rest) = lower.rsplit_once(" remind me ")?;
+    let rest = rest.strip_prefix("to ").or_else(|| rest.strip_prefix("about ")).unwrap_or(rest).trim();
+    rest.split_whitespace().any(|word| word.len() >= 3).then(|| rest.to_string())
+}
+
 /// Lower case, curly apostrophes made straight, with a space each side so phrases match whole words.
 fn plain(text: &str) -> String {
     let words: Vec<String> = text
@@ -478,6 +486,15 @@ mod tests {
         assert_eq!(catch("Can you remind me to stretch later?", &two), Some(Caught::NoTime { repeats: false }));
         assert_eq!(catch("Remind me what we talked about yesterday.", &two), None, "a question about the past");
         assert_eq!(plan_at("Remind me about the meeting at 3.", &two), Some((15, 0, true)));
+    }
+
+    #[test]
+    fn what_a_reminder_is_for() {
+        assert_eq!(reminded_of("Will you remember to to to remind me to call Tunde?").as_deref(), Some("call tunde"));
+        assert_eq!(reminded_of("What time am I supposed to remind me to call Tunde?").as_deref(), Some("call tunde"));
+        assert_eq!(reminded_of("Can you remind me about the meeting?").as_deref(), Some("the meeting"));
+        assert_eq!(reminded_of("Remind me to do it."), None, "too little to know which");
+        assert_eq!(reminded_of("Do I have any pending reminders?"), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Zoned;
-use ukoo_core::contract;
+use ukoo_core::{contract, keeping};
 use zeroize::Zeroizing;
 
 use crate::memory::aloud;
@@ -135,6 +135,7 @@ fn keep_speech(store: &Store, change: Option<SpeechChange>, folder: Option<PathB
     match change {
         Some(SpeechChange::On) => {
             speech::switch(store, true)?;
+            println!("Each conversation's sound is kept {} days, or longer while Fren learns your voice from it.", keeping::KEEP_DAYS);
             println!("Fren can't tell voices apart yet, so anyone talking to it is kept too.");
         }
         Some(SpeechChange::Off) => speech::switch(store, false)?,

@@ -146,12 +146,17 @@ pub fn jumped_in(messages: &[Message]) -> bool {
         && said["do"].as_array().is_none_or(|did| did.is_empty())
 }
 
+/// What Fren says when, asked again, the Mind still says only what it had said before: a talk's "Hello, what are you
+/// saying?" got nothing (16 Nov), and the line again would have answered nothing either.
+pub const GOING_IN_CIRCLES: &str = "Sorry, I keep saying the same thing. Can you put it another way?";
+
 // How many of a sentence's first words, matching the start of one already said, get it held and checked.
 const LIKE_BEFORE: usize = 3;
 
-/// Leaves out a sentence Fren already said in this conversation: live, one came back four times in three minutes.
-/// The first sentence of a reply goes out as it's written, so the first sound isn't held up. A later one that starts
-/// the way an earlier one did waits until it's whole and goes only if it says something new; the rest go as written.
+/// Leaves out a sentence Fren already said in this conversation: live, one came back four times in three minutes. A
+/// sentence that starts the way one said before did waits until it's whole and goes only if it says something new; the
+/// rest go as they come. The first sentence of a reply too: let through so the first sound wasn't held up, the same line
+/// came back six times in a row. It goes as soon as its start stops matching, so a new one isn't held.
 pub struct NoRepeat {
     before: Vec<String>,
     sentence: String,
@@ -159,14 +164,13 @@ pub struct NoRepeat {
     sent: usize,
     /// Whether `sentence` is held to be checked, once that's known.
     holding: Option<bool>,
-    first: bool,
     pub said: String,
     pub dropped: bool,
 }
 
 impl NoRepeat {
     pub fn new(before: Vec<String>) -> Self {
-        Self { before, sentence: String::new(), sent: 0, holding: None, first: true, said: String::new(), dropped: false }
+        Self { before, sentence: String::new(), sent: 0, holding: None, said: String::new(), dropped: false }
     }
 
     /// What of the reply can go out now.
@@ -177,8 +181,8 @@ impl NoRepeat {
             let whole: String = self.sentence.drain(..end).collect();
             out.push_str(&self.ended(whole));
         }
-        if self.holding.is_none() && (self.first || self.sentence.split_whitespace().count() >= LIKE_BEFORE) {
-            self.holding = Some(!self.first && self.starts_like_before(&self.sentence));
+        if self.holding.is_none() {
+            self.holding = self.held(&self.sentence);
         }
         if self.holding == Some(false) {
             out.push_str(&self.sentence[self.sent..]);
@@ -198,10 +202,10 @@ impl NoRepeat {
 
     /// What of a sentence that has just ended goes out now.
     fn ended(&mut self, whole: String) -> String {
-        let holding = self.holding.take().unwrap_or_else(|| !self.first && self.starts_like_before(&whole));
+        let holding = self.holding.take().unwrap_or_else(|| self.starts_like_before(&whole));
         let sent = std::mem::take(&mut self.sent);
-        self.first = false;
-        if holding && self.before.iter().any(|before| text::same(&whole, before)) {
+        // Most words the same isn't enough: Once, a reminder for a new time was left out as said before.
+        if holding && self.before.iter().any(|before| text::same(&whole, before) && text::adds_nothing(&whole, before)) {
             self.dropped = true;
             return String::new();
         }
@@ -209,24 +213,41 @@ impl NoRepeat {
         whole[sent..].to_string()
     }
 
-    fn starts_like_before(&self, sentence: &str) -> bool {
-        let start = |text: &str| -> Vec<String> {
-            text.split_whitespace()
-                .take(LIKE_BEFORE)
-                .map(|word| {
-                    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
-                        .to_lowercase()
-                        .replace('\u{2019}', "'")
-                })
-                .collect()
+    /// Whether a sentence still being written is held, once that's known: not as soon as its whole words so far begin no
+    /// sentence said before, held once its first LIKE_BEFORE begin one.
+    fn held(&self, sentence: &str) -> Option<bool> {
+        // A word the next piece may still go on.
+        let whole = if sentence.ends_with(char::is_whitespace) {
+            sentence
+        } else {
+            sentence.rsplit_once(char::is_whitespace).map_or("", |(done, _)| done)
         };
-        let mine = start(sentence);
-        mine.len() == LIKE_BEFORE && self.before.iter().any(|before| start(before) == mine)
+        let mine = first_words(whole);
+        match (self.before.iter().any(|before| first_words(before).starts_with(&mine)), mine.len()) {
+            (false, _) => Some(false),
+            (true, LIKE_BEFORE) => Some(true),
+            (true, _) => None,
+        }
+    }
+
+    fn starts_like_before(&self, sentence: &str) -> bool {
+        let mine = first_words(sentence);
+        mine.len() == LIKE_BEFORE && self.before.iter().any(|before| first_words(before) == mine)
     }
 }
 
+/// A sentence's first LIKE_BEFORE words as they're compared for a repeat: lower case, without the punctuation around them.
+fn first_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .take(LIKE_BEFORE)
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}').to_lowercase().replace('\u{2019}', "'")
+        })
+        .collect()
+}
+
 /// Where the first sentence in `text` ends, past its mark and the space after it; None while it may go on.
-fn sentence_end(text: &str) -> Option<usize> {
+pub(crate) fn sentence_end(text: &str) -> Option<usize> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (i, &(_, c)) in chars.iter().enumerate() {
         if !matches!(c, '.' | '!' | '?' | '…') {
@@ -365,19 +386,45 @@ mod tests {
             "of thing that makes me want to build a drone that can fly to the moon.",
         ]);
         assert_eq!((out.concat(), dropped), ("Rocket science is about getting to space. ".to_string(), true));
-        assert_eq!(out[0], "Rocket science is ", "the first sentence goes out as it comes");
-        // A first sentence goes out even when it's said again: holding it would hold up the first sound.
+        assert_eq!(out[0], "Rocket science is ", "a first sentence that starts like none said before goes out as it comes");
+        // A first sentence said again is left off too: the same one came back six times in a row once (15 Nov).
         let (out, dropped) =
             run(&["It's the kind of thing that makes me want ", "to build a drone that can fly to the moon. Wild, right?"]);
+        assert_eq!((out.concat(), dropped), ("Wild, right?".to_string(), true));
+        // One that only starts like one said before is held until it's whole, then goes.
+        let (out, dropped) = run(&["It's the kind ", "of day I'd rather spend outside. "]);
+        assert_eq!(
+            (out, dropped),
+            (vec![String::new(), "It's the kind of day I'd rather spend outside. ".to_string(), String::new()], false)
+        );
+        // New sentences go out as they're written, from the first word on once their start matches nothing said before.
+        assert_eq!(run(&["Mars is ", "far. Drones can't ", "fly there."]).0, ["Mars is ", "far. Drones can't ", "fly there.", ""]);
+        assert_eq!(NoRepeat::new(Vec::new()).push("Quantum "), "Quantum ", "with nothing said before, nothing waits");
+        assert_eq!(run(&["It's "]).0, ["", "It's "], "a word that might begin a repeat waits for the next, or the end");
+        // Within one reply too.
+        let (out, dropped) = run(&["Drones need a real problem to solve first. ", "Drones need a real problem to solve first!"]);
+        assert_eq!((out.concat(), dropped), ("Drones need a real problem to solve first. ".to_string(), true));
+        // Adding a word is saying something new, so a near-repeat goes out too: the price of letting a new time through.
+        let (out, dropped) = run(&["It's the kind of thing that makes me want to build a drone that can fly to the moon, honestly."]);
         assert_eq!(
             (out.concat(), dropped),
-            ("It's the kind of thing that makes me want to build a drone that can fly to the moon. Wild, right?".to_string(), false)
+            ("It's the kind of thing that makes me want to build a drone that can fly to the moon, honestly.".to_string(), false)
         );
-        // New sentences go out as they're written.
-        assert_eq!(run(&["Mars is ", "far. Drones can't ", "fly there."]).0, ["Mars is ", "far. ", "Drones can't fly there.", ""]);
-        // Within one reply too.
-        let (out, dropped) = run(&["Drones need a real problem to solve first. ", "Drones need a real problem to solve first, honestly."]);
-        assert_eq!((out.concat(), dropped), ("Drones need a real problem to solve first. ".to_string(), true));
+    }
+
+    #[test]
+    fn says_a_new_time_or_name() {
+        let before = vec!["You'll be reminded in five minutes.".to_string(), "You'll be reminded to call Esther in Ap twelve.".to_string()];
+        let run = |line: &str| {
+            let mut guard = NoRepeat::new(before.clone());
+            let out = guard.push(line) + &guard.finish().unwrap_or_default();
+            (out, guard.dropped)
+        };
+        // a talk's confirmations, each left out as said before until 16 Nov.
+        for line in ["You'll be reminded to call Esther at 12:16 pm.", "You'll be reminded to call Esther in five minutes."] {
+            assert_eq!(run(line), (line.to_string(), false));
+        }
+        assert_eq!(run("You'll be reminded to call Esther in Ap twelve."), (String::new(), true), "the same line again is still left out");
     }
 
     #[test]

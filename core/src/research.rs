@@ -301,7 +301,7 @@ fn without(html: &str, names: &[&str]) -> String {
 }
 
 /// Text as it reads: no tags, entities written out, one space between words.
-fn plain(html: &str) -> String {
+pub fn plain(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut tag: Option<String> = None;
     for c in html.chars() {

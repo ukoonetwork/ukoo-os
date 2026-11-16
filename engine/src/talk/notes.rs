@@ -9,7 +9,8 @@ use ukoo_core::music;
 use ukoo_core::research::Raised;
 
 use crate::body::eyes;
-use crate::memory::plans::{NewPlan, State};
+use crate::memory::plans::{NewPlan, Plan, State};
+use crate::memory::store::Store;
 use crate::memory::{recall, research};
 use crate::mind;
 use crate::talk::aloud::Riding;
@@ -77,6 +78,8 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     }
     let unclear = contract::unsure(said, unsure);
     let coached = coached(parts, seen, nudged, said, now, conversation)?;
+    // Asked about reminders, the Mind is shown the ones set.
+    let reminders = (coached.is_none() && contract::about_reminders(said)).then(|| reminders_note(store, now)).transpose()?;
     // Asked to look something up, Fren looks now: the Mind can't go online, so the note says what was found. With a body,
     // "look up" is a move.
     let looking = (topic.is_none() && matches!(mind.contract.body, contract::Body::Nothing)).then(|| lookup::asked(said)).flatten();
@@ -109,9 +112,10 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     // When to ask back, or only keep them going, is the engine's call: left to the talk rules, it asked far less often
     // than the reference speaker and never only kept them going. An opening, a check of a word, a plan said back or what a lookup found
     // is enough already, and so is an ask for more.
-    let note = (topic.is_none() && unclear.is_none() && heard.is_none() && looked.is_none() && coached.is_none() && !more)
-        .then(|| chatty::note(chatty, &seen.messages, said))
-        .flatten();
+    let note =
+        (topic.is_none() && unclear.is_none() && heard.is_none() && looked.is_none() && coached.is_none() && reminders.is_none() && !more)
+            .then(|| chatty::note(chatty, &seen.messages, said))
+            .flatten();
     let time = contract::about_time(said).then(|| contract::time_note(now));
     // Asked about the music, Fren says what it hears: the sound model reads the room's last 10 s, and only then.
     let music_note = match room.filter(|_| music::about(said)) {
@@ -139,6 +143,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         reading_on.map(|read| read.unwrap_or_else(|shut| shut)),
         read,
         coached,
+        reminders,
         more_note,
         note.map(str::to_string),
     ]
@@ -246,11 +251,43 @@ fn coached(parts: Parts<'_>, seen: &mut Seen, nudged: Option<i64>, said: &str, n
             Some(contract::plan_set(&when(&time, by), asked))
         }
         Some(Caught::NoTime { repeats }) => {
+            if !repeats && let Some(plan) = set_already(store, said)? {
+                let due = due(&plan, now)?;
+                screen.note(&format!("Plan p{}: set already, {}.", plan.id, when(&due, plan.deadline)));
+                let note = contract::already_set(&when(&due, plan.deadline), &plan.said);
+                seen.table = Some(Table { plan: Some(plan.id), said: plan.said, since: at });
+                return Ok(Some(note));
+            }
             seen.table = Some(Table { plan: None, said: said.to_string(), since: at });
             Some(if repeats { contract::ONCE_ONLY } else { contract::ASK_WHEN }.to_string())
         }
         None => None,
     })
+}
+
+/// A reminder still to come that what they ask to be reminded of is already in.
+fn set_already(store: &Store, said: &str) -> Result<Option<Plan>> {
+    let Some(asked) = coach::reminded_of(said) else { return Ok(None) };
+    Ok(store.waiting_plans()?.into_iter().find(|plan| ukoo_core::text::adds_nothing(&asked, &plan.said)))
+}
+
+// As many reminders as the note lists, the soonest.
+const MOST_REMINDERS: usize = 5;
+
+/// The note of the reminders set.
+fn reminders_note(store: &Store, now: &Zoned) -> Result<String> {
+    let set = store
+        .waiting_plans()?
+        .into_iter()
+        .take(MOST_REMINDERS)
+        .map(|plan| Ok((contract::when(&due(&plan, now)?, now, plan.deadline), plan.said)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(contract::reminders_set(&set))
+}
+
+/// When a plan is due, on this clock.
+fn due(plan: &Plan, now: &Zoned) -> Result<Zoned> {
+    Ok(jiff::Timestamp::from_second(plan.due_at)?.to_zoned(now.time_zone().clone()))
 }
 
 #[cfg(test)]

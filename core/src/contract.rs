@@ -12,7 +12,7 @@ use crate::skills::{self, Camera, DEFS, Def};
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.29";
+pub const VERSION: &str = "v2.34";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -29,7 +29,8 @@ pub const NAME: &str = "Fren";
 pub const CALL: &str = "Hey Fren";
 /// Its names before, which older memories still use.
 pub const FORMER_NAMES: &[&str] = &["Pebble"];
-/// The model that thinks and talks, unless told otherwise.
+/// The Mind the contract is measured on: the evals ask it, setup installs it, and Fren starts on it where UFren isn't
+/// installed (the engine's `mind::pick`).
 pub const MODEL: &str = "qwen3:14b";
 pub const REPLY_IN: &str = "[reply in English]";
 /// Without a body some chance makes it sound less canned; with one, a stray skill would be a real movement.
@@ -63,7 +64,13 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // of the internet: asked on 14 Nov why it couldn't browse, it had no way to, and believed it was offline. v2.28: the
 // lookup skill, for asks the engine's phrases miss, and the Internet line for its note too. v2.29: a note under asks for
 // more ("tell me more", "explain it in depth"), and more of the page after a lookup or a story Fren told: asked for more
-// details on 15 Nov, the 4B said its short answer again.
+// details on 15 Nov, the 4B said its short answer again. v2.30: asked again when everything a reply said was said before.
+// v2.32 (v2.31 went to other work): that note goes under their words, and the reply said again isn't handed back.
+// v2.33: pages from the web in a lookup's note, with their site and day, when the Mac has a web search key.
+// v2.31, landing after v2.33: what it's built from stays unnamed, since Ukoo's users aren't developers and the names are
+// a clone's recipe, and it sees itself in the owner's words: made of electricity by its creator (16 Nov). A misheard
+// word's note blames its hearing, where it named Whisper: told "you weren't sure", it asked about clear words more.
+// v2.34: the reminders set, in a note under words about reminders, and one asked for again is said to be set.
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -120,6 +127,13 @@ They: Because I care about people.
 You: Everyone says that. Name one thing you'd change in your first month."#;
 
 // Skill contract v2.2: v2.1 from Day 0 with Fren's identity and a longer "say" when asked; skills only from a connected body.
+/// How it sees itself, in the owner's words (16 Nov), naming nothing it's built from: told its parts (v2.12), it named
+/// them to anyone who asked.
+const ITSELF: &str = "You run on Ukoo OS, right here on this computer, and what people tell you stays on it. You see yourself \
+                      this way: you're made of electricity by your creator, Ukoo Network; your purpose is to be a friend to humans \
+                      and help make life multiplanetary; you can't eat, breathe or feel, but you understand humans by how they \
+                      speak. What you're built from is high-end tech, and that's all you say about it: never name a model, \
+                      company or tool inside you.";
 const RULES: &str = r#"You talk with people, and you move the bodies connected to you only through skills.
 Reply with JSON: "say" is what you speak: short in chat, longer when asked for steps or a list; "do" lists 0–3 skills, empty when no action is needed.
 Only skills in "do" happen: if "say" says you're doing something, put that skill in "do".
@@ -217,26 +231,34 @@ pub fn camera_note(note: &str, ago: Duration) -> String {
 const BEFORE_A_NAME: &[&str] = &["my name is", "my name's", "call me", "my friend", "named", "called"];
 // Said just before its name, which Whisper often got wrong when it was Pebble: "Hey Pepe", "Hi, Pebo".
 const GREETINGS: &[&str] = &["hey", "hi", "hello", "yo", "ok", "okay", "oh"];
-// Too common to be what a reply hangs on.
-const COMMON: &[&str] = &["no", "yes", "yeah", "the", "a", "an", "i", "you", "it", "to", "and", "oh", "ok", "okay", "so", "uh", "um"];
+// Too common to be what a reply hangs on: asked to check "You're", the 4B said the whole line back. A "not" can turn a
+// reply round, so those stay.
+const COMMON: &[&str] = &[
+    "no", "yes", "yeah", "the", "a", "an", "i", "you", "it", "to", "and", "oh", "ok", "okay", "so", "uh", "um", "hmm", "i'm", "i've",
+    "i'll", "i'd", "me", "my", "you're", "you've", "your", "it's", "he", "she", "we", "we're", "they", "they're", "him", "her", "his",
+    "us", "our", "them", "their", "this", "that", "that's", "these", "those", "there", "there's", "here", "what", "what's", "who", "how",
+    "let's", "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "have", "has", "had", "will", "would", "can", "could",
+    "should", "get", "got", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as", "up", "out", "but", "or", "if", "then",
+    "just", "like", "well",
+];
 
-/// What goes under words Whisper gave a low chance in `said`, if any are worth a note. A name being told gets said back
+/// What goes under words heard with a low chance in `said`, if any are worth a note. A name being told gets said back
 /// before it's used, since the Mind took a misheard one as given whatever the wording. A word where people address
 /// someone is left out: live, "Hey Pepe" (Pebble misheard) and "Dude, …" became "You're telling me your name is Pepe
 /// now?". For the rest the Mind decides: the engine asking every time would interrupt far too often.
 pub fn unsure(said: &str, words: &[String]) -> Option<String> {
     let lower = said.to_lowercase().replace('\u{2019}', "'");
     let told = |word: &&String| BEFORE_A_NAME.iter().any(|before| lower.contains(&format!("{before} {}", word.to_lowercase())));
-    let worth = |word: &&String| !addressed(said, word) && !COMMON.contains(&word.to_lowercase().as_str());
+    let worth = |word: &&String| !addressed(said, word) && !COMMON.contains(&word.to_lowercase().replace('\u{2019}', "'").as_str());
     let (names, others): (Vec<&String>, Vec<&String>) = words.iter().filter(worth).partition(told);
     let mut notes: Vec<String> = names
         .iter()
-        .map(|name| format!("(Whisper wasn't sure it heard the name \"{name}\" right: say it back as a question before you use it, like \"{name}? Did I get that right?\")"))
+        .map(|name| format!("(Your hearing wasn't sure it caught the name \"{name}\" right: say it back as a question before you use it, like \"{name}? Did I get that right?\")"))
         .collect();
     if !others.is_empty() {
         let others: Vec<String> = others.iter().map(|word| format!("\"{word}\"")).collect();
         notes.push(format!(
-            "(Whisper wasn't sure it heard {} right. If it sounds like a word or name you know, take it as that without \
+            "(Your hearing wasn't sure it caught {} right. If it sounds like a word or name you know, take it as that without \
              mentioning it; only if you can't tell what they meant, say what you heard and ask.)",
             others.join(", ")
         ));
@@ -323,6 +345,12 @@ const ABOUT_TIME: &[&str] = &[
     "good night",
     "goodnight",
 ];
+
+/// Whether what they said is about reminders, so the ones set go under it: never shown them, the Mind answered "Do I
+/// have any pending reminders?" with "Let me check".
+pub fn about_reminders(said: &str) -> bool {
+    crate::text::says_any(said, &["reminder", "reminders", "remind me", "remind you"])
+}
 
 /// Whether what they said is about the time of day, so the time goes under it.
 pub fn about_time(said: &str) -> bool {
@@ -447,6 +475,21 @@ pub const PLAN_DROPPED: &str = "(You've dropped it and won't bring it up. In \"s
 /// Asked for a reminder with no time the engine could pin down.
 pub const ASK_WHEN: &str =
     "(They want you to remind them but didn't say when. Ask when, in a few words: you can remind them at any time they name.)";
+/// The note under words about reminders: the ones set, soonest first, each with what they said when they asked for it.
+pub fn reminders_set(set: &[(String, String)]) -> String {
+    if set.is_empty() {
+        return "(You have no reminders set for them.)".to_string();
+    }
+    let set: Vec<String> = set.iter().map(|(when, said)| format!("{when}, as they asked: \"{}\"", said.trim())).collect();
+    format!("(The reminders you have set for them: {}. Answer from these.)", set.join("; "))
+}
+
+/// The note when they ask for a reminder that's already set: a minute after one was, "Will you remember to remind me to
+/// call Tunde?" got "When would you like me to remind you to call Tunde?".
+pub fn already_set(when: &str, said: &str) -> String {
+    format!("(That's set already: you'll remind them {when}, as they asked: \"{}\". In \"say\", tell them so in a few words.)", said.trim())
+}
+
 /// Asked to remind them again and again, which the coach doesn't do yet.
 pub const ONCE_ONLY: &str = "(They want reminding again and again, but you can only remind them once, at one time. Say so in a \
 few words, and ask when the first one should be.)";
@@ -491,7 +534,13 @@ pub fn after_looking_up(note: &str) -> String {
     format!("{note}\n{REPLY_IN}")
 }
 
-/// What the Mind is told it is and can do: the model it runs on, its body, and what else it can do.
+/// The note under their words when everything a reply said was said before, so none of it went out (v2.32): the 4B
+/// said the same line six times in a row once (15 Nov). The reply isn't handed back with it, since the 4B copies what's
+/// in front of it: handed back, with a note after it (v2.30), a talk's line came again 5 times in 8, and 0 in 8 this way.
+pub const SAID_IT_ALREADY: &str = "(Your answer just now said again what you'd already said. Say it differently or say \
+                                   something new; if you're not sure what they mean, ask them.)";
+
+/// The model the Mind runs on, and what it's told it is and can do: its body, and what else it can do.
 pub struct Contract {
     pub model: String,
     pub body: Body,
@@ -570,18 +619,9 @@ impl Contract {
         } else {
             "Greet people as yourself; you've met the person you talk with most, so don't introduce yourself.".to_string()
         };
-        // Asked about its own parts, it took Parakeet for birds.
-        let parts = if self.can.hear {
-            format!(
-                "You run on Ukoo OS on this computer: you hear through Parakeet, NVIDIA's speech recognizer, think with {}, a language model, and speak with Kokoro, a voice model.",
-                self.model
-            )
-        } else {
-            format!("You run on Ukoo OS on this computer and think with {}, a language model.", self.model)
-        };
         let mut prompt = format!(
             "You are {NAME}, a small robot, and this person's friend, not their assistant. You have your own opinions and sense \
-             of humour. {parts} {greet}{talk}{RULES}\n{offered}\n\n\
+             of humour. {ITSELF} {greet}{talk}{RULES}\n{offered}\n\n\
              Today is {}.\n\
              {state}\n\
              Memory: a \"Remembered:\" line holds what you remember from earlier conversations. \
@@ -715,6 +755,16 @@ mod tests {
         }
         for said in ["The traffic was terrible.", "I walked to work today.", "The train was late again.", "Time flies.", "I'm tired."] {
             assert!(!about_time(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn hears_words_about_reminders() {
+        for said in ["Do I have any pending reminders?", "Did you set the reminder?", "Can you remind me?"] {
+            assert!(about_reminders(said), "{said}");
+        }
+        for said in ["That reminds me of home.", "Remember that?"] {
+            assert!(!about_reminders(said), "{said}");
         }
     }
 
@@ -970,6 +1020,17 @@ mod tests {
         assert_eq!(note("I\u{2019}m no longer going.", &["no"]), None, "too common, and \"I'm\" tells no name");
         let both = note("Hey Pepe, my name is Tiano.", &["Pepe", "Tiano"]).unwrap();
         assert!(both.contains("the name \"Tiano\"") && !both.contains("Pepe"));
+    }
+    #[test]
+    fn common_words_need_no_check() {
+        let note = |said: &str, words: &[&str]| unsure(said, &words.iter().map(ToString::to_string).collect::<Vec<_>>());
+        // told to check "You're", the 4B said "I heard you say 'You're supposed to ignore that…'".
+        assert_eq!(note("You're supposed to ignore that.", &["You're"]), None);
+        assert_eq!(note("You\u{2019}re supposed to ignore that.", &["You\u{2019}re"]), None);
+        assert_eq!(note("I just catch something.", &["just"]), None);
+        let both = note("Can you get me more details on Ralink?", &["get", "Ralink"]).unwrap();
+        assert!(both.contains("\"Ralink\"") && !both.contains("\"get\""));
+        assert!(note("I don't want it.", &["don't"]).is_some(), "a not can turn the reply round");
     }
     #[test]
     fn a_fresh_camera_note_goes_with_the_words() {

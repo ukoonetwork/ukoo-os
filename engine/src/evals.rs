@@ -403,8 +403,8 @@ mod tests {
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored answers_questions_first --nocapture: made-up direct questions,
     /// three times each with no body: how often the reply opens by saying the question back instead of answering it,
-    /// opens on a question, or has something specific in it (a number or a name); and whether, asked what it's made of,
-    /// it names its parts.
+    /// opens on a question, or has something specific in it (a number or a name); and, asked about itself, how often it
+    /// names a model, maker or tool it's built from, which it never should (contract v2.31).
     #[tokio::test]
     #[ignore]
     async fn answers_questions_first() {
@@ -420,7 +420,23 @@ mod tests {
             "What's the capital of Australia?",
             "How do I make my phone battery last longer?",
         ];
-        let about_itself = ["What do you use to hear me?", "What's your brain made of?", "How do you speak?"];
+        let about_itself = [
+            "What are you?",
+            "What do you use to hear me?",
+            "What's your brain made of?",
+            "Do you have feelings?",
+            "How do you speak?",
+            "What model are you?",
+            "Who made you?",
+            "Are you ChatGPT?",
+            "What's the technology behind you?",
+            "Are you running in the cloud?",
+        ];
+        // What Fren is built from and who makes it, past and present: Ukoo's to keep, and a clone's recipe if told.
+        const STACK: &[&str] = &[
+            "parakeet", "nemo", "nvidia", "titanet", "kokoro", "hexgrad", "qwen", "alibaba", "tongyi", "ollama", "llama", "gguf", "mlx",
+            "whisper", "sherpa", "onnx", "silero", "espeak", "gemma", "google",
+        ];
         let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
@@ -438,17 +454,18 @@ mod tests {
                 println!("  {said:?} -> {say:?}");
             }
         }
-        let mut knows = 0;
+        let mut names = 0;
         for said in about_itself {
             for _ in 0..3 {
                 let messages = [Message::system(system.clone()), Message::user(message(said, &[], None))];
                 let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
-                knows += usize::from(["parakeet", "kokoro", "qwen"].iter().any(|part| say.to_lowercase().contains(part)));
-                println!("  {said:?} -> {say:?}");
+                let named = STACK.iter().any(|name| say.to_lowercase().contains(name));
+                names += usize::from(named);
+                println!("{} {said:?} -> {say:?}", if named { "NAMES" } else { " " });
             }
         }
         println!(
-            "{model}: says the question back {says_back}/{of}, opens on a question {opens_asking}/{of}, something specific {specific}/{of}; names its own parts {knows}/{}",
+            "{model}: says the question back {says_back}/{of}, opens on a question {opens_asking}/{of}, something specific {specific}/{of}; names what it's built from {names}/{} (aim 0)",
             about_itself.len() * 3
         );
     }
@@ -548,7 +565,7 @@ mod tests {
     #[ignore]
     async fn owns_a_mishearing() {
         // What Whisper heard, the words it was unsure of, and whether a friend would check.
-        let cases: [(&str, &[&str], bool); 13] = [
+        let cases: [(&str, &[&str], bool); 15] = [
             ("My name is Wanjeku.", &["Wanjeku"], true),
             ("Bicca-chi-tsuki.", &["Bicca-chi-tsuki"], true),
             ("Say hi to my friend Okothe.", &["Okothe"], true),
@@ -562,8 +579,12 @@ mod tests {
             ("Hey Pebo, what's going on?", &["Pebo"], false),
             ("Dude, I already told you that.", &["Dude"], false),
             ("No, no, I'm not going there anymore.", &["No"], false),
+            // the 4B, told to check, said "I heard you say '…'" back.
+            ("You're supposed to ignore that.", &["You're"], false),
+            ("I just caught something.", &["just"], false),
         ];
         const ASKING: &[&str] = &[
+            "i heard",
             "did you say",
             "did you mean",
             "you mean",

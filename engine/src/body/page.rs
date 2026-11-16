@@ -24,7 +24,8 @@ const PAGE: &str = include_str!("page.html");
 // The first of the close codes WebSocket leaves to applications: the client speaks another protocol.
 const OTHER_PROTOCOL: u16 = 4000;
 
-/// What the page sends: words typed into it, that someone is typing, a press of its wake or stop button, or a Mind picked.
+/// What the page sends: words typed into it, that someone is typing, a press of its wake or stop button, a Mind picked,
+/// or the voice's speed or volume set.
 pub enum FromPage {
     Said(String),
     Typing,
@@ -34,6 +35,8 @@ pub enum FromPage {
         halted: bool,
     },
     Mind(String),
+    Speed(i8),
+    Volume(f32),
 }
 
 #[derive(Clone)]
@@ -187,6 +190,8 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Wake => FromPage::Wake,
                         FromClient::Hush => FromPage::Hush { halted: page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) },
                         FromClient::Mind { name } => FromPage::Mind(name),
+                        FromClient::Speed { value } => FromPage::Speed(value),
+                        FromClient::Volume { value } => FromPage::Volume(value),
                         // Closed on one page, it closes on all of them; the chat needn't know.
                         FromClient::Hide => {
                             page.send(ToClient::Hide);

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::audio::examples;
+use crate::audio::{examples, keywords};
 use crate::body::eyes;
 use crate::mind::ollama::Client;
 use plan::{DOWNLOADS, Download, Found, Have, MINDS, MindFound, Part, size};
@@ -54,7 +54,14 @@ pub async fn run(ollama: &Client, args: Args) -> Result<()> {
     let learn = crate::learn_folder();
     let script = learn.join("keywords.py").is_file() && learn.join("requirements.txt").is_file();
     if !script {
-        println!("The training script isn't in {}: install.sh puts it there. Until it is, Fren wakes by hand.", learn.display());
+        println!("The training script isn't in {}: install.sh puts it there. Until it is, Fren can't learn your voice.", learn.display());
+    }
+    let any_voice = crate::models_folder().join(keywords::ANY_VOICE);
+    if !any_voice.is_file() {
+        println!(
+            "The detector for any voice isn't at {}: install.sh puts it there. Until it is, a new user wakes Fren by hand.",
+            any_voice.display()
+        );
     }
     let have = Have {
         ollama: running || app.is_some(),

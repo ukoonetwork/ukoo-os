@@ -1,7 +1,8 @@
-//! Fren's name and "stop", caught the moment they're said, without Whisper or the Mind, by a detector learned from its
-//! owner's voice and Kokoro's (learn/keywords.py): Whisper tiny.en's encoder with a small head. It hears the last
-//! second every 0.1 s, asleep or awake. The catcher keeps the last few seconds in memory, so the times Fren is
-//! called, or nearly called, can teach the detector; nothing here is written to disk (ONBOARDING.md says what is).
+//! Fren's name and "stop", caught the moment they're said, without Whisper or the Mind, by a detector learned from
+//! many voices (learn/wake), then from its owner's (learn/keywords.py): Whisper tiny.en's encoder with a small head. It
+//! hears the last second every 0.1 s, asleep or awake. The catcher keeps the last few seconds in memory, so the times
+//! Fren is called, or nearly called, can teach the detector; nothing here is written to disk (ONBOARDING.md says what
+//! is).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use anyhow::{Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
 use serde::Deserialize;
-use ukoo_core::contract::{self, NAME};
+use ukoo_core::contract;
 
 use crate::audio::onnx::{self, MELS, Picture};
 use crate::memory::store::Store;
@@ -321,6 +322,21 @@ pub fn new_examples(keywords: &Path, since_ms: u128) -> [usize; 2] {
     [Keyword::Call, Keyword::Stop].map(|word| examples_in(&folder_of(keywords, Some(word))).iter().filter(|(at, _)| *at > since_ms).count())
 }
 
+/// The detector a new user starts with, learned from many voices (learn/wake), in the models folder.
+pub const ANY_VOICE: &str = "keywords/any-voice.onnx";
+
+/// The detector to listen with: the person's own (`owners`) once learning has made one, else the one for any voice;
+/// none without either.
+pub fn detector_in_use(owners: &Path, models: &Path) -> Option<PathBuf> {
+    [owners.to_path_buf(), models.join(ANY_VOICE)].into_iter().find(|path| path.exists())
+}
+
+/// Whether the detector for any voice is the one listening, which learning leaves alone: learning on from it, with no
+/// real-world audio among what it learned from, made it wake far more often (learn/README.md).
+pub fn any_voice_in_use(keywords: &Path, models: &Path) -> bool {
+    detector_in_use(&keywords.join("detector.onnx"), models).is_some_and(|path| path == models.join(ANY_VOICE))
+}
+
 /// The command that learns the detector again behind the gate, from the person's examples and kept speech; none when
 /// this computer hasn't the training tools or Kokoro's examples (learn/README.md).
 pub fn learning(keywords: &Path, speech: &Path) -> Option<tokio::process::Command> {
@@ -385,12 +401,12 @@ impl Learned {
         let tested = format!("caught {} of {} kept for testing, {} wrong in {:.1} min", self.caught, self.of, self.wrong, self.minutes);
         match (self.written, &self.previous) {
             (true, Some(before)) => format!(
-                "Learned your voice again ({tested}; before, {} and {}): the new detector is listening.",
+                "Learned your voice ({tested}; the detector before, {} and {}): the new one is listening.",
                 before.caught, before.wrong
             ),
             (true, None) => format!("Learned a first detector from your voice ({tested}): say \"{}\" to wake me.", contract::CALL),
             (false, Some(before)) => format!(
-                "Learned again, and kept the detector in use: the new one did no better ({tested}; before, {} and {}).",
+                "Learned your voice, and kept the detector in use: the new one did no better ({tested}; the one in use, {} and {}).",
                 before.caught, before.wrong
             ),
             (false, None) => format!("No detector good enough yet ({tested}), so waking stays by hand."),
@@ -478,9 +494,16 @@ impl Learner {
             return Ok(None);
         }
         self.looked = Some(now);
+        if any_voice_in_use(&self.keywords, &crate::models_folder()) {
+            let after_tries = std::mem::take(&mut self.soon);
+            return Ok(after_tries.then(|| {
+                "Kept your tries for later: the detector for any voice keeps listening, since learning on from it made it worse."
+                    .to_string()
+            }));
+        }
         if !room_to_learn() {
             let first = !std::mem::replace(&mut self.said_waiting, true);
-            return Ok(first.then(|| format!("Learning your voice waits until a quarter of memory is free (`memory_pressure`); until then, Enter or Talk wakes {NAME}.")));
+            return Ok(first.then(|| "Learning your voice waits until a quarter of memory is free (`memory_pressure`).".to_string()));
         }
         // The training tools can't open sealed speech: they get a plain copy for this run, deleted after it.
         let sealed = store.files().is_some_and(|files| files.sealed());
@@ -657,6 +680,25 @@ mod tests {
     }
 
     #[test]
+    fn listens_with_the_persons_detector_once_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("ukoo-in-use-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let (keywords, models) = (dir.join("memory/keywords"), dir.join("models"));
+        let owners = keywords.join("detector.onnx");
+        assert_eq!(detector_in_use(&owners, &models), None, "neither");
+        assert!(!any_voice_in_use(&keywords, &models), "with neither, learning makes a first one");
+        std::fs::create_dir_all(models.join("keywords")).unwrap();
+        std::fs::write(models.join(ANY_VOICE), b"any").unwrap();
+        assert_eq!(detector_in_use(&owners, &models), Some(models.join(ANY_VOICE)), "the one for any voice, at first");
+        assert!(any_voice_in_use(&keywords, &models), "which learning leaves alone");
+        std::fs::create_dir_all(&keywords).unwrap();
+        std::fs::write(&owners, b"theirs").unwrap();
+        assert_eq!(detector_in_use(&owners, &models), Some(owners.clone()), "the person's own, once there is one");
+        assert!(!any_voice_in_use(&keywords, &models), "which learning goes on with");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn keeps_the_newest_examples_of_each_kind() {
         let dir = std::env::temp_dir().join(format!("ukoo-examples-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
@@ -697,7 +739,7 @@ mod tests {
         assert!(first.note().starts_with("Learned a first detector"), "{}", first.note());
         let tie = learned(r#"{"written": false, "caught": 0, "of": 0, "wrong": 1, "minutes": 5.9, "previous": {"caught": 0, "wrong": 1}}"#)
             .unwrap();
-        assert!(tie.note().starts_with("Learned again, and kept the detector in use"), "{}", tie.note());
+        assert!(tie.note().starts_with("Learned your voice, and kept the detector in use"), "{}", tie.note());
         assert!(learned("Traceback (most recent call last):").is_none());
         assert_eq!(free_share("Pages free: 1\nSystem-wide memory free percentage: 26%\n"), Some(26));
         assert_eq!(free_share("nothing to say"), None);

@@ -1,7 +1,7 @@
 //! What Fren puts on the face page: a picture of something, from Wikipedia, or a map of a place, from OpenStreetMap.
 //! Looking one up sends what was asked for to Wikipedia or OpenStreetMap; nothing else of the conversation leaves the
 //! computer. The camp's map comes from the rover, and the camera's photo from the eyes. A lookup reads a Wikipedia page's
-//! opening here too.
+//! opening here too, and asks the web search (`web`) when there is one.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -10,6 +10,8 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use ukoo_core::lookup::Page;
 use ukoo_protocol::{Card, Shows};
+
+use crate::body::web::Web;
 
 // Both services ask callers to say who they are.
 const USER_AGENT: &str = "Ukoo-OS/0.1 (Fren, a robot)";
@@ -29,6 +31,7 @@ const INTRO_CHARS: &str = "800";
 pub struct Lookups {
     http: reqwest::Client,
     news: reqwest::Client,
+    web: Option<Web>,
 }
 
 impl Lookups {
@@ -40,7 +43,17 @@ impl Lookups {
             _ => attempt.stop(),
         });
         let news = reqwest::Client::builder().user_agent(PLAIN_AGENT).timeout(Duration::from_secs(6)).redirect(stays_out).build()?;
-        Ok(Self { http, news })
+        Ok(Self { http, news, web: None })
+    }
+
+    /// The same, asking the web as well when there's a web search.
+    pub fn with_web(self, web: Option<Web>) -> Self {
+        Self { web, ..self }
+    }
+
+    /// The web search, when this Mac has one.
+    pub fn web(&self) -> Option<&Web> {
+        self.web.as_ref()
     }
 
     /// Lookups that fail at once, so whole turns that look something up run in tests with no network.
@@ -50,7 +63,7 @@ impl Lookups {
         let client = || -> Result<reqwest::Client> {
             Ok(reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9")?).timeout(Duration::from_secs(1)).build()?)
         };
-        Ok(Self { http: client()?, news: client()? })
+        Ok(Self { http: client()?, news: client()?, web: None })
     }
 
     /// Research mode's client, for the news feed and the pages it links to: it says nothing about who asks, and a

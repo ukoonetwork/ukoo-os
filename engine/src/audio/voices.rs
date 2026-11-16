@@ -114,7 +114,7 @@ mod tests {
 
     use super::*;
     use crate::audio::clauses::{Clauses, at_dashes, for_kokoro};
-    use crate::audio::mouth::{SPEED, THREADS, kokoro};
+    use crate::audio::mouth::{STEPS, THREADS, kokoro, speed_at};
     use crate::audio::sounds::dash;
 
     #[test]
@@ -189,7 +189,7 @@ mod tests {
         let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         for voice in Voice::value_variants() {
-            let settings = GenerationConfig { sid: voice.speaker(), speed: SPEED, ..Default::default() };
+            let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(0), ..Default::default() };
             let mut said = Vec::new();
             for clause in [
                 "Hi,",
@@ -216,7 +216,7 @@ mod tests {
     fn kokoro_by_length() {
         let models = crate::models_folder().join("tts");
         let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
-        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: SPEED, ..Default::default() };
+        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: speed_at(0), ..Default::default() };
         kokoro.generate_with_config("Hi.", &settings, None::<fn(&[f32], f32) -> bool>);
         let rate = kokoro.sample_rate();
         for clause in [
@@ -272,7 +272,7 @@ mod tests {
         let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         for voice in Voice::value_variants() {
-            let settings = GenerationConfig { sid: voice.speaker(), speed: SPEED, ..Default::default() };
+            let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(0), ..Default::default() };
             let mut said = Vec::new();
             for reply in REPLIES {
                 let mut clauses = Clauses::default();
@@ -331,6 +331,41 @@ mod tests {
                     ));
                 }
                 println!("{model} {threads} threads: {}", took.join(" | "));
+            }
+        }
+    }
+
+    /// cargo test --release -- --ignored each_pace_step_is_heard --nocapture
+    #[test]
+    #[ignore]
+    fn each_pace_step_is_heard() {
+        let kokoro = kokoro(&crate::models_folder().join("tts/kokoro-multi-lang-v1_0"), "model.onnx", THREADS).expect("Kokoro");
+        let lines = [
+            "I can drive to known places and turn on the spot.",
+            "Sure, that sounds like a plan, let me know how it goes tomorrow.",
+            "Honestly, I'd take the earlier train, because the traffic after five is terrible on Fridays.",
+        ];
+        // The robot's melody keeps Kokoro's length, and the woman is the robot's speaker.
+        for voice in [Voice::Robot, Voice::Man] {
+            let voiced = |pace: i8| -> f64 {
+                let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
+                lines
+                    .iter()
+                    .map(|line| {
+                        let audio = kokoro.generate_with_config(line, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
+                        let samples = audio.samples();
+                        let loudest = samples.iter().fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+                        let end = samples.iter().rposition(|sample| sample.abs() >= loudest * QUIET).unwrap_or(0);
+                        end.saturating_sub(onset(samples)) as f64 / audio.sample_rate() as f64
+                    })
+                    .sum()
+            };
+            let lengths: Vec<f64> = (-STEPS..=STEPS).map(voiced).collect();
+            println!("{}: {}", voice.name(), lengths.iter().map(|s| format!("{s:.2} s")).collect::<Vec<_>>().join(", "));
+            for (pace, pair) in (-STEPS..).zip(lengths.windows(2)) {
+                // A step faster went unheard at 4 to 7% shorter.
+                let shorter = 1.0 - pair[1] / pair[0];
+                assert!(shorter >= 0.08, "{}: {pace} to {} is only {:.0}% shorter", voice.name(), pace + 1, shorter * 100.0);
             }
         }
     }

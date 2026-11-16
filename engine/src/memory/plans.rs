@@ -154,6 +154,13 @@ impl Store {
         Ok(stmt.query_map([limit as i64], plan_row)?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The plans whose time hasn't come, soonest first: what Fren is told is set.
+    pub fn waiting_plans(&self) -> Result<Vec<Plan>> {
+        let sql = format!("SELECT {COLUMNS} FROM plans WHERE state = 'waiting' ORDER BY due_at, id");
+        let mut stmt = self.conn().prepare(&sql)?;
+        Ok(stmt.query_map([], plan_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The plan to bring up next, if its time has come.
     pub fn next_plan(&self, now: i64) -> Result<Option<Plan>> {
         let sql =

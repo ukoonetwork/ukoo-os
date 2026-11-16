@@ -1,5 +1,6 @@
-//! Fren's sounds besides its voice: the tones for listening and for stopping, the bip at a dash, and a robot's laugh and
-//! sigh. All are made in code, so none copies a person, and each is quieter than the voice.
+//! Fren's sounds besides its voice: the tones for listening and for stopping, the bip at a dash, the alarm before a
+//! reminder, and a robot's laugh and sigh. All are made in code, so none copies a person, and each is quieter than the
+//! voice.
 
 use std::f32::consts::{PI, TAU};
 
@@ -25,6 +26,14 @@ fn bip(rate: u32) -> Vec<f32> {
 pub(crate) fn dash(rate: u32) -> Vec<f32> {
     let pause = |seconds: f32| vec![0.0; (seconds * rate as f32) as usize];
     [pause(0.25), bip(rate), pause(0.15)].concat()
+}
+
+/// Before a reminder's line: two runs of three quick bips, higher than the dash's, then a pause so the words don't run
+/// into it.
+pub(crate) fn alarm(rate: u32) -> Vec<f32> {
+    let run = [(1760.0, 0.07), (0.0, 0.06), (1760.0, 0.07), (0.0, 0.06), (1760.0, 0.07)];
+    let bips = tone(rate, &[&run[..], &[(0.0, 0.22)][..], &run[..]].concat(), 0.22);
+    [bips, vec![0.0; (0.3 * rate as f32) as usize]].concat()
 }
 
 /// A giggle: one note falling from 740 to 587 Hz over 0.4 s, its pitch and loudness fluttering 14 times a second.
@@ -121,6 +130,7 @@ mod tests {
             ("soft tone", soft_tone(RATE)),
             ("bip", bip(RATE)),
             ("dash", dash(RATE)),
+            ("alarm", alarm(RATE)),
             ("laugh", laugh(RATE)),
             ("sigh", sigh(RATE)),
         ] {
@@ -152,6 +162,23 @@ mod tests {
         let before = dash.iter().position(sounding).unwrap() as f32 / RATE as f32;
         let after = (dash.len() - 1 - dash.iter().rposition(sounding).unwrap()) as f32 / RATE as f32;
         assert!(before > after && after > 0.1, "{before:.2} s before the bip, {after:.2} s after");
+    }
+
+    #[test]
+    fn an_alarm_is_six_bips_then_room_for_the_words() {
+        let alarm = alarm(RATE);
+        // Parted by 20 ms of silence or more, so a wave passing through zero doesn't split a bip.
+        let (gap, mut bips, mut quiet) = (RATE as usize / 50, 0, RATE as usize);
+        for s in &alarm {
+            if s.abs() > 1e-3 {
+                bips += usize::from(quiet >= gap);
+                quiet = 0;
+            } else {
+                quiet += 1;
+            }
+        }
+        assert_eq!(bips, 6);
+        assert!(quiet as f32 / RATE as f32 >= 0.25, "{:.2} s before the words", quiet as f32 / RATE as f32);
     }
 
     #[test]

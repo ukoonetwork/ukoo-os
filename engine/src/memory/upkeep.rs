@@ -84,7 +84,7 @@ pub struct Summarized {
     pub gist: String,
     /// New facts and preferences kept.
     pub learned: usize,
-    /// Facts whose evidence wasn't in what anyone said.
+    /// Facts not kept: their evidence wasn't in what anyone said, they only quoted it, or a rule from them is over.
     pub dropped: usize,
     pub took: Duration,
 }
@@ -97,7 +97,7 @@ pub async fn catch_up(store: &Store, ollama: &Client, mind: &Mind, embedder: &st
     for id in store.unsummarized()? {
         done.push(summarize(store, ollama, mind, embedder, id).await);
     }
-    speech::keep_under(store, speech::SIZE_CAP)?;
+    speech::tidy(store, Timestamp::now().as_second())?;
     let learned = done.iter().any(|summarized| summarized.as_ref().is_ok_and(|s| s.learned > 0));
     if (learned || store.setting(PROFILE)?.is_none())
         && let Err(e) = write_profile(store, ollama, mind).await
@@ -206,7 +206,8 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
             let lasts = if fact.lasts == Said::Today { Lasts::Today } else { Lasts::Always };
             let ends_at = if preference { ends(lasts, at, &tz) } else { None };
             let over = ends_at.is_some_and(|end| end <= now) || (preference && told.contains(&at));
-            (!fact.text.is_empty() && !over).then_some((fact, at, ends_at))
+            let quote = !preference && only_quotes(&fact.text, &fact.evidence);
+            (!fact.text.is_empty() && !over && !quote).then_some((fact, at, ends_at))
         })
         .collect();
     let dropped = total - kept.len();
@@ -452,6 +453,23 @@ fn evidence_at(evidence: &str, person: &[(i64, String)]) -> Option<i64> {
     person.iter().find(|(_, said)| format!(" {said} ").contains(&evidence)).map(|&(at, _)| at)
 }
 
+// The verbs of a fact that only says who said its words.
+const SAYING: &[&str] = &["said", "says", "say", "mentioned", "mentions", "asked", "asks", "told", "tells", "stated", "states"];
+
+/// Whether a fact is only its evidence quoted, with who said it: kept, a misheard "Now is Monday left." came back in replies
+/// as "I remember you said…".
+fn only_quotes(text: &str, evidence: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        plain(text).split(' ').map(|word| word.trim_matches('\'').to_string()).filter(|word| !word.is_empty()).collect()
+    };
+    let (text, evidence) = (words(text), words(evidence));
+    let Some(at) = (!evidence.is_empty()).then(|| text.windows(evidence.len()).position(|run| run == evidence)).flatten() else {
+        return false;
+    };
+    let rest: Vec<&String> = text[..at].iter().chain(&text[at + evidence.len()..]).collect();
+    rest.len() <= 4 && rest.iter().any(|word| SAYING.contains(&word.as_str()))
+}
+
 /// Lower case and plain apostrophes, with every run of anything but letters and digits made one space.
 fn plain(text: &str) -> String {
     let (mut out, mut gap) = (String::with_capacity(text.len()), false);
@@ -610,6 +628,17 @@ mod tests {
         assert_eq!(evidence_at("Baraka is back", &person), None);
         assert_eq!(evidence_at("sugar", &person), None);
         assert_eq!(evidence_at("ther Baraka", &person), None);
+    }
+
+    #[test]
+    fn a_fact_that_only_quotes_its_evidence_isnt_kept() {
+        assert!(only_quotes("The person said 'the bus is late again.'", "The bus is late again."));
+        assert!(only_quotes("Amina mentioned \"the van is blue\".", "the van is blue"));
+        assert!(only_quotes("Otieno asked what time is it", "What time is it?"));
+        assert!(!only_quotes("The person likes beans and chapati.", "beans and chapati"), "no one says it");
+        assert!(!only_quotes("The bakery is called 'Pika Pika'.", "Pika Pika"), "a name, not a quote");
+        assert!(!only_quotes("Wanjiru said the shop opens at 9 on Saturdays, after the market.", "the shop opens at 9"), "says more");
+        assert!(!only_quotes("Otieno takes two sugars.", "I take two sugars"), "said in other words");
     }
 
     #[test]
