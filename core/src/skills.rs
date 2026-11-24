@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 pub mod defs;
 
-pub use defs::{Claim, DEFS, Def, Target};
+pub use defs::{Can, Claim, DEFS, Def, Target};
 
 pub const MAX_ACTIONS: usize = 3;
 /// The longest drive and the widest turn one skill may ask for; the Guardian holds every move to them too.
@@ -335,10 +335,33 @@ const THEIR_OWN: &[&str] = &["i", "i'll", "we", "we'll", "he", "she", "they", "h
 
 const SKETCH: [&str; 4] = ["sketch", "sketches", "sketching", "sketched"];
 const DRAW: [&str; 4] = ["draw", "draws", "drawing", "drawn"];
+// What a board of words can draw when asked to: "Draw me an ideal Rust project", "draw up a plan".
+const STRUCTURES: &[&str] = &[
+    "project",
+    "projects",
+    "structure",
+    "layout",
+    "architecture",
+    "plan",
+    "plans",
+    "steps",
+    "process",
+    "flow",
+    "flowchart",
+    "workflow",
+    "pipeline",
+    "outline",
+    "timeline",
+    "overview",
+    "breakdown",
+    "hierarchy",
+    "framework",
+    "diagram",
+];
 
 /// Whether the words ask for a sketch, or say yes to Fren's question offering one: they name one (a sketch, drawing it
-/// out, a whiteboard or the board, a mind map) and aren't the person drawing it themselves. "I'll sketch it on paper
-/// later." got one every time.
+/// out or drawing a plan or layout, a whiteboard or the board, a mind map) and aren't the person drawing it themselves.
+/// "I'll sketch it on paper later." got one every time.
 pub fn asks_for_a_sketch(said: &str, offer: Option<&str>) -> bool {
     let words = sketch_words(said);
     let asked = names_a_sketch(&words).into_iter().any(|i| asked_of_fren(&words, i));
@@ -349,7 +372,7 @@ pub fn asks_for_a_sketch(said: &str, offer: Option<&str>) -> bool {
 /// draw at all: once each got a board of made-up words.
 pub fn asks_for_a_drawing(said: &str) -> bool {
     let words = sketch_words(said);
-    (0..words.len()).any(|i| DRAW.contains(&words[i].as_str()) && !draws_the_talk(&words, i) && asked_of_fren(&words, i))
+    (0..words.len()).any(|i| DRAW.contains(&words[i].as_str()) && !draws_words(&words, i) && asked_of_fren(&words, i))
 }
 
 /// Whether the sketch word at `i` is asked of Fren, not the speaker drawing it themselves.
@@ -357,9 +380,12 @@ fn asked_of_fren(words: &[String], i: usize) -> bool {
     words.iter().any(|word| word == "you") || i == 0 || !THEIR_OWN.contains(&words[i - 1].as_str())
 }
 
-/// Whether "draw" at `i` points back at the talk: "Draw what we've got", "draw this out".
-fn draws_the_talk(words: &[String], i: usize) -> bool {
-    words.get(i + 1).is_some_and(|word| word == "what") || words.iter().skip(i + 1).take(3).any(|word| word == "out")
+/// Whether "draw" at `i` asks for words on the board: the talk ("Draw what we've got", "draw this out"), or a structure
+/// within eight words (a talk's "project" is the seventh; further on it was a later clause in the friends' corpus).
+fn draws_words(words: &[String], i: usize) -> bool {
+    words.get(i + 1).is_some_and(|word| word == "what")
+        || words.iter().skip(i + 1).take(3).any(|word| word == "out")
+        || words.iter().skip(i + 1).take(8).any(|word| STRUCTURES.contains(&word.as_str()))
 }
 
 fn sketch_words(text: &str) -> Vec<String> {
@@ -374,7 +400,7 @@ fn names_a_sketch(words: &[String]) -> Vec<usize> {
             let (word, before, after) =
                 (words[i].as_str(), i.checked_sub(1).map(|b| words[b].as_str()), words.get(i + 1).map(String::as_str));
             SKETCH.contains(&word)
-                || (DRAW.contains(&word) && draws_the_talk(words, i))
+                || (DRAW.contains(&word) && draws_words(words, i))
                 || matches!(word, "whiteboard" | "diagram")
                 || (word == "board" && matches!(before, Some("the" | "a")))
                 || (word == "map" && (after == Some("out") || before == Some("mind")))
@@ -591,6 +617,9 @@ mod tests {
             "Can you draw this out as a mind map?",
             "Map out what we said.",
             "I'd love a sketch of this.",
+            "can you draw me an ideal boiler plate rust project?",
+            "Can you draw up a plan for the week?",
+            "Draw the steps to bake bread.",
         ];
         for said in asked {
             assert!(asks_for_a_sketch(said, None), "{said}");
@@ -606,6 +635,8 @@ mod tests {
             "Can you draw?",
             "Could you open the drawer?",
             "That sounds sketchy, can you check?",
+            "I'm drawing a picture for my niece.",
+            "The rules were drawn up last month, and the council will fold them into the selection process.",
         ];
         for said in not {
             assert!(!asks_for_a_sketch(said, None), "{said}");
@@ -632,6 +663,7 @@ mod tests {
             "Sketch it.",
             "I'll draw it myself tonight.",
             "Could you open the drawer?",
+            "can you draw me an ideal boiler plate rust project?",
         ] {
             assert!(!asks_for_a_drawing(said), "{said}");
         }

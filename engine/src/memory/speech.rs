@@ -1,19 +1,29 @@
 //! What people say to Fren, kept as sound next to its memory, so a recognizer can later learn how they speak, and
 //! Fren its owner's voice. Off until `ukoo memory speech on`. A guest who talks to Fren is kept too. A conversation's
-//! sound goes a month after it started (`ukoo_core::keeping`). In an encrypted memory every file is sealed (`vault`).
+//! sound goes a month after it started, or, asked to keep the owner's voice, everyone else's lines do
+//! (`ukoo_core::keeping`). In an encrypted memory every file is sealed (`vault`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use ukoo_core::keeping::{self, Sound};
+use ukoo_core::keeping::{self, Keep, Sound};
 
 use crate::audio::{speakers, wav};
 use crate::memory::store::Store;
 use crate::memory::vault::{self, Files};
 
 const SETTING: &str = "keep_speech";
+const KEEP_FOR: &str = "keep_speech_for";
+// An empty file in a conversation's folder once only the owner's lines are left. An import doesn't carry it, and
+// sorting again changes nothing.
+const SORTED: &str = "sorted";
+// The voice model reads every line of a conversation it sorts, and upkeep runs while Fren listens.
+const SORT_AT_ONCE: usize = 2;
+
+/// Tells whether a line's sound, at 16 kHz, is the owner's voice.
+pub type Judge = Box<dyn Fn(&[f32]) -> bool>;
 // 16-bit samples at 16 kHz, after a 44-byte header.
 const HEADER: u64 = 44;
 const BYTES_A_SECOND: f64 = 32_000.0;
@@ -24,6 +34,15 @@ pub fn is_on(store: &Store) -> Result<bool> {
 
 pub fn switch(store: &Store, on: bool) -> Result<()> {
     store.set_setting(SETTING, if on { "on" } else { "off" })
+}
+
+/// What happens to a conversation's sound a month after it started.
+pub fn keeps(store: &Store) -> Result<Keep> {
+    Ok(Keep::from_setting(store.setting(KEEP_FOR)?.as_deref()))
+}
+
+pub fn keep_for(store: &Store, keep: Keep) -> Result<()> {
+    store.set_setting(KEEP_FOR, keep.as_setting())
 }
 
 /// Keeps `sound`, at 16 kHz, as turn `turn` of `conversation`, when keeping speech is on.
@@ -140,25 +159,48 @@ pub fn kept(store: &Store) -> Result<(usize, usize, f64, u64)> {
     Ok((sounds.len(), labelled, sizes.iter().map(|&bytes| seconds(bytes, sealed)).sum(), sizes.iter().sum()))
 }
 
-/// Deletes the sound that's no longer needed (`keeping::to_forget`): a conversation's, a month after it started, unless
-/// the owner's voice is learned from it, and past the cap the oldest. Its words stay. Returns how many conversations'
-/// sound went.
-pub fn tidy(store: &Store, now: i64) -> Result<usize> {
+/// Deletes the sound that's no longer needed (`ukoo_core::keeping`): a conversation's, a month after it started, unless
+/// the owner's voice is learned from it, and past the cap the oldest. Its words stay. Asked to keep the owner's voice,
+/// it sorts month-old conversations instead, a few at a time: `owners_lines` gets the kept pieces, newest first, and
+/// gives a judge of whose a line is, or none while Fren doesn't know its owner's voice, and then they wait. Returns
+/// how many conversations' sound went.
+pub fn tidy(store: &Store, now: i64, owners_lines: impl FnOnce(&[Kept]) -> Option<Judge>) -> Result<usize> {
     let Some(speech) = store.speech() else {
         return Ok(0);
     };
-    let found = conversations(&speech)?;
+    let (found, keep) = (conversations(&speech)?, keeps(store)?);
     let started = store.conversation_starts()?;
     let sound: Vec<Sound> = found
         .iter()
-        .map(|&(conversation, _, bytes)| Sound { conversation, started_at: started.get(&conversation).copied(), bytes })
+        .map(|(conversation, folder, bytes)| Sound {
+            conversation: *conversation,
+            started_at: started.get(conversation).copied(),
+            bytes: *bytes,
+            sorted: folder.join(SORTED).exists(),
+        })
         .collect();
     let pieces: Vec<(i64, f32)> = newest_first(store)?.iter().map(|piece| (piece.conversation, piece.seconds)).collect();
     let voice: HashSet<i64> = speakers::chosen(&pieces).into_iter().map(|i| pieces[i].0).collect();
-    let gone: HashSet<i64> = keeping::to_forget(&sound, &voice, now, keeping::SIZE_CAP).into_iter().collect();
+    let gone: HashSet<i64> = keeping::to_forget(&sound, &voice, keep, now, keeping::SIZE_CAP).into_iter().collect();
     for (conversation, folder, _) in &found {
         if gone.contains(conversation) {
             vault::remove_folder(folder)?;
+        }
+    }
+    let due: Vec<i64> = keeping::to_sort(&sound, keep, now).into_iter().filter(|c| !gone.contains(c)).take(SORT_AT_ONCE).collect();
+    if !due.is_empty() {
+        let pieces = newest_first(store)?;
+        if let Some(mine) = owners_lines(&pieces) {
+            for piece in pieces.iter().filter(|piece| due.contains(&piece.conversation)) {
+                // A line that can't be read stays: it may be the owner's.
+                if piece.sound().is_ok_and(|samples| !mine(&samples)) {
+                    std::fs::remove_file(&piece.path)?;
+                    std::fs::remove_file(piece.path.with_extension("json")).ok();
+                }
+            }
+            for (_, folder, _) in found.iter().filter(|(conversation, _, _)| due.contains(conversation)) {
+                std::fs::write(folder.join(SORTED), b"")?;
+            }
         }
     }
     Ok(gone.len())
@@ -276,7 +318,7 @@ mod tests {
         };
         let (short, voices, recent) = (said(40, 1), said(40, 3), said(1, 1));
         keep(&store, 99, 99, &[0.1; 16_000]).unwrap();
-        assert_eq!(tidy(&store, now).unwrap(), 1);
+        assert_eq!(tidy(&store, now, |_| None).unwrap(), 1);
         assert!(!store.speech_of(short).unwrap().exists(), "too short to learn a voice from, and over a month old");
         assert!(store.speech_of(voices).unwrap().exists(), "the owner's voice is learned from it");
         assert!(store.speech_of(recent).unwrap().exists());
@@ -316,5 +358,34 @@ mod tests {
         assert!(copy(&store, &dir.join("plain")).is_err(), "never into the memory's folder");
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(out).ok();
+    }
+
+    #[test]
+    fn keeping_the_owners_voice_sorts_a_month_old_conversation_down_to_their_lines() {
+        const DAY: i64 = 24 * 60 * 60;
+        let (store, dir) = store_in("sort");
+        switch(&store, true).unwrap();
+        let (old, new) = (store.start_conversation(0).unwrap(), store.start_conversation(40 * DAY).unwrap());
+        // The owner's lines are the loud ones here.
+        for (conversation, turn, level) in [(old, 1, 0.5), (old, 2, 0.1), (new, 3, 0.1)] {
+            keep(&store, conversation, turn, &[level; 16_000]).unwrap();
+        }
+        std::fs::write(store.speech_of(old).unwrap().join("t2.json"), b"{}").unwrap();
+        let loud = |_: &[Kept]| Some(Box::new(|samples: &[f32]| samples[0] > 0.3) as Judge);
+        let left = |store: &Store| newest_first(store).unwrap().iter().map(|piece| piece.turn).collect::<Vec<_>>();
+
+        assert_eq!(keeps(&store).unwrap(), Keep::Month);
+        keep_for(&store, Keep::MyVoice).unwrap();
+        tidy(&store, 41 * DAY, |_| None).unwrap();
+        assert_eq!(left(&store), [3, 2, 1], "nothing is sorted before Fren knows its owner's voice");
+        assert_eq!(tidy(&store, 41 * DAY, loud).unwrap(), 0);
+        assert_eq!(left(&store), [3, 1], "the guest's line went, the new conversation waits its month");
+        assert!(!store.speech_of(old).unwrap().join("t2.json").exists(), "its label went with it");
+        tidy(&store, 41 * DAY, |_| panic!("a sorted conversation isn't sorted again")).unwrap();
+
+        keep_for(&store, Keep::Month).unwrap();
+        assert_eq!(tidy(&store, 41 * DAY, |_| None).unwrap(), 1, "back to a month, what's left of the old one goes");
+        assert_eq!(left(&store), [3]);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

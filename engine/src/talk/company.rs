@@ -75,7 +75,7 @@ impl Company {
 
     /// What Fren says, once a conversation, to a voice it doesn't know that answered it quickly; `roll` picks the line.
     pub fn ask_in(&mut self, piece: &Piece, floor: &Floor, roll: u32) -> Option<String> {
-        let answered = piece.whose == Whose::Stranger && !piece.own_voice && chatty::answers_quickly(piece, floor);
+        let answered = piece.whose == Whose::Stranger && !piece.own_voice && !piece.thinking && chatty::answers_quickly(piece, floor);
         if self.asked_in || self.everyone || !answered {
             return None;
         }
@@ -126,10 +126,12 @@ mod tests {
             own_voice: false,
             whose: Whose::Stranger,
             unclear: false,
+            thinking: false,
         };
         let floor = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: true, everyone: false };
         let mut company = Company::default();
         assert!(company.ask_in(&Piece { own_voice: true, ..answer }, &floor, 0).is_none(), "its own voice");
+        assert!(company.ask_in(&Piece { thinking: true, ..answer }, &floor, 0).is_none(), "only \"uh\"");
         assert!(company.ask_in(&Piece { whose: Whose::Unsure, ..answer }, &floor, 0).is_none(), "too short to tell whose");
         let late = Piece { began: secs(15.0), ..answer };
         assert!(company.ask_in(&late, &Floor { quiet: secs(30.0), ..floor }, 0).is_none(), "begun 15 s after its line");

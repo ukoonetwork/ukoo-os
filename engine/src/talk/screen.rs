@@ -13,6 +13,7 @@ use ukoo_core::face::Doing;
 use ukoo_protocol::{Card, Face, ToClient};
 
 use crate::audio::mouth::Mouth;
+use crate::audio::voices::Voice;
 use crate::body::page::Page;
 use crate::memory::store::{Speaker, Store};
 use crate::memory::upkeep::Summarized;
@@ -28,6 +29,9 @@ pub(super) struct Status {
     /// The voice's speed, in steps from its normal pace, and volume, as last shown; none without a voice.
     pub(super) speed: Option<i8>,
     pub(super) volume: Option<f32>,
+    /// The voice it speaks in, as last shown; none without a voice.
+    pub(super) speaks_as: Option<Voice>,
+    pub(super) muted: bool,
 }
 
 impl Status {
@@ -42,15 +46,18 @@ impl Status {
             minds: self.minds.clone(),
             speed: self.speed,
             volume: self.volume,
+            voices: if self.speaks_as.is_some() { Voice::names() } else { Vec::new() },
+            speaks_as: self.speaks_as.map(|voice| voice.name().to_string()),
+            muted: self.muted,
         });
         Ok(())
     }
 
-    /// Takes the voice's speed and volume as they are now; true when either changed, so the page needs telling.
+    /// Takes the voice, its speed and volume as they are now; true when any changed, so the page needs telling.
     pub(super) fn follow(&mut self, mouth: &Mouth) -> bool {
-        let now = (Some(mouth.pace()), Some(mouth.volume()));
-        let changed = (self.speed, self.volume) != now;
-        (self.speed, self.volume) = now;
+        let now = (Some(mouth.pace()), Some(mouth.volume()), Some(mouth.voice()));
+        let changed = (self.speed, self.volume, self.speaks_as) != now;
+        (self.speed, self.volume, self.speaks_as) = now;
         changed
     }
 }
@@ -231,6 +238,11 @@ impl Screen {
 
     pub(super) fn watched(&self) -> bool {
         self.page.as_ref().is_some_and(Page::watched)
+    }
+
+    /// Where the face page is, without the token `ukoo serve` gives it, for notes.
+    pub(super) fn face(&self) -> &str {
+        self.page.as_ref().map_or("there's none", Page::origin)
     }
 
     /// Puts a card on the face page; returns its number.

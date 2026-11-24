@@ -50,7 +50,7 @@ mod tests {
             .collect();
         let asked = |before: &[Message], i: usize| {
             let mut messages = vec![Message::system(system.clone())];
-            messages.extend_from_slice(&before[contract::history_start(before)..]);
+            messages.extend(contract::history(before));
             messages.push(Message::user(contract::message(&line(i), &[], None)));
             messages
         };
@@ -58,7 +58,7 @@ mod tests {
         for ahead in [false, true] {
             mind.reply(&ollama, &asked(&talk[..24], 24), Instant::now(), |_| {}).await.unwrap();
             if ahead {
-                let (model, messages, opts) = mind.read_ahead(system.clone(), &talk[contract::history_start(&talk)..]);
+                let (model, messages, opts) = mind.read_ahead(system.clone(), &contract::history(&talk));
                 ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
             }
             let reply = mind.reply(&ollama, &asked(&talk, 26), Instant::now(), |_| {}).await.unwrap();

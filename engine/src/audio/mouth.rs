@@ -23,8 +23,7 @@ use crate::audio::voices::{Voice, starts_at};
 // 0.1 steps above 0.9 changed it by 4 to 7%: a step faster sounded like none.
 const PACES: [f32; 7] = [0.6, 0.7, 0.8, 0.9, 1.15, 1.3, 1.4];
 pub(crate) const STEPS: i8 = 3;
-// Four, though eight voiced the first clause in 0.31 s instead of 0.43 s in a test: on the first live run with eight
-// (5 Nov), started beside Docker, the Mac froze, and eight had slowed both voice and Mind while Fren spoke before.
+// Four: more are faster on an idle Mac, but slower once other apps keep its cores busy.
 pub(crate) const THREADS: i32 = 4;
 // Talked over, Fren first drops to this volume, the way a person hesitates.
 const DUCKED: f32 = 0.3;
@@ -92,6 +91,8 @@ struct Shared {
     /// Clauses from an earlier generation are dropped: a stop or a new reply moves it on.
     generation: AtomicU64,
     /// Set by a stop until the next reply, so the rest of a reply still being written isn't spoken.
+    stopped: AtomicBool,
+    /// Muted, nothing at all is played, tones included, until it's unmuted.
     muted: AtomicBool,
     /// When the sound last stopped, in nanoseconds since `epoch`.
     quiet_at: AtomicU64,
@@ -108,10 +109,11 @@ struct Shared {
     hushed: Notify,
     /// How fast it speaks, in steps from the normal pace.
     pace: AtomicI8,
+    voice: Mutex<Voice>,
     /// How loud it plays, 0 to 1, as f32 bits.
     volume: AtomicU32,
     /// What's been handed to the voice thread and isn't queued yet, in order: a clause, or nothing for a tone. A
-    /// change of pace makes these again.
+    /// change of pace or voice makes these again.
     waiting: Mutex<VecDeque<Option<String>>>,
     /// Times the speaker's next piece came later than the last one ended (the Mac was too busy), and times it played
     /// silence because the sound's lock was held.
@@ -120,7 +122,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(voice: Voice) -> Self {
         Self {
             audio: Mutex::new(VecDeque::new()),
             marks: Mutex::new(Marks::default()),
@@ -129,6 +131,7 @@ impl Shared {
             making: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             quiet_at: AtomicU64::new(0),
             sound_at: AtomicU64::new(0),
@@ -139,6 +142,7 @@ impl Shared {
             cut_off: Mutex::new(None),
             hushed: Notify::new(),
             pace: AtomicI8::new(0),
+            voice: Mutex::new(voice),
             volume: AtomicU32::new(1.0_f32.to_bits()),
             waiting: Mutex::new(VecDeque::new()),
             late: AtomicU64::new(0),
@@ -196,7 +200,7 @@ fn queue(shared: &Shared, marks: &mut Marks, samples: &[f32], clause: Option<Str
 impl Mouth {
     /// Opens the speakers and loads Kokoro from `models`, to speak in `voice`.
     pub fn new(models: &Path, voice: Voice) -> Result<Mouth> {
-        let shared = Arc::new(Shared::new());
+        let shared = Arc::new(Shared::new(voice));
 
         // cpal's stream can't move between threads, so one thread opens it and keeps it alive.
         let (opened, rate) = mpsc::channel();
@@ -244,9 +248,10 @@ impl Mouth {
                 None => samples.to_vec(),
             };
             loaded.send(Ok(())).ok();
-            let mut kept: HashMap<(String, i8), Vec<f32>> = HashMap::new();
+            let mut kept: HashMap<(String, i8, Voice), Vec<f32>> = HashMap::new();
             let mut make = |clause: &str, pace: i8| {
-                if let Some(samples) = kept.get(&(clause.to_string(), pace)) {
+                let voice = *making.voice.lock().unwrap();
+                if let Some(samples) = kept.get(&(clause.to_string(), pace, voice)) {
                     return Some(samples.clone());
                 }
                 let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
@@ -254,7 +259,7 @@ impl Mouth {
                     .generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>)
                     .map(|audio| to_speaker(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause)))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
-                    kept.insert((clause.to_string(), pace), samples.clone());
+                    kept.insert((clause.to_string(), pace, voice), samples.clone());
                 }
                 Some(samples)
             };
@@ -287,7 +292,7 @@ impl Mouth {
                     Sound::Tone(samples) => (Some(samples), None),
                     Sound::Words(clause) => (make(&clause, making.pace.load(Ordering::SeqCst)), Some(clause)),
                 };
-                // Under the marks' lock, so a stop can't let stale words through, and so a change of pace finds each
+                // Under the marks' lock, so a stop can't let stale words through, and so a change of pace or voice finds each
                 // clause either queued or waiting, never both or neither.
                 let mut marks = making.marks.lock().unwrap();
                 if let Some(mut samples) = samples
@@ -321,7 +326,7 @@ impl Mouth {
 
     /// A clause's words, with a pause and a bip where a dash parts them; like a laugh, a change of pace leaves them out.
     fn speak(&self, clause: &str, loud: bool) {
-        if self.shared.muted.load(Ordering::SeqCst) {
+        if self.shared.stopped.load(Ordering::SeqCst) {
             return;
         }
         let clause = speakable(clause);
@@ -351,7 +356,7 @@ impl Mouth {
 
     /// A laugh or a sigh, in its turn with the words; not after a stop.
     pub fn flourish(&self, flourish: Flourish) {
-        if !self.shared.muted.load(Ordering::SeqCst) {
+        if !self.shared.stopped.load(Ordering::SeqCst) {
             self.play(match flourish {
                 Flourish::Laugh => sounds::laugh(self.rate),
                 Flourish::Sigh => sounds::sigh(self.rate),
@@ -365,6 +370,9 @@ impl Mouth {
     }
 
     fn send(&self, sound: Sound) {
+        if self.shared.muted.load(Ordering::SeqCst) {
+            return;
+        }
         // Under the lock, so the waiting list keeps the channel's order.
         let mut waiting = self.shared.waiting.lock().unwrap();
         waiting.push_back(match &sound {
@@ -389,6 +397,25 @@ impl Mouth {
     /// hasn't started playing. Returns the pace, kept in range.
     pub fn pace_to(&self, pace: i8) -> i8 {
         self.shared.pace.store(pace.clamp(-STEPS, STEPS), Ordering::SeqCst);
+        self.make_again();
+        self.pace()
+    }
+
+    /// Speaks in `voice` from now on, and makes again in it whatever of the reply hasn't started playing.
+    pub fn voice_to(&self, voice: Voice) {
+        let was = std::mem::replace(&mut *self.shared.voice.lock().unwrap(), voice);
+        if was != voice {
+            self.make_again();
+        }
+    }
+
+    pub fn voice(&self) -> Voice {
+        *self.shared.voice.lock().unwrap()
+    }
+
+    /// Hands the voice thread again what of the reply hasn't started playing, so it's made at the pace and in the voice
+    /// set now.
+    fn make_again(&self) {
         let again: Vec<String> = {
             let mut marks = self.shared.marks.lock().unwrap();
             // What's still waiting is dropped by the voice thread when it comes to it, and made again below.
@@ -411,7 +438,6 @@ impl Mouth {
         for clause in again {
             self.send(Sound::Words(clause));
         }
-        self.pace()
     }
 
     /// How fast it speaks, in steps from the normal pace.
@@ -445,7 +471,7 @@ impl Mouth {
     /// Stops talking now and drops the rest of the reply; `cut_off` then has what was said of it. With nothing to stop,
     /// or already stopped, it does nothing, so a late or second stop can't touch a reply.
     pub fn hush(&self) {
-        if !self.busy() || self.shared.muted.swap(true, Ordering::SeqCst) {
+        if !self.busy() || self.shared.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
         let said = self.cut();
@@ -493,8 +519,16 @@ impl Mouth {
     pub fn mark(&self) {
         self.cut();
         self.shared.cut_off.lock().unwrap().take();
-        self.shared.muted.store(false, Ordering::SeqCst);
+        self.shared.stopped.store(false, Ordering::SeqCst);
         self.shared.sound_at.store(0, Ordering::SeqCst);
+    }
+
+    /// Muted, it says and plays nothing until unmuted, and what's queued stops now.
+    pub fn mute(&self, on: bool) {
+        self.shared.muted.store(on, Ordering::SeqCst);
+        if on {
+            self.cut();
+        }
     }
 
     /// Drops what's queued, and returns what of it had started playing since the last mark.
@@ -696,7 +730,7 @@ mod tests {
 
     #[test]
     fn queues_a_long_clause_a_piece_at_a_time() {
-        let shared = Shared::new();
+        let shared = Shared::new(Voice::default());
         let mut marks = Marks::default();
         queue(&shared, &mut marks, &vec![0.1; PIECE * 2 + 5], Some("A long one.".to_string()));
         assert_eq!(shared.audio.lock().unwrap().len(), PIECE * 2 + 5);

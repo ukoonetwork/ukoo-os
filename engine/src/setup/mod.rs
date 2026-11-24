@@ -301,7 +301,7 @@ async fn hear_the_room() {
     println!("Listening for a moment: if macOS asks whether this terminal may use the microphone, say OK.");
     let heard = tokio::task::spawn_blocking(|| -> Result<(bool, String)> {
         let (chunks_in, chunks) = std::sync::mpsc::channel();
-        let (_stream, _rate, name) = crate::audio::ears::open_microphone(chunks_in, Arc::new(AtomicU64::new(0)))?;
+        let (_stream, _rate, name) = crate::audio::microphone::open(chunks_in, Arc::new(AtomicU64::new(0)))?;
         let until = Instant::now() + MICROPHONE_WAIT;
         while Instant::now() < until {
             if chunks.recv_timeout(Duration::from_millis(200)).is_ok_and(|chunk: Vec<f32>| chunk.iter().any(|&s| s != 0.0)) {

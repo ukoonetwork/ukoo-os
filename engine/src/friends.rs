@@ -237,7 +237,7 @@ async fn ukoo_at(ollama: &Client, mind: &Mind, system: &str, turns: &[Turn], at:
     history.insert(0, Message::system(system.to_string()));
     history.push(Message::user(contract::message(last, &[], crate::evals::timed(last, note).as_deref())));
     let said = match mind.reply(ollama, &history, Instant::now(), |_| {}).await {
-        Ok(reply) => spoken(&reply.say, in_a_row > 0, &before),
+        Ok(reply) => spoken(&reply.say, last, in_a_row > 0, &before),
         Err(e) => format!("(no reply: {e:#})"),
     };
     (said, named)

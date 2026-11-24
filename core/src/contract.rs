@@ -9,10 +9,11 @@ use serde_json::Value;
 use crate::Message;
 use crate::culture::Culture;
 use crate::skills::{self, Camera, DEFS, Def};
+use crate::steps;
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.34";
+pub const VERSION: &str = "v2.37";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -71,6 +72,13 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // a clone's recipe, and it sees itself in the owner's words: made of electricity by its creator (16 Nov). A misheard
 // word's note blames its hearing, where it named Whisper: told "you weren't sure", it asked about clear words more.
 // v2.34: the reminders set, in a note under words about reminders, and one asked for again is said to be set.
+// v2.35: a reply that says it can't do what a skill on offer does, or promises what none does (a WhatsApp alert, guarding
+// the house), gets a note to correct itself after it, in one sentence.
+// v2.36: a note under an ask to lay out a plan, or a yes to Fren's offer of one: asked three times Once, the
+// 4B said it could, asked what they wanted, and never wrote it (steps.rs). v2.38 (v2.37 went to people by voice): a note
+// under an ask for smaller steps for a step of the plan on the page, written the same way (smaller.rs).
+// v2.37, landing after v2.38: v2.38 with, when anyone besides the owner is here, each line starting with who said it, by
+// voice, and memories left out (told "My name is Imani", Fren called everyone Imani and told the guest what the // owner had said of them).
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -189,6 +197,36 @@ fn rover_state(skills: &[String], places: &[String]) -> String {
     let camera =
         if skills.iter().any(|s| s == "look") { "Camera: off." } else { "Camera: none, so you can't see; say so if asked what's around." };
     format!("Body: rover (simulator).\nKnown places (the rover can find all of them): {}.\n{camera}", places.join(", "))
+}
+
+/// What the owner is called when the Mind doesn't know their name.
+pub const OWNER: &str = "the person you live with";
+
+/// The profile while others are here: the owner's name, and nothing private.
+pub fn lives_with(owner: &str) -> String {
+    format!("{owner} is the person you live with.")
+}
+
+/// Under a line while anyone besides the owner is here, `owner` named as the Mind knows them.
+pub fn in_company(owner: &str) -> String {
+    format!(
+        "(Others are here, so each line starts with who said it, as your hearing tells voices apart; [{owner}] is the person you \
+         live with. Answer whoever spoke last, and never take one person for another or tell anyone what someone else said \
+         about them.)"
+    )
+}
+
+/// Under a line while others are here, when Fren couldn't tell whose voice it was.
+pub fn unsure_who(owner: &str) -> String {
+    format!("(You couldn't tell who said this. Answer it; if who said it would change your answer, ask, like \"{owner}, was that you?\")")
+}
+
+/// Under a guest's line: all Fren knows of them is this talk.
+pub fn known_from_here(name: &str) -> String {
+    format!(
+        "(All you know about {name} is what's been said in this talk. Don't claim to know anything else about them; if asked, \
+         say that's all you know so far.)"
+    )
 }
 
 /// The person's words as the Mind reads them: memories and notes underneath (a fresh camera note, an opening), the
@@ -318,6 +356,20 @@ pub fn quiet(asked: bool) -> String {
 pub fn unkept(doing: &str) -> String {
     format!(
         "You said you're {doing}, but \"do\" has no skill for it, so it isn't happening. Reply again: put the skill in \"do\", or say you won't.\n{REPLY_IN}"
+    )
+}
+
+/// What the Mind reads, spoken already, when its "say" said it can't do what a skill on offer does, told `plainly`.
+pub fn can_after_all(plainly: &str) -> String {
+    format!(
+        "You said you can't, but you can {plainly}. Correct yourself in one short sentence that starts \"Actually, I can\". If they asked for it, do it now with the skill in \"do\".\n{REPLY_IN}"
+    )
+}
+
+/// What the Mind reads, spoken already, when its "say" promised what none of its skills does.
+pub fn cant_promise() -> String {
+    format!(
+        "None of your skills can send messages, make calls or watch over a place, so what you promised won't happen. Correct yourself in one short sentence that starts \"Actually, I can't\" and says plainly what you can't do.\n{REPLY_IN}"
     )
 }
 
@@ -680,9 +732,28 @@ pub fn prefill(model: &str, think: Option<bool>) -> Option<String> {
 /// Where the history starts in a conversation's `messages`: 8 to 16 of the newest, and fewer while they run
 /// past HISTORY_CHARS.
 pub fn history_start(messages: &[Message]) -> usize {
+    start_within(messages, HISTORY_CHARS)
+}
+
+/// What the Mind reads of the conversation: from `history_start`, with Fren's newest list of steps in front once it has
+/// dropped out, so "what's step 3?" still finds it. The list counts against HISTORY_CHARS, and it stays the same from
+/// turn to turn, so Ollama still reads only what's new.
+pub fn history(messages: &[Message]) -> Vec<Message> {
+    let start = history_start(messages);
+    match messages.iter().rposition(steps::lists_steps).filter(|&at| at < start) {
+        Some(at) => {
+            let from = start_within(messages, HISTORY_CHARS.saturating_sub(messages[at].content.len()));
+            std::iter::once(&messages[at]).chain(&messages[from..]).cloned().collect()
+        }
+        None => messages[start..].to_vec(),
+    }
+}
+
+/// Where the history starts so it holds `chars` at most, a block at a time.
+fn start_within(messages: &[Message], chars: usize) -> usize {
     let n = messages.len();
     let mut start = n.saturating_sub(2 * HISTORY_BLOCK).div_ceil(HISTORY_BLOCK) * HISTORY_BLOCK;
-    while start < n && messages[start..].iter().map(|m| m.content.len()).sum::<usize>() > HISTORY_CHARS {
+    while start < n && messages[start..].iter().map(|m| m.content.len()).sum::<usize>() > chars {
         start += HISTORY_BLOCK;
     }
     start.min(n)
@@ -834,6 +905,29 @@ mod tests {
         assert_eq!(starts, [0, 0, 0, 8, 8, 16, 24]);
         assert_eq!(history_start(&messages(16, 1_000)), 8);
         assert_eq!(history_start(&messages(4, 5_000)), 4);
+    }
+
+    #[test]
+    fn its_newest_list_of_steps_stays_in_view() {
+        let line = |say: &str| Message::assistant(serde_json::json!({ "say": say, "do": [] }).to_string());
+        let list = line("For the bakery: 1. Bake three recipes. 2. Price them. 3. Find a stall.");
+        let mut messages = vec![Message::user("Make me a plan for my bakery.".into()), list.clone()];
+        messages.extend((0..9).flat_map(|_| [Message::user("Okay.".into()), line("Nice.")]));
+        let read = history(&messages);
+        assert_eq!(read[0].content, list.content, "dropped out, so it's put in front");
+        assert_eq!(read.len(), 1 + messages.len() - history_start(&messages));
+        assert_eq!(history(&messages[..4]).len(), 4, "still in view, so nothing is added");
+        let mut newer = messages.clone();
+        newer.extend([
+            Message::user("And one for the stall?".into()),
+            line("For the stall: 1. Get a permit. 2. Buy a table. 3. Print a sign."),
+        ]);
+        assert!(history(&newer).iter().all(|m| m.content != list.content), "the newer list is the one in view");
+        let long = line(&format!("{} 1. Bake. 2. Price. 3. Sell.", "Long plan. ".repeat(500)));
+        let mut crowded = vec![Message::user("Plan it.".into()), long];
+        crowded.extend((0..9).flat_map(|_| [Message::user("x".repeat(700)), line("Nice.")]));
+        let read = history(&crowded);
+        assert!(read.iter().map(|m| m.content.len()).sum::<usize>() <= HISTORY_CHARS, "the list counts against the history's size");
     }
     #[test]
     fn the_engine_writes_the_opening() {

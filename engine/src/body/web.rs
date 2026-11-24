@@ -1,14 +1,15 @@
 //! The web searches a lookup asks when this Mac has keys for them: Exa's and Brave's, in the order `ukoo web` sets, the
-//! first that answers winning. Their keys are in the keychain (README.md, Looking things up). Like Wikipedia and the news,
-//! each is sent only the words looked up.
+//! first that answers winning, each asked for the last week's news when it's about something recent. Their keys are in
+//! the keychain (README.md, Looking things up). Like Wikipedia and the news, each is sent only the words looked up.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
-use ukoo_core::lookup::{WEB_CHARS, WebPage};
+use ukoo_core::lookup::{Sources, WEB_CHARS, WebPage};
 use ukoo_core::research;
 
 use crate::memory::store::Store;
@@ -20,10 +21,15 @@ const KEYCHAIN: &str = "Ukoo OS web search";
 const FIRST: &str = "web_first";
 const EXA: &str = "https://api.exa.ai/search";
 const BRAVE: &str = "https://api.search.brave.com/res/v1/web/search";
+const BRAVE_NEWS: &str = "https://api.search.brave.com/res/v1/news/search";
 // Exa's cheaper search found the same pages as its default on 16 Nov, in less than half the time.
 const EXA_KIND: &str = "lite";
 // As many as the news gives: enough to answer from, in a few hundred of the Mind's tokens.
 const MOST_PAGES: usize = 3;
+// How far back something recent is looked for: a month let explainers back in.
+const RECENT_DAYS: i64 = 7;
+// Brave's word for the same week.
+const BRAVE_WEEK: &str = "pw";
 
 /// A web search a lookup can ask.
 #[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
@@ -124,13 +130,13 @@ impl Web {
         Ok(Web { searches: searches.into() })
     }
 
-    /// The top pages for `query`, each with what it says about it, from the first service that answers. One that turns
-    /// the lookup down at once (a spent credit, a refused key) passes it to the next; one slower than a lookup's time
-    /// leaves no time for the next.
-    pub async fn search(&self, query: &str) -> Result<Vec<WebPage>> {
+    /// The top pages for `query`, or for something recent the last week's news, each with what it says about it, from the
+    /// first service that answers. One that turns the lookup down at once (a spent credit, a refused key) passes it to the
+    /// next; one slower than a lookup's time leaves no time for the next.
+    pub async fn search(&self, query: &str, sources: Sources) -> Result<Vec<WebPage>> {
         let mut failed = Vec::new();
         for search in &self.searches {
-            match search.run(query).await {
+            match search.run(query, sources).await {
                 Ok(pages) => return Ok(pages),
                 Err(e) => failed.push(format!("{e:#}")),
             }
@@ -162,21 +168,13 @@ impl Search {
         Ok(Search { service, http })
     }
 
-    async fn run(&self, query: &str) -> Result<Vec<WebPage>> {
-        let count = MOST_PAGES.to_string();
+    async fn run(&self, query: &str, sources: Sources) -> Result<Vec<WebPage>> {
         let asking = match self.service {
-            Service::Exa => self.http.post(EXA).json(&json!({
-                "query": query,
-                "type": EXA_KIND,
-                "numResults": MOST_PAGES,
-                "contents": { "highlights": { "maxCharacters": WEB_CHARS } }
-            })),
-            Service::Brave => self.http.get(BRAVE).query(&[
-                ("q", query),
-                ("count", count.as_str()),
-                ("extra_snippets", "true"),
-                ("text_decorations", "false"),
-            ]),
+            Service::Exa => self.http.post(EXA).json(&exa_asked(query, sources, Timestamp::now())),
+            Service::Brave => {
+                let (address, asked) = brave_asked(query, sources);
+                self.http.get(address).query(&asked)
+            }
         };
         let answer = asking.send().await?;
         if let Some(why) = refused(answer.status().as_u16()) {
@@ -187,6 +185,42 @@ impl Search {
             Service::Exa => exa_pages(&found),
             Service::Brave => brave_pages(&found),
         })
+    }
+}
+
+/// What Exa is asked for `query`: its top pages, or for something recent, the news published in the RECENT_DAYS before
+/// `now`.
+fn exa_asked(query: &str, sources: Sources, now: Timestamp) -> Value {
+    let mut asked = json!({
+        "query": query,
+        "type": EXA_KIND,
+        "numResults": MOST_PAGES,
+        "contents": { "highlights": { "maxCharacters": WEB_CHARS } }
+    });
+    if sources == Sources::News {
+        let since = now - SignedDuration::from_hours(24 * RECENT_DAYS);
+        // By date alone, Wikipedia's pages pass: they're dated by their last edit.
+        asked["category"] = json!("news");
+        asked["startPublishedDate"] = json!(since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string());
+    }
+    asked
+}
+
+/// Where Brave is asked for `query`, and with what: its web search, or for something recent, its news search over the
+/// last week.
+fn brave_asked(query: &str, sources: Sources) -> (&'static str, Vec<(&'static str, String)>) {
+    let mut asked = vec![
+        ("q", query.to_string()),
+        ("count", MOST_PAGES.to_string()),
+        ("extra_snippets", "true".to_string()),
+        ("text_decorations", "false".to_string()),
+    ];
+    match sources {
+        Sources::News => {
+            asked.push(("freshness", BRAVE_WEEK.to_string()));
+            (BRAVE_NEWS, asked)
+        }
+        Sources::General => (BRAVE, asked),
     }
 }
 
@@ -212,10 +246,10 @@ fn exa_pages(found: &Value) -> Vec<WebPage> {
         .collect()
 }
 
-/// The pages in Brave's answer, its description and extra snippets saying what each says about the query. They can hold
-/// a page's markup.
+/// The pages in Brave's answer from its web search or its news search, its description and extra snippets saying what
+/// each says about the query. They can hold a page's markup.
 fn brave_pages(found: &Value) -> Vec<WebPage> {
-    let results = found["web"]["results"].as_array().into_iter().flatten();
+    let results = found["web"]["results"].as_array().or_else(|| found["results"].as_array()).into_iter().flatten();
     results
         .filter_map(|result| {
             let parts = std::iter::once(&result["description"]).chain(result["extra_snippets"].as_array().into_iter().flatten());
@@ -327,6 +361,39 @@ mod tests {
         );
         assert_eq!((read.len(), read[1].day.as_str(), read[1].excerpt.as_str()), (2, "", ""));
         assert!(brave_pages(&json!({ "type": "search" })).is_empty());
+        let news = json!({
+            "type": "news",
+            "results": [{
+                "title": "Robots learn to fold laundry",
+                "url": "https://www.example.org/robots",
+                "description": "A lab's robot folds <strong>shirts</strong>.",
+                "page_age": "2026-11-20T15:52:03"
+            }]
+        });
+        let read = brave_pages(&news);
+        assert_eq!((read[0].site.as_str(), read[0].day.as_str()), ("example.org", "20 November 2026"), "its news search, read the same");
+        assert_eq!(read[0].excerpt, "A lab's robot folds shirts.");
+    }
+
+    #[test]
+    fn asks_for_the_last_week_s_news_when_it_s_about_something_recent() {
+        let now: Timestamp = "2026-11-23T10:30:00.25Z".parse().unwrap();
+        let pages = json!({
+            "query": "bees",
+            "type": EXA_KIND,
+            "numResults": MOST_PAGES,
+            "contents": { "highlights": { "maxCharacters": WEB_CHARS } }
+        });
+        assert_eq!(exa_asked("bees", Sources::General, now), pages, "the top pages, as before");
+        let news = exa_asked("robotics", Sources::News, now);
+        assert_eq!((news["category"].as_str(), news["startPublishedDate"].as_str()), (Some("news"), Some("2026-11-16T10:30:00Z")));
+        assert_eq!((news["query"].as_str(), news["type"].as_str()), (Some("robotics"), Some(EXA_KIND)));
+        let freshness = |asked: &[(&str, String)]| asked.iter().find(|(name, _)| *name == "freshness").map(|(_, value)| value.clone());
+        let (address, asked) = brave_asked("robotics", Sources::News);
+        assert_eq!((address, freshness(&asked).as_deref()), (BRAVE_NEWS, Some("pw")));
+        let (address, asked) = brave_asked("bees", Sources::General);
+        assert_eq!((address, freshness(&asked)), (BRAVE, None));
+        assert!(asked.contains(&("q", "bees".to_string())) && asked.contains(&("count", MOST_PAGES.to_string())));
     }
 
     #[test]
@@ -358,7 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_that_fails_passes_to_the_next() {
-        let failed = Web::unreachable().unwrap().search("bees").await.unwrap_err().to_string();
+        let failed = Web::unreachable().unwrap().search("bees", Sources::General).await.unwrap_err().to_string();
         assert!(failed.contains("; then "), "both were tried: {failed}");
     }
 }

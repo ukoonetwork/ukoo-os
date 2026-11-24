@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use ukoo_core::Message;
 use ukoo_core::contract;
 use ukoo_core::flourish::Flourishes;
+use ukoo_core::manners::said_last;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
 
@@ -21,8 +22,10 @@ use crate::audio::ears::{self, Ears, Heard};
 use crate::audio::keywords::Learner;
 use crate::audio::mouth::Mouth;
 use crate::audio::room::RoomSound;
+use crate::audio::voices::{SAMPLE, Voice};
 use crate::body::eyes::{self, Eyes, Look};
 use crate::body::page::FromPage;
+use crate::body::phones;
 use crate::body::rover::Rover;
 use crate::body::show::Lookups;
 use crate::memory::aloud as place;
@@ -34,13 +37,16 @@ use crate::mind::{self, Mind, pick};
 use crate::talk::aloud::{self, Reader, Riding, Unread};
 use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
+use crate::talk::docs;
 use crate::talk::lookup;
 use crate::talk::meeting::{HOW, Tries, meet, offer_due, recorded, remember_answer, set_up, settle, tick, tried};
 use crate::talk::onboarding::{self, FirstMeeting, Word};
-use crate::talk::quiet::{keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
+use crate::talk::people::Who;
+use crate::talk::quiet::{after_upkeep, keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
 use crate::talk::reply::{keep_what_was_said, read_ahead, say_line, say_reminder, take_turn};
-use crate::talk::screen::{Screen, clock};
-use crate::talk::start::{Up, start};
+use crate::talk::screen::{Screen, Status, clock};
+use crate::talk::settings;
+use crate::talk::start::{How, Up, start};
 use crate::talk::trace::Trace;
 use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words};
 
@@ -49,6 +55,8 @@ use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words};
 pub(super) const VOICE_SPEED: &str = "voice_speed";
 // Where the memory keeps how loud Fren speaks, 0 to 1 of its full volume.
 pub(super) const VOICE_VOLUME: &str = "voice_volume";
+// Where the memory keeps that Fren is muted, while it is.
+pub(super) const MUTED: &str = "muted";
 // Said when the page sets the speed or volume while Fren is quiet, so the change is heard at once.
 const LIKE_THIS: &str = "Like this.";
 
@@ -85,6 +93,19 @@ pub(super) struct Seen {
     pub(super) reading: Option<Raised>,
     /// What was just read aloud, kept with the next turns while the reading is paused.
     pub(super) aloud: Option<Riding>,
+    /// The plan last on the face page: "how do I do the second one?" means its second step.
+    pub(super) plan: Option<i64>,
+    /// Someone besides the owner was here at the last turn, so what Fren knows of the owner stays out (PEOPLE.md).
+    pub(super) in_company: bool,
+}
+
+/// What Fren knows of its owner, for the Mind's system prompt: only their name while others are here.
+pub(super) fn profile(store: &Store, seen: &Seen) -> Result<Vec<String>> {
+    if !seen.in_company {
+        return upkeep::profile(store);
+    }
+    // Left empty, the prompt has Fren introduce itself as to a stranger.
+    Ok(store.setting(chatty::OWNER_NAME)?.map(|owner| contract::lives_with(&owner)).into_iter().collect())
 }
 
 /// What someone said to Fren: typed here, sent from the page, or heard.
@@ -96,11 +117,13 @@ pub(super) struct Said {
     /// When heard: the sound, and the words Whisper gave a low chance.
     pub(super) sound: Option<Vec<f32>>,
     pub(super) unsure: Vec<String>,
+    /// Who said it, when anyone besides the owner is here.
+    pub(super) by: Option<Who>,
 }
 
 impl Said {
     pub(super) fn typed(text: String, here: bool) -> Self {
-        Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new() }
+        Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new(), by: None }
     }
 }
 
@@ -159,7 +182,7 @@ pub struct Args {
     pub(super) meet: bool,
 }
 
-pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args: Args, voice: bool, launch: Instant) -> Result<()> {
+pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args: Args, how: How, launch: Instant) -> Result<()> {
     let Up {
         lock: _lock,
         screen,
@@ -179,7 +202,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         mut seen,
         voices,
         trace,
-    } = start(store, ollama, embedder, db, &args, voice, launch).await?;
+        muted,
+    } = start(store, ollama, embedder, db, &args, how, launch).await?;
     let lookups = lookup::lookups(store, &screen)?;
     // `/mind` puts another Mind in charge mid-run, so each pass takes these parts with the one in charge then.
     let first = Arc::new(mind);
@@ -198,7 +222,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         trace: &trace,
     };
 
-    if let Some(ears) = &ears {
+    if muted {
+        screen.note("Muted: Unmute in the window or the menu bar lets it hear and speak again.");
+    } else if let Some(ears) = &ears {
         let name = if ears.hears_its_name.load(Ordering::SeqCst) { format!("say \"{}\", ", contract::CALL) } else { String::new() };
         screen.note(&format!("Asleep: {name}press Enter on an empty line, or Talk on the page, to wake {}.", contract::NAME));
         if brake.is_some() && name.is_empty() {
@@ -209,7 +235,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     let (mut meeting, mut tries) = (args.meet.then(|| FirstMeeting::new(ears.is_some())), Tries::default());
     // Said once, at the next wake.
     let mut offer = meeting.is_none() && offer_due(store)?;
-    let mut turns = Turns::new(ears.is_some(), args.line_every.map(Duration::from_secs), voices, quiet_since, Instant::now());
+    let mut turns =
+        Turns::new(ears.is_some(), args.line_every.map(Duration::from_secs), voices, quiet_since, Instant::now()).start_muted(muted);
     let mut reader: Option<Reader> = None;
     if let Some(steps) = &meeting {
         if turns.wake() {
@@ -226,7 +253,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     let mut upkeep: Option<(i64, Pin<Box<_>>)> = None;
     screen.prompt();
     loop {
-        let parts = Parts { mind: &mind, ..parts };
+        // Muted, Fren's lines are shown and not said, as in `ukoo chat`.
+        let parts = Parts { mind: &mind, mouth: mouth.as_deref().filter(|_| !turns.muted()), ..parts };
         let quiet_since = turns.quiet_since();
         let pending = store.open_conversation()?.is_some()
             || !store.unsummarized()?.is_empty()
@@ -246,7 +274,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             coach_at.max(Instant::now() + Duration::from_secs(wait as u64))
         });
         sync(&turns, &tries, &ears, &calling);
-        // The page's speed and volume follow the voice, set there or by the pace skill.
+        // The page's voice, speed and volume follow the mouth, set there or by the pace skill.
         if let Some(mouth) = &mouth
             && status.follow(mouth)
         {
@@ -273,14 +301,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             done = upkept(&mut upkeep), if upkeep.is_some() => {
                 upkeep = None;
                 screen.clear_prompt();
-                let (summarized, read) = match done {
-                    Ok((summarized, read)) => (Ok(summarized), read),
-                    Err(e) => (Err(e), Vec::new()),
-                };
-                screen.upkept(summarized);
-                for line in read {
-                    screen.note(&line);
-                }
+                after_upkeep(parts, done)?;
                 status.show(&screen, store)?;
                 screen.prompt();
                 // A whole quiet spell before the next try, so a failure can't spin.
@@ -298,11 +319,41 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 FromPage::Wake => Some(Event::Called),
                 FromPage::Hush { halted } => Some(Event::Hush { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()), halted }),
                 FromPage::Mind(name) => Some(Event::PickedMind(name)),
+                FromPage::Sleep => Some(Event::Sleep { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()) }),
+                FromPage::Mute { halted } => Some(Event::Mute { halted }),
+                FromPage::Unmute => Some(Event::Unmute),
+                FromPage::Settings => {
+                    screen.to_page(settings::shown(store)?);
+                    None
+                }
+                FromPage::Set(setting) => {
+                    settings::set(store, setting)?;
+                    screen.to_page(settings::shown(store)?);
+                    None
+                }
+                FromPage::ForgetSpeech => {
+                    speech::forget_all(store)?;
+                    screen.note("Deleted the kept speech.");
+                    screen.to_page(settings::shown(store)?);
+                    None
+                }
                 FromPage::Speed(pace) => {
                     if let Some(mouth) = &mouth {
                         store.set_setting(VOICE_SPEED, &mouth.pace_to(pace).to_string())?;
                         if !mouth.busy() {
                             mouth.say(LIKE_THIS);
+                        }
+                    }
+                    None
+                }
+                FromPage::Voice(name) => {
+                    if let (Some(mouth), Some(voice)) = (&mouth, Voice::named(&name)) {
+                        mouth.voice_to(voice);
+                        voice.keep(store)?;
+                        if !mouth.busy() {
+                            for clause in SAMPLE {
+                                mouth.say(clause);
+                            }
                         }
                     }
                     None
@@ -317,6 +368,49 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     }
                     None
                 }
+                FromPage::Docs => {
+                    screen.to_page(docs::list(store)?);
+                    None
+                }
+                FromPage::Open(id) => {
+                    match store.doc(id)? {
+                        Some(doc) => {
+                            seen.plan = Some(id);
+                            screen.show(docs::card(&doc));
+                        }
+                        None => screen.note(&format!("There's no d{id} to open: it was forgotten.")),
+                    }
+                    None
+                }
+                FromPage::KeepPhones(kept) => {
+                    store.set_setting(phones::SETTING, &kept)?;
+                    None
+                }
+                FromPage::Tick { doc: id, step, part, done } => {
+                    match store.tick(id, step, part, done)? {
+                        Some(doc) => {
+                            seen.plan = Some(id);
+                            screen.show(docs::card(&doc));
+                        }
+                        None => screen.note(&format!("There's no step {step} in d{id} to tick.")),
+                    }
+                    None
+                }
+                // A step opened on the page asks for its smaller steps as they'd say it, so it goes through as a turn.
+                FromPage::Expand { doc: id, step } => match docs::ask_for_smaller(store, id, step)? {
+                    Some(text) => {
+                        seen.plan = Some(id);
+                        screen.clear_prompt();
+                        shown = true;
+                        let event = Event::Line { text: text.clone(), meeting: meeting.is_some() };
+                        line = Some(Said::typed(text, false));
+                        Some(event)
+                    }
+                    None => {
+                        screen.note(&format!("There's no step {step} in d{id} to open."));
+                        None
+                    }
+                },
             },
             Some(heard) = next(&mut hearing) => match heard {
                 Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
@@ -339,7 +433,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     let (ago, quiet) = (ended.elapsed(), mouth.as_ref().map_or(Duration::ZERO, |mouth| mouth.quiet_for()));
                     let own_voice = mouth.as_ref().is_some_and(|mouth| ears::repeats(&text, &mouth.saying()));
                     let voice = match &speakers {
-                        Some(speakers) if turns.knows_owner() => {
+                        // Whose voice it is tells people apart even before Fren knows its owner's.
+                        Some(speakers) => {
                             let (speakers, heard) = (speakers.clone(), sound.clone());
                             tokio::task::spawn_blocking(move || speakers.voice(&heard)).await.ok().flatten()
                         }
@@ -347,7 +442,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     };
                     let (trace, meeting, doubted) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some(), unsure.len());
                     let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, doubted, trace, meeting });
-                    line = Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure });
+                    line = Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure, by: None });
                     Some(event)
                 }
                 Heard::Over => Some(Event::Over),
@@ -443,7 +538,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             // Typed, nobody hears it end: the wait counts from when the line went up.
             _ = tokio::time::sleep(ANSWER_CHECK), if turns.awaiting().is_some() => turns
                 .awaiting()
-                .map(|line| Event::AnswerCheck { quiet: mouth.as_ref().map_or_else(|| since(line.at), |mouth| mouth.quiet_for()) }),
+                .map(|line| Event::AnswerCheck { quiet: parts.mouth.map_or_else(|| since(line.at), |mouth| mouth.quiet_for()) }),
         };
         let (mut next_event, mut quit, mut switched) = (event, false, None);
         while let Some(event) = next_event.take() {
@@ -550,8 +645,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                             meeting = None;
                         }
                     }
-                    Action::TakeTurn { started, chatty } => {
-                        if let Some(said) = line.take() {
+                    Action::TakeTurn { started, chatty, by } => {
+                        if let Some(mut said) = line.take() {
+                            said.by = by;
                             if meeting.is_none() && onboarding::asks_for_setup(&said.text) {
                                 // Asked for, the first conversation takes the turn instead of the Mind.
                                 offer = false;
@@ -585,10 +681,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         next_event = Some(Event::BeatTaken(taken.map_err(|e| format!("{e:#}"))));
                     }
                     Action::Fetch(source) => {
-                        let told = seen.reading.as_ref().filter(|told| told.fresh()).map(|told| told.link.clone());
+                        let said = said_last(&seen.messages);
+                        let told = seen.reading.as_ref().filter(|told| told.fresh()).map(|told| told.page(&said).to_string());
                         let fetched = match &mouth {
-                            Some(_) => place::fetch(store, &lookups, told.as_deref(), source).await,
-                            None => Err(Unread::Failed(aloud::NO_VOICE)),
+                            Some(_) if !turns.muted() => place::fetch(store, &lookups, told.as_deref(), source).await,
+                            _ => Err(Unread::Failed(aloud::NO_VOICE)),
                         };
                         next_event = Some(Event::Fetched(fetched.map(|fetched| {
                             let title = fetched.text.title.clone();
@@ -617,6 +714,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         (reader, seen.aloud) = (None, None);
                         place::forget(store)?;
                     }
+                    Action::Mute => mute(true, &ears, &mouth, store, &mut status, &screen)?,
+                    Action::Unmute => mute(false, &ears, &mouth, store, &mut status, &screen)?,
                     Action::ListMinds => match mind::minds(ollama).await {
                         Ok(minds) => {
                             screen.note(&pick::listing(&parts.mind.contract.model, &minds));
@@ -756,6 +855,28 @@ fn slept(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: 
         mouth.soft_tone();
     }
     screen.note(&format!("{why} {}", unheard(ears)));
+}
+
+/// Muted, the voice goes silent and the microphone closes, which memory keeps; unmuted, both come back, asleep.
+fn mute(on: bool, ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, store: &Store, status: &mut Status, screen: &Screen) -> Result<()> {
+    if let Some(mouth) = mouth {
+        mouth.mute(on);
+    }
+    if let Some(ears) = ears {
+        ears.awake.store(false, Ordering::SeqCst);
+        if let Err(e) = ears.hear(!on) {
+            screen.note(&format!("The microphone didn't {}: {e:#}", if on { "close" } else { "open" }));
+        }
+    }
+    if on {
+        store.set_setting(MUTED, "on")?;
+        screen.note("Muted: it says nothing and hears nothing, its name included, until you unmute it.");
+    } else {
+        store.remove_setting(MUTED)?;
+        screen.note(&format!("Unmuted. {}", unheard(ears)));
+    }
+    status.muted = on;
+    status.show(screen, store)
 }
 
 /// The next message on a channel that may not exist; never, when it doesn't.

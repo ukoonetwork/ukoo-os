@@ -3,6 +3,7 @@ pub mod aloud;
 pub mod cli;
 #[cfg(test)]
 pub(crate) mod days;
+pub mod docs;
 pub mod plans;
 pub mod recall;
 pub mod research;

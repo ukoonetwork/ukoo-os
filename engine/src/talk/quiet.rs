@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 use jiff::{Timestamp, Zoned};
 use serde_json::json;
+use tokio::task::JoinHandle;
 use ukoo_core::Message;
 use ukoo_core::contract;
 use ukoo_core::flourish;
@@ -20,7 +21,7 @@ use crate::memory::upkeep::{self, Summarized};
 use crate::mind::Mind;
 use crate::mind::ollama::Client;
 use crate::talk::aloud::Saved;
-use crate::talk::chat::{Parts, Seen};
+use crate::talk::chat::{Parts, Seen, profile};
 use crate::talk::chatty::{self, Topic};
 use crate::talk::coach::{self, Due, Room};
 use crate::talk::reply::{read_ahead, say_line};
@@ -39,13 +40,15 @@ pub(super) enum Going {
 pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, interrupted: impl Fn() -> bool) -> Result<Going> {
     let Parts { store, ollama, mind, screen, .. } = parts;
     let now = Zoned::now();
-    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-    let from = contract::history_start(&seen.messages);
-    let history = &seen.messages[from..];
-    let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, false, &said_in(history)));
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
+    let history = &contract::history(&seen.messages);
+    // A line of its own, not an answer: nothing of theirs to leave out.
+    let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, "", false, &said_in(history)));
     let numbers = given(&system, history);
     let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line) && !makes_up(line, &numbers)) {
         Some(line) => line,
+        // A topic from memory is the owner's, so none while others are here.
+        None if seen.in_company => return Ok(Going::Nothing),
         None => {
             if std::env::var_os("UKOO_TRACE").is_some() {
                 screen.note("trace: nothing more on that, so a topic from memory");
@@ -210,9 +213,8 @@ pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, in
         return Ok(());
     };
     let now = Zoned::now();
-    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-    let from = contract::history_start(&seen.messages);
-    let history = &seen.messages[from..];
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
+    let history = &contract::history(&seen.messages);
     let trace = std::env::var_os("UKOO_TRACE").is_some();
     match mind.beat(ollama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {
         None if trace => screen.note("trace: a quiet spell, and nothing worth adding"),
@@ -248,6 +250,9 @@ pub(super) fn roll() -> u32 {
     Timestamp::now().subsec_nanosecond() as u32
 }
 
+/// What a quiet spell's upkeep came to: each conversation summarized, and what came of each topic's news.
+pub(super) type Upkept = Result<(Vec<Result<Summarized>>, Vec<String>)>;
+
 pub(super) async fn upkeep_when_quiet(
     store: &Store,
     ollama: &Client,
@@ -255,7 +260,7 @@ pub(super) async fn upkeep_when_quiet(
     embedder: &str,
     lookups: &Lookups,
     quiet_since: i64,
-) -> Result<(Vec<Result<Summarized>>, Vec<String>)> {
+) -> Upkept {
     let wait = quiet_since + CONVERSATION_GAP - Timestamp::now().as_second();
     if wait > 0 {
         tokio::time::sleep(Duration::from_secs(wait as u64)).await;
@@ -264,4 +269,50 @@ pub(super) async fn upkeep_when_quiet(
     // The news is read in the same quiet, after what was said is kept; anything said stops both.
     let due = store.due_topics(Timestamp::now().as_second())?;
     Ok((summarized, crate::memory::research::read(store, ollama, mind, lookups, &due).await?))
+}
+
+/// Says what the upkeep did, then starts the Mind afresh if it read for it and nobody is talking; nothing waits for that task.
+pub(super) fn after_upkeep(parts: Parts<'_>, done: Upkept) -> Result<Option<JoinHandle<()>>> {
+    let Parts { store, screen, .. } = parts;
+    let (summarized, read) = match done {
+        Ok((summarized, read)) => (Ok(summarized), read),
+        Err(e) => (Err(e), Vec::new()),
+    };
+    let read_for = summarized.as_ref().map_or(0, Vec::len) + read.len();
+    screen.upkept(summarized);
+    for line in read {
+        screen.note(&line);
+    }
+    let talking = store.open_conversation()?.is_some();
+    unloads_after(read_for, talking).then(|| unload_and_read_ahead(parts)).transpose()
+}
+
+/// Ollama keeps all a Mind reads until it unloads, and upkeep's reading is never asked again; mid-talk, a reply would wait.
+fn unloads_after(read_for: usize, talking: bool) -> bool {
+    read_for > 0 && !talking
+}
+
+/// Unloads the Mind, then has it read the system prompt again so the next hello doesn't wait, on a task of its own.
+fn unload_and_read_ahead(parts: Parts<'_>) -> Result<JoinHandle<()>> {
+    let Parts { store, ollama, mind, .. } = parts;
+    let system = mind.contract.system_prompt(&Zoned::now(), &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
+    let (model, messages, opts) = mind.read_ahead(system, &[]);
+    let ollama = ollama.clone();
+    Ok(tokio::spawn(async move {
+        if ollama.unload(&model).await.is_ok() {
+            ollama.chat(&model, &messages, &opts, |_| {}).await.ok();
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mind_is_unloaded_after_upkeep_that_read_with_nobody_talking() {
+        assert!(unloads_after(1, false));
+        assert!(!unloads_after(0, false), "nothing was read, so nothing is held for it");
+        assert!(!unloads_after(2, true), "their next reply would wait for the reload");
+    }
 }

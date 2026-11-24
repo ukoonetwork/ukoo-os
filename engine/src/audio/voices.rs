@@ -12,14 +12,14 @@ use crate::memory::store::Store;
 
 const SETTING: &str = "voice";
 // What a voice says when it's picked.
-const SAMPLE: &[&str] = &["Hi,", "this is how I'll sound from now on."];
+pub(crate) const SAMPLE: &[&str] = &["Hi,", "this is how I'll sound from now on."];
 // Quieter than this share of a clause's loudest sample is silence: about 34 dB down.
 const QUIET: f32 = 0.02;
 // Kept before the voice starts, so its first sound isn't clipped.
 const LEAD_IN: Duration = Duration::from_millis(10);
 
 /// A voice, as `ukoo voice` names it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ValueEnum)]
 pub enum Voice {
     /// A calm machine, neither a man nor a woman (the default)
     #[default]
@@ -33,7 +33,22 @@ pub enum Voice {
 impl Voice {
     /// The voice picked with `ukoo voice`, or the robot's.
     pub fn chosen(store: &Store) -> Result<Voice> {
-        Ok(store.setting(SETTING)?.and_then(|name| Voice::from_str(&name, true).ok()).unwrap_or_default())
+        Ok(store.setting(SETTING)?.and_then(|name| Voice::named(&name)).unwrap_or_default())
+    }
+
+    /// Keeps `self` as the voice Fren speaks in from now on.
+    pub fn keep(self, store: &Store) -> Result<()> {
+        store.set_setting(SETTING, self.name())
+    }
+
+    /// The voice `name` names, as `ukoo voice` and the page do.
+    pub fn named(name: &str) -> Option<Voice> {
+        Voice::from_str(name.trim(), true).ok()
+    }
+
+    /// Every voice's name, in the order `ukoo voice` lists them.
+    pub fn names() -> Vec<String> {
+        Voice::value_variants().iter().map(|voice| voice.name().to_string()).collect()
     }
 
     pub fn name(self) -> &'static str {
@@ -87,7 +102,7 @@ pub async fn command(store: &Store, voice: Option<Voice>) -> Result<()> {
         println!("`ukoo voice <name>` picks one, from the next `ukoo talk`.");
         return Ok(());
     };
-    store.set_setting(SETTING, voice.name())?;
+    voice.keep(store)?;
     println!("The {} voice, from the next `ukoo talk`.", voice.name());
     match Mouth::new(&crate::models_folder(), voice) {
         Ok(mouth) => {
@@ -116,6 +131,15 @@ mod tests {
     use crate::audio::clauses::{Clauses, at_dashes, for_kokoro};
     use crate::audio::mouth::{STEPS, THREADS, kokoro, speed_at};
     use crate::audio::sounds::dash;
+
+    #[test]
+    fn each_name_the_page_is_given_picks_its_voice() {
+        for name in Voice::names() {
+            assert_eq!(Voice::named(&name).map(Voice::name), Some(name.as_str()));
+        }
+        assert_eq!(Voice::named(" Woman "), Some(Voice::Woman), "as typed");
+        assert_eq!(Voice::named("af_heart"), None, "never a model's own name");
+    }
 
     #[test]
     fn the_robot_is_the_default() {

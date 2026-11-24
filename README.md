@@ -5,6 +5,7 @@ Ukoo OS: the AI OS, one codebase for every device it runs on and every body it d
 | Folder | What it is |
 |---|---|
 | `engine/` | The brain, in Rust: the `ukoo` binary, with long-term memory, voice, the face page, the simulator link and the Guardian. |
+| `app/` | Ukoo for Mac, in Rust on Tauri: a window on the face page, a menu-bar icon, and `ukoo serve` kept running beside them (SHIP-MAC.md). Mac only so far. |
 | `core/` | Fren's decisions with no I/O: what the Mind reads (the contract), the skills it may choose, and how its words come out, shared by the engine and bench. |
 | `protocol/` | The messages between the engine and its clients, a crate of its own so any client can share it. |
 | `sim/` | The virtual camp: ROS 2, Gazebo and Nav2 in Docker, where the rover drives. |
@@ -12,7 +13,11 @@ Ukoo OS: the AI OS, one codebase for every device it runs on and every body it d
 | `learn/` | Trains Fren's keyword detector, in Python. |
 | `models/` | Downloaded model files. Not in git. `~/.ukoo/models` links here on a Mac that builds Ukoo OS. |
 
-The Rust crates (`engine`, `core`, `protocol`, `bench`) are one Cargo workspace: from here, `cargo build --release` builds them all into `target/`, and `./check.sh` checks their layout and lints and tests them all.
+The Rust crates (`engine`, `core`, `protocol`, `bench`, `app`) are one Cargo workspace: from here, `cargo build --release` builds all but the app into `target/`, and `./check.sh` checks their layout and lints and tests them all, the app only on a Mac.
+
+## The Ukoo app
+
+`./pack.sh app` makes `target/app/release/bundle/macos/Ukoo.app` and its DMG: the engine inside as `Contents/MacOS/ukoo`, its two libraries in `Contents/Frameworks`, signed ad hoc until the Developer ID comes. It needs the Tauri CLI (`cargo tauri`). Opened, it starts `ukoo serve` on the memory in `~/.ukoo/memory` and shows its face page; arguments after `--args` go to `ukoo serve` (`open -a target/app/release/bundle/macos/Ukoo.app --args --db <a copy of a memory>`). Fren's output goes to `~/.ukoo/logs/`, kept a week. With the app on this Mac, `ukoo talk` shows its face page in the app instead of the browser.
 
 ## Installing on a new Mac
 

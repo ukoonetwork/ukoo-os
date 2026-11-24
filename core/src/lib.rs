@@ -13,7 +13,9 @@ pub mod music;
 pub mod numbers;
 pub mod research;
 pub mod skills;
+pub mod smaller;
 pub mod starting;
+pub mod steps;
 pub mod text;
 
 use serde::Serialize;

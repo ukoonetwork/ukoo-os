@@ -1,0 +1,309 @@
+//! The documents Fren makes and keeps: plans for now, reports later (REPORTS.md). One table, made on first use, so a
+//! memory without it opens in any build. A document goes when its conversation is forgotten, and with the export.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, ensure};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Map, Value, json};
+use ukoo_core::steps::LaidOut;
+
+use crate::memory::store::Store;
+
+/// What a kept plan is, as the list shows it.
+pub const PLAN: &str = "plan";
+
+const TABLE: &str = "
+CREATE TABLE IF NOT EXISTS docs (
+    id INTEGER PRIMARY KEY,
+    conversation_id INTEGER REFERENCES conversations (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    body TEXT NOT NULL,
+    made_at INTEGER NOT NULL
+);";
+
+/// A kept document.
+#[derive(Debug, PartialEq)]
+pub struct Doc {
+    pub id: i64,
+    pub kind: String,
+    pub plan: LaidOut,
+    pub made_at: i64,
+    /// The steps ticked off, numbered from 1.
+    pub done: Vec<usize>,
+    /// The smaller steps of those they wanted more guidance with, by the step's number.
+    pub parts: BTreeMap<usize, Parts>,
+}
+
+/// A step's smaller steps, and those ticked off, numbered from 1.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parts {
+    pub steps: Vec<String>,
+    pub done: Vec<usize>,
+}
+
+impl Doc {
+    /// When it was made, in `format` on this computer's clock.
+    pub fn made(&self, format: &str) -> String {
+        Timestamp::from_second(self.made_at)
+            .map_or_else(|_| String::new(), |at| at.to_zoned(TimeZone::system()).strftime(format).to_string())
+    }
+
+    /// How far along it is: "6 steps", then "2 of 6 done" once any are ticked off.
+    pub fn size(&self) -> String {
+        match self.done.len() {
+            0 => format!("{} steps", self.plan.steps.len()),
+            done => format!("{done} of {} done", self.plan.steps.len()),
+        }
+    }
+
+    /// The first step not done yet, numbered from 1.
+    pub fn next(&self) -> Option<usize> {
+        (1..=self.plan.steps.len()).find(|step| !self.done.contains(step))
+    }
+
+    /// The whole of it as Markdown, for a file of its own: a checklist, each step's smaller steps under it.
+    pub fn markdown(&self) -> String {
+        let tick = |done: bool| if done { "x" } else { " " };
+        let mut markdown = format!("# {}\n\n", self.plan.topic);
+        for (i, step) in self.plan.steps.iter().enumerate() {
+            markdown.push_str(&format!("{}. [{}] {step}\n", i + 1, tick(self.done.contains(&(i + 1)))));
+            for (j, part) in self.parts.get(&(i + 1)).map_or(&[][..], |parts| &parts.steps).iter().enumerate() {
+                markdown.push_str(&format!("   - [{}] {part}\n", tick(self.parts[&(i + 1)].done.contains(&(j + 1)))));
+            }
+        }
+        if !self.plan.after.is_empty() {
+            markdown.push_str(&format!("\n{}\n", self.plan.after));
+        }
+        markdown.push_str(&format!("\n_{}_\n", self.made("%-d %B %Y")));
+        markdown
+    }
+
+    fn body(&self) -> String {
+        let parts: Map<String, Value> =
+            self.parts.iter().map(|(step, parts)| (step.to_string(), json!({ "steps": parts.steps, "done": parts.done }))).collect();
+        json!({ "steps": self.plan.steps, "after": self.plan.after, "done": self.done, "parts": parts }).to_string()
+    }
+}
+
+/// Marks `n` done in `done`, or not.
+fn set(done: &mut Vec<usize>, n: usize, on: bool) {
+    done.retain(|&ticked| ticked != n);
+    if on {
+        done.push(n);
+        done.sort_unstable();
+    }
+}
+
+impl Store {
+    fn docs_table(&self) -> rusqlite::Result<&Connection> {
+        let conn = self.conn();
+        conn.execute_batch(TABLE)?;
+        Ok(conn)
+    }
+
+    /// Keeps a plan laid out in `conversation`; its number.
+    pub fn keep_plan(&self, conversation: i64, plan: &LaidOut, at: i64) -> Result<i64> {
+        let body = json!({ "steps": plan.steps, "after": plan.after }).to_string();
+        self.docs_table()?.execute(
+            "INSERT INTO docs (conversation_id, kind, topic, body, made_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![conversation, PLAN, plan.topic, body, at],
+        )?;
+        Ok(self.conn().last_insert_rowid())
+    }
+
+    /// The documents kept, newest first.
+    pub fn docs(&self) -> Result<Vec<Doc>> {
+        let conn = self.docs_table()?;
+        let mut stmt = conn.prepare("SELECT id, kind, topic, body, made_at FROM docs ORDER BY made_at DESC, id DESC")?;
+        let rows = stmt.query_map([], doc_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn doc(&self, id: i64) -> Result<Option<Doc>> {
+        Ok(self.docs_table()?.query_row("SELECT id, kind, topic, body, made_at FROM docs WHERE id = ?1", [id], doc_row).optional()?)
+    }
+
+    /// Ticks step `step` (from 1) of a plan off, or back on when not `done`, or its smaller step `part`; the plan as it is
+    /// now, none when it has no such step. A step and its smaller steps agree: ticking one ticks all of them, and a step is
+    /// done when all of them are.
+    pub fn tick(&self, id: i64, step: usize, part: Option<usize>, done: bool) -> Result<Option<Doc>> {
+        let Some(mut doc) = self.doc(id)? else { return Ok(None) };
+        if step == 0 || step > doc.plan.steps.len() {
+            return Ok(None);
+        }
+        match part {
+            None => {
+                set(&mut doc.done, step, done);
+                if let Some(parts) = doc.parts.get_mut(&step) {
+                    parts.done = if done { (1..=parts.steps.len()).collect() } else { Vec::new() };
+                }
+            }
+            Some(part) => {
+                let Some(parts) = doc.parts.get_mut(&step).filter(|parts| (1..=parts.steps.len()).contains(&part)) else {
+                    return Ok(None);
+                };
+                set(&mut parts.done, part, done);
+                let all = parts.done.len() == parts.steps.len();
+                set(&mut doc.done, step, all);
+            }
+        }
+        self.save_doc(&doc)?;
+        Ok(Some(doc))
+    }
+
+    /// Keeps the smaller steps written for step `step` (from 1), in place of any it had; the plan as it is now, none when it
+    /// has no such step. Those of a step already done start done.
+    pub fn keep_parts(&self, id: i64, step: usize, steps: Vec<String>) -> Result<Option<Doc>> {
+        let Some(mut doc) = self.doc(id)? else { return Ok(None) };
+        if step == 0 || step > doc.plan.steps.len() || steps.is_empty() {
+            return Ok(None);
+        }
+        let done = if doc.done.contains(&step) { (1..=steps.len()).collect() } else { Vec::new() };
+        doc.parts.insert(step, Parts { steps, done });
+        self.save_doc(&doc)?;
+        Ok(Some(doc))
+    }
+
+    fn save_doc(&self, doc: &Doc) -> Result<()> {
+        self.docs_table()?.execute("UPDATE docs SET body = ?1 WHERE id = ?2", params![doc.body(), doc.id])?;
+        Ok(())
+    }
+
+    /// Deletes one for good; false when there was none.
+    pub fn forget_doc(&self, id: i64) -> Result<bool> {
+        let found = self.docs_table()?.execute("DELETE FROM docs WHERE id = ?1", [id])? > 0;
+        if found {
+            // secure_delete has zeroed its pages in the file; this takes their older copies out of the WAL.
+            self.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(found)
+    }
+}
+
+/// `ukoo docs`: the documents kept, newest first, or one of them (d3) as Markdown.
+pub fn command(store: &Store, doc: Option<String>) -> Result<()> {
+    let Some(doc) = doc else {
+        let docs = store.docs()?;
+        if docs.is_empty() {
+            println!("No documents yet. Ask Fren for a plan, and it keeps the one it lays out.");
+        }
+        for doc in docs {
+            println!("  d{:<4} {}  {}  {} · {}", doc.id, doc.made("%-d %b %H:%M"), doc.kind, doc.plan.topic, doc.size());
+        }
+        return Ok(());
+    };
+    let id: i64 = doc.strip_prefix(['d', 'D']).unwrap_or(&doc).parse().with_context(|| format!("expected an id like d3, not {doc}"))?;
+    let kept = store.doc(id)?;
+    ensure!(kept.is_some(), "there's no d{id}");
+    print!("{}", kept.map(|doc| doc.markdown()).unwrap_or_default());
+    Ok(())
+}
+
+fn doc_row(row: &Row) -> rusqlite::Result<Doc> {
+    let body: Value = serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
+    let texts = |value: &Value| -> Vec<String> {
+        value.as_array().map(|items| items.iter().filter_map(|item| item.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    let numbers = |value: &Value| -> Vec<usize> {
+        value.as_array().map(|items| items.iter().filter_map(|item| item.as_u64().map(|n| n as usize)).collect()).unwrap_or_default()
+    };
+    let parts = body["parts"].as_object().map(|parts| {
+        parts
+            .iter()
+            .filter_map(|(step, part)| Some((step.parse().ok()?, Parts { steps: texts(&part["steps"]), done: numbers(&part["done"]) })))
+            .collect()
+    });
+    Ok(Doc {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        plan: LaidOut { topic: row.get(2)?, steps: texts(&body["steps"]), after: body["after"].as_str().unwrap_or_default().into() },
+        made_at: row.get(4)?,
+        done: numbers(&body["done"]),
+        parts: parts.unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::store::MemoryId;
+
+    fn plan(topic: &str) -> LaidOut {
+        LaidOut { topic: topic.into(), steps: vec!["Bake.".into(), "Price.".into(), "Sell.".into()], after: "A guess.".into() }
+    }
+
+    #[test]
+    fn a_plan_is_kept_listed_newest_first_and_forgotten() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let first = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
+        let second = store.keep_plan(talk, &plan("Half marathon"), 300).unwrap();
+        assert_eq!(store.docs().unwrap().iter().map(|doc| doc.id).collect::<Vec<_>>(), [second, first]);
+        assert_eq!(store.doc(first).unwrap().unwrap().plan, plan("Your bakery"));
+        assert!(store.forget_doc(first).unwrap());
+        assert!(!store.forget_doc(first).unwrap(), "gone already");
+        assert_eq!(store.doc(first).unwrap(), None);
+    }
+
+    #[test]
+    fn forgetting_a_conversation_takes_its_plans() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let kept = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
+        store.forget(MemoryId::Conversation(talk)).unwrap();
+        assert_eq!(store.doc(kept).unwrap(), None);
+    }
+
+    #[test]
+    fn a_plan_says_its_size_and_writes_itself_as_markdown() {
+        let doc = Doc { id: 1, kind: PLAN.into(), plan: plan("Your bakery"), made_at: 0, done: Vec::new(), parts: BTreeMap::new() };
+        assert_eq!((doc.size(), doc.next()), ("3 steps".to_string(), Some(1)));
+        assert!(doc.markdown().starts_with("# Your bakery\n\n1. [ ] Bake.\n2. [ ] Price.\n3. [ ] Sell.\n\nA guess.\n\n_"));
+        assert!(doc.made("%-d %B %Y").ends_with("1970"), "{}", doc.made("%-d %B %Y"));
+    }
+
+    #[test]
+    fn a_step_is_ticked_off_and_back_on() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let kept = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
+        assert_eq!(store.tick(kept, 2, None, true).unwrap().unwrap().done, [2]);
+        let ticked = store.tick(kept, 1, None, true).unwrap().unwrap();
+        assert_eq!((ticked.size(), ticked.next()), ("2 of 3 done".to_string(), Some(3)));
+        assert_eq!(store.doc(kept).unwrap().unwrap().done, [1, 2], "kept in memory");
+        assert_eq!(store.tick(kept, 2, None, false).unwrap().unwrap().done, [1]);
+        assert!(store.tick(kept, 4, None, true).unwrap().is_none() && store.tick(kept, 0, None, true).unwrap().is_none(), "no such step");
+        assert!(store.tick(kept + 1, 1, None, true).unwrap().is_none(), "no such plan");
+        assert!(store.doc(kept).unwrap().unwrap().markdown().contains("1. [x] Bake.\n2. [ ] Price."));
+    }
+
+    #[test]
+    fn a_step_and_its_smaller_steps_agree() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let kept = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
+        let parts = vec!["List three breads.".to_string(), "Bake one a day.".to_string()];
+        assert_eq!(store.keep_parts(kept, 1, parts.clone()).unwrap().unwrap().parts[&1], Parts { steps: parts.clone(), done: Vec::new() });
+        assert!(store.tick(kept, 1, Some(1), true).unwrap().unwrap().done.is_empty(), "one of two smaller steps");
+        assert_eq!(store.tick(kept, 1, Some(2), true).unwrap().unwrap().done, [1], "all of them: the step is done");
+        assert!(store.tick(kept, 1, Some(2), false).unwrap().unwrap().done.is_empty());
+        let all = store.tick(kept, 1, None, true).unwrap().unwrap();
+        assert_eq!(all.parts[&1].done, [1, 2], "ticking the step ticks its smaller steps");
+        assert!(
+            store.tick(kept, 1, Some(3), true).unwrap().is_none() && store.tick(kept, 2, Some(1), true).unwrap().is_none(),
+            "no such part"
+        );
+        assert!(store.keep_parts(kept, 4, parts).unwrap().is_none());
+        let markdown = store.doc(kept).unwrap().unwrap().markdown();
+        assert!(markdown.contains("1. [x] Bake.\n   - [x] List three breads.\n   - [x] Bake one a day.\n2. [ ] Price."), "{markdown}");
+    }
+
+    #[test]
+    fn a_memory_without_plans_lists_none() {
+        assert!(Store::in_memory().unwrap().docs().unwrap().is_empty());
+    }
+}

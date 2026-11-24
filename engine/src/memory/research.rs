@@ -21,6 +21,8 @@ use crate::mind::ollama::Client;
 // non-commercial use in a feed reader, so a shipped Ukoo OS needs another source (UKOO-LATER.md, licences).
 const NEWS: &str = "https://www.bing.com/news/search";
 const WINDOWS: [&str; 2] = ["interval=\"7\"", "interval=\"8\""];
+// Fren talks in English: left to itself, the feed mixes in stories in other languages.
+const LANGUAGE: &str = "en";
 const CHOICE_TOKENS: i32 = 16;
 const NOTE_TOKENS: i32 = 300;
 
@@ -255,10 +257,12 @@ async fn read_topic(store: &Store, ollama: &Client, mind: &Mind, lookups: &Looku
     Ok(chosen)
 }
 
-/// The stories Bing's news search has on `words`, from the last day, else the last week: research mode's and a lookup's.
+/// The stories in English Bing's news search has on `words`, from the last day, else the last week: research mode's and a
+/// lookup's.
 pub(crate) async fn search(lookups: &Lookups, words: &str) -> Result<Vec<Story>> {
     for window in WINDOWS {
-        let feed = lookups.news().get(NEWS).query(&[("q", words), ("format", "rss"), ("qft", window)]).send().await?;
+        let feed =
+            lookups.news().get(NEWS).query(&[("q", words), ("format", "rss"), ("qft", window), ("setlang", LANGUAGE)]).send().await?;
         let stories = research::stories(&feed.error_for_status()?.text().await?).map_err(|e| anyhow!("the news feed didn't read: {e}"))?;
         if !stories.is_empty() {
             return Ok(stories);

@@ -62,8 +62,6 @@ const COUNTED: &[&str] = &[
     "points",
     "of",
 ];
-// Sounds a time can be broken up with when it's said: "at uh at twelve twelve sixteen p.m".
-const FILLERS: &[&str] = &["uh", "um", "uhm", "er", "erm"];
 
 const HOURS: [&str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 // A bare "at 2" never means 2 in the morning: said at 22:00, it's 2 pm tomorrow. "2 am" still does.
@@ -193,8 +191,9 @@ fn time_tokens(text: &str) -> Vec<String> {
             tokens.push(raw.to_string());
         }
     }
+    // A time can be broken up with a sound: "at uh at twelve twelve sixteen p.m".
+    tokens.retain(|token| !ukoo_core::text::HESITATIONS.contains(&token.as_str()));
     // A word said twice in a row is a stumble, "twelve twelve sixteen" is 12:16; "ten ten" for 10:10 is lost with it.
-    tokens.retain(|token| !FILLERS.contains(&token.as_str()));
     tokens.dedup();
     tokens
 }

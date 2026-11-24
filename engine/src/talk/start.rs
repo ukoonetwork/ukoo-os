@@ -1,5 +1,5 @@
-//! `ukoo chat` and `ukoo talk` starting: the memory's lock, the face page, a body, sight, the voice and the Mind, until
-//! Fren can hear and answer.
+//! `ukoo chat`, `ukoo talk` and `ukoo serve` starting: the memory's lock, the face page, a body, sight, the voice and the
+//! Mind, until Fren can hear and answer.
 
 use std::fs::File;
 use std::io::Write;
@@ -22,15 +22,28 @@ use crate::audio::speakers::{Speakers, Voices};
 use crate::audio::voices::Voice;
 use crate::body::eyes::{self, Eyes};
 use crate::body::page::{self, FromPage, Page};
+use crate::body::phones;
 use crate::body::rover::{self, Brake, Rover};
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::mind::ollama::{Client, same};
 use crate::mind::{Mind, culture, pick};
-use crate::talk::chat::{Args, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
+use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
 use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face};
 use crate::talk::trace::Trace;
+
+/// How Fren runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// `ukoo chat`: typed, in the terminal or on the face page.
+    Chat,
+    /// `ukoo talk`: by voice too, with the face shown in the Ukoo app or the browser.
+    Talk,
+    /// `ukoo serve`: by voice, for the Ukoo app; the face page on `port`, any free one at 0, behind a token. The first
+    /// line it prints is the page's address.
+    Serve { port: u16 },
+}
 
 /// Where the memory keeps what the last starts took.
 const STARTS: &str = "starts";
@@ -59,23 +72,35 @@ pub(super) struct Up {
     pub(super) seen: Seen,
     pub(super) voices: Voices,
     pub(super) trace: Trace,
+    /// Muted when it last stopped, so it starts muted.
+    pub(super) muted: bool,
 }
 
 /// Starts Fren, showing how long is left as it goes; `launch` is when the program started.
-pub(super) async fn start(
-    store: &Store,
-    ollama: &Client,
-    embedder: &str,
-    db: &Path,
-    args: &Args,
-    voice: bool,
-    launch: Instant,
-) -> Result<Up> {
+pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &Path, args: &Args, how: How, launch: Instant) -> Result<Up> {
+    let voice = how != How::Chat;
     let lock = lock(db)?;
-    let (page, from_page, serving) = match Page::serve().await {
-        Ok((page, from_page)) => (Some(page), Some(from_page), format!("Face: {}", page::URL)),
+    let (port, token) = match how {
+        How::Serve { port } => (port, Some(page::token())),
+        How::Chat | How::Talk => (page::PORT, None),
+    };
+    // A memory from before phones, or one this build can't read, keeps phones out.
+    let phones = store.setting(phones::SETTING)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
+    let (page, from_page, serving) = match Page::serve(port, token, phones).await {
+        Ok((page, from_page)) => {
+            let serving = format!("Face: {}", page.origin());
+            (Some(page), Some(from_page), serving)
+        }
+        // The app shows nothing but the page.
+        Err(e) if matches!(how, How::Serve { .. }) => return Err(e),
         Err(e) => (None, None, format!("No face page: {e:#}")),
     };
+    match (&page, how) {
+        // The app reads the address here, token and all; the notes that follow it go to a log, so they leave it out.
+        (Some(page), How::Serve { .. }) => println!("{}", page.address()),
+        (Some(page), How::Talk) => page.open_soon(),
+        _ => {}
+    }
     let face = page.clone();
     let screen = Screen::new(page, voice);
     // What the start holds decides how long it takes: summaries to write first, and a Mind out of memory to load.
@@ -121,7 +146,8 @@ pub(super) async fn start(
         loading.step(Step::Voice);
     }
     let brake = rover.as_ref().map(Rover::brake);
-    let mut audio = Audio::load(store, db, voice, brake.clone(), &screen).await?;
+    let muted = voice && store.setting(MUTED)?.is_some();
+    let mut audio = Audio::load(store, db, voice, muted, brake.clone(), &screen).await?;
     let can = Abilities { hear: audio.ears.is_some(), see: eyes.is_some(), show: face.is_some() };
     let mut mind = Mind::new(ollama, &model, body, can).await?;
     mind.contract.culture = culture::chosen(store)?;
@@ -143,6 +169,8 @@ pub(super) async fn start(
         voiced: audio.ears.is_some(),
         speed: audio.mouth.as_ref().map(|mouth| mouth.pace()),
         volume: audio.mouth.as_ref().map(|mouth| mouth.volume()),
+        speaks_as: audio.mouth.as_ref().map(|mouth| mouth.voice()),
+        muted,
     };
     status.show(&screen, store)?;
 
@@ -170,7 +198,7 @@ pub(super) async fn start(
         mind.contract.system_prompt(&Zoned::now(), &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?),
         ["hi".to_string()],
     );
-    let history = &seen.messages[contract::history_start(&seen.messages)..];
+    let history = &contract::history(&seen.messages);
     let (warmed, embedded, minds) =
         tokio::join!(mind.warm_up(ollama, &system, history), ollama.embed(embedder, &hi), crate::mind::minds(ollama));
     warmed?;
@@ -205,6 +233,7 @@ pub(super) async fn start(
         seen,
         voices,
         trace,
+        muted,
     })
 }
 
@@ -222,8 +251,9 @@ struct Audio {
 type Learning = JoinHandle<Option<(Vec<f32>, usize)>>;
 
 impl Audio {
-    /// Loads Kokoro to speak and Parakeet to hear when `voice` is on, learning the owner's voice meanwhile.
-    async fn load(store: &Store, db: &Path, voice: bool, brake: Option<Brake>, screen: &Screen) -> Result<Audio> {
+    /// Loads Kokoro to speak and Parakeet to hear when `voice` is on, learning the owner's voice meanwhile. `muted`, the
+    /// voice is silent and the microphone stays closed.
+    async fn load(store: &Store, db: &Path, voice: bool, muted: bool, brake: Option<Brake>, screen: &Screen) -> Result<Audio> {
         if !voice {
             return Ok(Audio::default());
         }
@@ -251,6 +281,7 @@ impl Audio {
                     mouth.set_volume(volume);
                     screen.note(&format!("Speaking at {:.0}% volume, as set before.", mouth.volume() * 100.0));
                 }
+                mouth.mute(muted);
                 Some(Arc::new(mouth))
             }
             Err(e) => {
@@ -260,9 +291,9 @@ impl Audio {
         };
         let owners = db.with_file_name("keywords").join("detector.onnx");
         let (ears, hearing) = match &mouth {
-            Some(mouth) => match Ears::start(&models, mouth.clone(), Some(&owners), brake).await {
+            Some(mouth) => match Ears::start(&models, mouth.clone(), Some(&owners), brake, muted).await {
                 Ok((ears, hearing)) => {
-                    screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone));
+                    screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone.name));
                     if !owners.exists() && ears.hears_its_name.load(Ordering::SeqCst) {
                         screen.note("Its name: the detector for any voice.");
                     }

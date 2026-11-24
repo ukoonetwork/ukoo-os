@@ -21,6 +21,7 @@ use clap::{Parser, Subcommand};
 
 use crate::memory::{recall, vault};
 use crate::mind::ollama::Client;
+use crate::talk::How;
 
 /// Ukoo OS, the robot brain.
 #[derive(Parser)]
@@ -48,6 +49,17 @@ enum Command {
     Chat(talk::chat::Args),
     /// Talk by voice: Fren speaks its replies, and the face page shows the conversation
     Talk(talk::chat::Args),
+    /// Talk by voice in the Ukoo app: the face page on a free port, behind a token made at each start
+    ///
+    /// The first line printed is the page's address. Like `ukoo talk`, it stops when its input closes, so the app that
+    /// starts it holds its input open.
+    Serve {
+        /// The face page's port; any free one when left out
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        #[command(flatten)]
+        args: talk::chat::Args,
+    },
     /// See, search or forget what it remembers
     #[command(subcommand)]
     Memory(memory::cli::Command),
@@ -67,6 +79,8 @@ enum Command {
         #[command(subcommand)]
         change: Option<memory::research::Command>,
     },
+    /// The plans Fren laid out and keeps, newest first; or one of them (d3) as Markdown
+    Docs { doc: Option<String> },
     /// Download and check what Fren needs on this Mac, or say that it's all here
     Setup(setup::Args),
 }
@@ -96,7 +110,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         return setup::run(&ollama, args).await;
     }
     let store = vault::open(&db)?;
-    if matches!(cli.command, Command::Chat(_) | Command::Talk(_)) {
+    if matches!(cli.command, Command::Chat(_) | Command::Talk(_) | Command::Serve { .. }) {
         let unsearchable = recall::ready(&store, &ollama, &cli.embedder).await?;
         if unsearchable > 0 {
             eprintln!(
@@ -105,14 +119,16 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         }
     }
     match cli.command {
-        Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, false, launch).await,
-        Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, true, launch).await,
+        Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Chat, launch).await,
+        Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Talk, launch).await,
+        Command::Serve { port, args } => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Serve { port }, launch).await,
         Command::Memory(_) | Command::Setup(_) => unreachable!("memory and setup returned above"),
         Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
         Command::Culture { culture } => mind::culture::command(&store, culture),
         Command::Web { first } => body::web::command(&store, first),
         Command::Research { change } => memory::research::command(&store, &ollama, change).await,
+        Command::Docs { doc } => memory::docs::command(&store, doc),
     }
 }
 

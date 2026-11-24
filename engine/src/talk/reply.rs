@@ -12,7 +12,7 @@ use ukoo_core::corrections;
 use ukoo_core::flourish::{self, Directions, Flourish, Flourishes};
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    GOING_IN_CIRCLES, JUMPED_IN_WITHIN, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
+    GOING_IN_CIRCLES, JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
     said_in, sentences,
 };
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
@@ -20,19 +20,20 @@ use ukoo_core::research::promises_news;
 use ukoo_core::skills::{
     ShowKind, Skill, Switch, THE_CAMP, asks_a_question, asks_for_a_drawing, asks_for_a_sketch, moves, nowhere, tidy_sketch,
 };
+use ukoo_core::steps::{self, Gist, ON_SCREEN};
 use ukoo_protocol::{Card, Shows, ToClient};
 
 use crate::audio::clauses::Clauses;
 use crate::audio::mouth::Mouth;
-use crate::body::guardian::{self, Claim};
-use crate::body::page;
+use crate::body::guardian::{self, Claim, Misstated};
 use crate::memory::speech;
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Ruled};
 use crate::mind::Reply;
 use crate::talk::act::{self, Effects};
-use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, remembered};
-use crate::talk::chatty;
+use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, profile, remembered};
+use crate::talk::chatty::{self, OWNER_NAME};
+use crate::talk::docs;
 use crate::talk::lookup::{Looked, answer_note, look_up, promises_a_lookup};
 use crate::talk::notes::{Under, Words, under_their_words};
 use crate::talk::screen::{Screen, clock, paced};
@@ -45,7 +46,7 @@ const CANT_DRAW: &str = "Actually, I can't draw pictures, only sketch what we've
 /// One exchange: `said` is what the person said, and `line` the line Fren started that this answers, if any.
 pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, line: Option<Started>, chatty: bool) -> Result<Chose> {
     let Parts { store, ollama, mind, rover, eyes, lookups, mouth, embedder, screen, trace, .. } = parts;
-    let (start, sound, unsure, said) = (said.start, said.sound.as_deref(), &said.unsure, said.text.trim());
+    let (start, sound, unsure, by, said) = (said.start, said.sound.as_deref(), &said.unsure, said.by.clone(), said.text.trim());
     let nudged = line.as_ref().and_then(|line| line.plan);
     let now = Zoned::now();
     let at = now.timestamp().as_second();
@@ -104,6 +105,19 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         read_ahead(parts, seen, &now)?;
         return Ok(Chose { asked: last.trim_end().ends_with('?'), ..Chose::default() });
     }
+    // An introduction, or a guest asking what Fren knows of them, gets the engine's answer, not the Mind's guesses.
+    if let Some(who) = &by
+        && let Some(line) = who.answer(said)
+    {
+        say_line(parts, &line, false);
+        store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &line, None)?;
+        let owner = store.setting(OWNER_NAME)?;
+        seen.messages.push(Message::user(contract::message(&who.said(said, owner.as_deref()), &[], None)));
+        seen.messages.push(Message::assistant(json!({ "say": line, "do": [] }).to_string()));
+        seen.in_company = true;
+        read_ahead(parts, seen, &now)?;
+        return Ok(Chose { asked: true, ..Chose::default() });
+    }
     let whole = earlier.map(|earlier| format!("{earlier} {said}"));
     let said = whole.as_deref().unwrap_or(said);
     // Told what they meant, the Mind reads their ask and the correction as one turn, without its reply to the misheard
@@ -115,16 +129,25 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     }
 
     // The engine's own checks go by the correction alone, so a lookup of the misheard words isn't run again.
-    let words = Words { said, unsure, now: &now, conversation, opens, nudged, chatty };
-    let Under { recall, notes, follows, offered, looked_up } = under_their_words(parts, seen, words).await?;
+    let words = Words { said, unsure, now: &now, conversation, opens, nudged, chatty, in_company: by.is_some() };
+    let Under { recall, mut notes, follows, offered, looked_up, planned, smaller } = under_their_words(parts, seen, words).await?;
     let said = redone.as_deref().unwrap_or(said);
+    let owner = store.setting(OWNER_NAME)?;
+    let remembered = &recall.lines;
+    let tagged = match &by {
+        Some(who) => {
+            notes.extend(who.notes(owner.as_deref()));
+            who.said(said, owner.as_deref())
+        }
+        None => said.to_string(),
+    };
+    seen.in_company = by.is_some();
     let asked_last = asked_in_a_row(&seen.messages) > 0;
-    let asked = Message::user(contract::message(said, &recall.lines, (!notes.is_empty()).then(|| notes.join("\n")).as_deref()));
-    let kept = Message::user(contract::message(said, &recall.lines, None));
+    let asked = Message::user(contract::message(&tagged, remembered, (!notes.is_empty()).then(|| notes.join("\n")).as_deref()));
+    let kept = Message::user(contract::message(&tagged, remembered, None));
     let mut messages =
-        vec![Message::system(mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?))];
-    let from = contract::history_start(&seen.messages);
-    messages.extend_from_slice(&seen.messages[from..]);
+        vec![Message::system(mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?))];
+    messages.extend(contract::history(&seen.messages));
     messages.push(asked);
 
     // Chatty mode asks back the way the reference speaker does, a question straight after a question included.
@@ -135,7 +158,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     screen.ukoo();
     seen.flourishes.reply();
     let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
-    let Some((mut reply, played)) = speak(parts, &messages, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+    let Some((mut reply, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
         return talked_over(parts, seen, conversation, kept, &[]);
     };
     screen.end_reply();
@@ -148,10 +171,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         screen.note("It was about to say that again: asked for something new.");
         let noted = [notes.as_slice(), &[contract::SAID_IT_ALREADY.to_string()]].concat().join("\n");
         messages.pop();
-        messages.push(Message::user(contract::message(said, &recall.lines, Some(&noted))));
+        messages.push(Message::user(contract::message(&tagged, remembered, Some(&noted))));
         screen.ukoo();
         let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
-        let Some((again, played)) = speak(parts, &messages, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+        let Some((again, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
             return talked_over(parts, seen, conversation, kept, &[]);
         };
         screen.end_reply();
@@ -168,6 +191,31 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     }
 
     let mut changed = keep_its_word(parts, &messages, &mut reply, start, looked_up.is_some()).await?;
+    // Said already, so it corrects itself after: a lookup the correction chooses runs below like any other.
+    if let Some(misstated) = guardian::misstates(&reply.say, &mind.contract.offered()) {
+        let note = match misstated {
+            Misstated::Denies(plainly) => {
+                screen.note(&format!("Said it can't, but it can {plainly}: asked to correct itself."));
+                contract::can_after_all(plainly)
+            }
+            Misstated::Promises => {
+                screen.note("Promised what none of its skills does: asked to correct itself.");
+                contract::cant_promise()
+            }
+        };
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        let wrong = reply.say.trim().to_string();
+        let acts = !guardian::asks_about_itself(said);
+        if !answer_again(parts, seen, &mut messages, &mut reply, note, (guarded, start), |_| acts).await? {
+            return talked_over(parts, seen, conversation, kept, &reply.actions);
+        }
+        // History and memory keep only the correction: a refusal left there made the 4B refuse again (5/8 vs 8/8).
+        if let Some(corrected) = reply.say.strip_prefix(&wrong).map(str::trim).filter(|corrected| !corrected.is_empty()) {
+            reply.say = corrected.to_string();
+            reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        }
+        changed = true;
+    }
     // After a lookup the answer is what was found: the camera's look, a picture nobody asked for, a rule, and another
     // lookup, go.
     if looked_up.is_some() {
@@ -281,6 +329,13 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     };
     let actions = (!reply.actions.is_empty()).then(|| serde_json::to_string(&reply.actions)).transpose()?;
     store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &reply.say, actions.as_deref())?;
+    // Laid out as asked, the plan is kept and put on the page, where a chip on this line opens it again.
+    if let Some(plan) = steps::laid_out(&reply.say).filter(|_| planned) {
+        seen.plan = Some(docs::keep(store, screen, conversation, plan, Timestamp::now().as_second())?);
+    }
+    if let (Some((plan, step)), Some(parts)) = (smaller, steps::laid_out(&reply.say)) {
+        docs::keep_parts(store, screen, plan, step, parts)?;
+    }
     seen.messages.push(kept);
     seen.messages.push(Message::assistant(raw));
     if looked.is_some() {
@@ -345,6 +400,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     trace.turn(&json!({
         "at": at,
         "conversation": conversation,
+        "mind": mind.contract.model,
         "heard": if sound.is_some() { "voice" } else { "typed" },
         "recall_ms": recall.took.as_millis() as u64,
         "recalled": recall.ids().iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -378,6 +434,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
 async fn speak(
     parts: Parts<'_>,
     messages: &[Message],
+    theirs: &str,
     start: Instant,
     asking: &mut NoSecondQuestion,
     repeating: &mut NoRepeat,
@@ -385,8 +442,12 @@ async fn speak(
 ) -> Result<Option<(Reply, Option<Flourish>)>> {
     let Parts { ollama, mind, mouth, screen, .. } = parts;
     let (mut clauses, mut directions, mut played) = (Clauses::default(), Directions::default(), None);
+    // Asked for a plan or a step's smaller steps with the page open, the voice says them up to the second and the page shows
+    // the rest.
+    let mut gist = (screen.watched() && messages.last().is_some_and(|m| steps::lays_out(&m.content))).then(Gist::default);
     // A phone number goes out only if the Mind was given it.
     let mut numbers = NoMadeUpNumber::new(Given::from(messages));
+    let mut echo = NoEcho::new(theirs);
     let reply = mind.reply(ollama, messages, start, |piece| {
         let words = directions.push(piece, &mut |flourish| {
             let plays = flourishes.allow(Instant::now());
@@ -395,7 +456,7 @@ async fn speak(
             }
             plays
         });
-        deliver(&repeating.push(&numbers.push(&asking.push(&words))), screen, mouth, &mut clauses);
+        deliver(&repeating.push(&numbers.push(&asking.push(&echo.push(&words)))), screen, mouth, &mut clauses, gist.as_mut());
     });
     // Talked over mid-reply, the Mind stops writing: dropping the stream ends the request.
     let mut reply = match mouth {
@@ -409,7 +470,8 @@ async fn speak(
         }
         None => reply.await?,
     };
-    let mut rest = repeating.push(&numbers.push(&asking.push(&directions.finish())));
+    let mut rest = repeating.push(&numbers.push(&asking.push(&echo.push(&directions.finish()))));
+    rest.push_str(&repeating.push(&numbers.push(&asking.push(&echo.finish().unwrap_or_default()))));
     rest.push_str(&repeating.push(&numbers.push(&asking.finish().unwrap_or_default())));
     rest.push_str(&repeating.push(&numbers.finish().unwrap_or_default()));
     rest.push_str(&repeating.finish().unwrap_or_default());
@@ -417,21 +479,37 @@ async fn speak(
     if not_given {
         rest.push_str(numbers::NOT_GIVEN);
     }
-    deliver(&rest, screen, mouth, &mut clauses);
+    deliver(&rest, screen, mouth, &mut clauses, gist.as_mut());
+    let left = match (gist.as_mut(), mouth) {
+        (Some(gist), Some(mouth)) => {
+            let (rest, left) = gist.finish();
+            clauses.push(&rest).iter().for_each(|clause| mouth.say(clause));
+            left
+        }
+        _ => false,
+    };
     if let (Some(mouth), Some(rest)) = (mouth, clauses.finish()) {
         mouth.say(&rest);
     }
-    // Memory and the history keep what was said, so the made-up number isn't seen and copied.
-    if numbers.changed {
+    if let Some(mouth) = mouth.filter(|_| left) {
+        mouth.say(ON_SCREEN);
+    }
+    // Memory and the history keep what was said, so a made-up number, or their words said back, isn't seen and copied.
+    if numbers.changed || echo.dropped {
         reply.say = if not_given { numbers::NOT_GIVEN.to_string() } else { repeating.said.trim().to_string() };
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+    }
+    if echo.dropped && reply.say.is_empty() {
+        screen.note("It was only going to say your words back, so it said nothing.");
+    } else if echo.dropped && std::env::var_os("UKOO_TRACE").is_some() {
+        screen.note("trace: left off their words, said back at the start");
     }
     Ok(Some((reply, played)))
 }
 
-/// Words on their way to the screen and the voice. A laugh's or a sigh's mark plays its sound there, after the words
-/// written before it, even mid-clause.
-fn deliver(out: &str, screen: &Screen, mouth: Option<&Mouth>, clauses: &mut Clauses) {
+/// Words on their way to the screen and the voice, which says only a plan's `gist` when it has one. A laugh's or a sigh's
+/// mark plays its sound there, after the words written before it, even mid-clause.
+fn deliver(out: &str, screen: &Screen, mouth: Option<&Mouth>, clauses: &mut Clauses, mut gist: Option<&mut Gist>) {
     let mut rest = out;
     while !rest.is_empty() {
         let next = rest.char_indices().find_map(|(at, c)| Flourish::of_mark(c).map(|flourish| (at, c.len_utf8(), flourish)));
@@ -439,7 +517,8 @@ fn deliver(out: &str, screen: &Screen, mouth: Option<&Mouth>, clauses: &mut Clau
         if !words.is_empty() {
             screen.piece(words);
             if let Some(mouth) = mouth {
-                clauses.push(words).iter().for_each(|clause| mouth.say(clause));
+                let spoken = gist.as_deref_mut().map_or_else(|| words.to_string(), |gist| gist.push(words));
+                clauses.push(&spoken).iter().for_each(|clause| mouth.say(clause));
             }
         }
         let Some((at, len, flourish)) = next else { break };
@@ -481,7 +560,7 @@ fn sketch(parts: Parts<'_>, reply: &mut Reply, at: usize, asked: bool, drawing: 
     let changed = (&tidied_topic, &tidied_ideas) != (topic, ideas);
     let screen = parts.screen;
     if !screen.watched() {
-        screen.note(&format!("Nothing has the face page open to show it on: {}", page::URL));
+        screen.note(&format!("Nothing has the face page open to show it on: {}", screen.face()));
     }
     let caption = format!("{} ideas from this talk", tidied_ideas.len());
     let shows = Shows::Sketch { topic: tidied_topic.clone(), ideas: tidied_ideas.clone() };
@@ -525,7 +604,7 @@ pub(super) async fn show(parts: Parts<'_>, kind: ShowKind, query: Option<&str>) 
         (ShowKind::Image, None, _) => return Err("A picture of what?".into()),
     };
     if !screen.watched() {
-        screen.note(&format!("Nothing has the face page open to show it on: {}", page::URL));
+        screen.note(&format!("Nothing has the face page open to show it on: {}", screen.face()));
     }
     let places = matches!(card.shows, Shows::Places { .. });
     let shown = screen.show(card);
@@ -564,7 +643,8 @@ async fn answer_again(
     screen.ukoo();
     let mut asking = NoSecondQuestion::new(guarded);
     let mut repeating = NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat());
-    let Some((mut answer, played)) = speak(parts, messages, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+    // The reply's first part already answered their words, so this part isn't checked for them.
+    let Some((mut answer, played)) = speak(parts, messages, "", start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
         return Ok(false);
     };
     screen.end_reply();
@@ -741,10 +821,9 @@ pub(super) fn keep_what_was_said(store: &Store, seen: &mut Seen, mouth: &Mouth) 
 /// Has Ollama read the next reply's prompt now, while they talk, so the reply reads only what's new. After every turn:
 /// qwen3's template marks only the newest line "/no_think", so the next prompt stops matching the last one at that line.
 pub(super) fn read_ahead(parts: Parts<'_>, seen: &Seen, now: &Zoned) -> Result<()> {
-    let from = contract::history_start(&seen.messages);
     let Parts { store, ollama, mind, .. } = parts;
-    let system = mind.contract.system_prompt(now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-    let (model, messages, opts) = mind.read_ahead(system, &seen.messages[from..]);
+    let system = mind.contract.system_prompt(now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
+    let (model, messages, opts) = mind.read_ahead(system, &contract::history(&seen.messages));
     let ollama = ollama.clone();
     tokio::spawn(async move { ollama.chat(&model, &messages, &opts, |_| {}).await.ok() });
     Ok(())

@@ -10,3 +10,7 @@ __pycache__/
 
 # What cargo builds, for every crate: gigabytes, made again by any build.
 /target/
+
+# The Ukoo app's copy of the engine, made by ./pack.sh app, and the schemas Tauri's build writes.
+/app/binaries/
+/app/gen/

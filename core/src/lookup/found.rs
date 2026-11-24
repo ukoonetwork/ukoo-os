@@ -1,6 +1,8 @@
 //! What a lookup found, and what the Mind reads of it: the note under their words, what rides with the next turns, and
 //! more of the page when they ask for it (contract v2.27; pages from the web since v2.33).
 
+use std::collections::BTreeSet;
+
 use crate::text::cut;
 
 // About 60 tokens of the Mind's 4,096 a story; Bing's summaries ran near 170 characters on 14 Nov.
@@ -40,7 +42,7 @@ pub struct WebPage {
 }
 
 /// What a lookup found: the opening of the best Wikipedia page, the top stories in the news, and the top pages on the web.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
     pub page: Option<Page>,
     pub news: Vec<Headline>,
@@ -56,6 +58,41 @@ impl Found {
             .or_else(|| self.web.first().map(|page| page.link.as_str()))
             .or_else(|| self.news.first().map(|story| story.link.as_str()))
             .unwrap_or_default()
+    }
+
+    /// The link of the one thing found that `said` tells of: the one whose own words (that nothing else found has, nor
+    /// `query`) it uses most, at least two of them. After lookups of what's new on 22 Nov, the 4B told of something
+    /// other than `link`'s page in 29 of 36 replies.
+    pub fn told(&self, query: &str, said: &str) -> Option<&str> {
+        let each = self.each();
+        let words: Vec<BTreeSet<String>> = each.iter().map(|(text, _)| telling(text)).collect();
+        let (asked, said) = (telling(query), telling(said));
+        let own = |i: usize| {
+            words[i]
+                .iter()
+                .filter(|word| said.contains(*word) && !asked.contains(*word))
+                .filter(|word| words.iter().enumerate().all(|(j, other)| j == i || !other.contains(*word)))
+                .count()
+        };
+        let counts: Vec<usize> = (0..each.len()).map(own).collect();
+        let most = counts.iter().copied().max().filter(|&most| most >= TOLD_WORDS)?;
+        let mut top = (0..counts.len()).filter(|&i| counts[i] == most);
+        match (top.next(), top.next()) {
+            (Some(i), None) => Some(each[i].1),
+            _ => None,
+        }
+    }
+
+    /// Each thing found, with the words of it the note gives the Mind, and its link.
+    fn each(&self) -> Vec<(String, &str)> {
+        let page = self.page.iter().map(|page| (format!("{} {}", page.title, page.intro), page.link.as_str()));
+        let news = self
+            .news
+            .iter()
+            .map(|story| (format!("{} {} {}", story.title, story.source, cut(&story.summary, SUMMARY_CHARS)), story.link.as_str()));
+        let web =
+            self.web.iter().map(|page| (format!("{} {} {}", page.title, page.site, cut(&page.excerpt, WEB_CHARS)), page.link.as_str()));
+        page.chain(news).chain(web).collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -95,6 +132,14 @@ impl Found {
         }
         lines.join(" ")
     }
+}
+
+// One word in common can be chance.
+const TOLD_WORDS: usize = 2;
+
+/// The words that can tell one thing found from another: four letters or more, lowercase.
+fn telling(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() >= 4).map(str::to_lowercase).collect()
 }
 
 /// Where and when something came out, " (Example News, 12 November 2026)", or nothing when neither is known.
@@ -333,9 +378,51 @@ mod tests {
         let long = read_on("bees", &"Bees make honey. ".repeat(200));
         assert!(long.len() < READ_ON_CHARS + 600 && long.contains("honey…\" Tell"), "cut, and said so: {long}");
         assert!(read_on_failed("bees").contains("wouldn't open, so you know no more than you've told them"));
-        let mut raised = crate::research::Raised::looked_up("bees", "https://example.com/bees", String::new());
+        let found = Found { web: vec![honey("")], ..Found::default() };
+        let mut raised = crate::research::Raised::looked_up("bees", found, String::new());
         assert!(raised.just_told(), "the turn after it was found");
         raised.this_turn();
         assert!(!raised.just_told() && raised.fresh(), "a turn later it still rides, but more isn't about it");
+    }
+
+    fn mars() -> Found {
+        let story = |title: &str, summary: &str, link: &str| Headline {
+            title: title.into(),
+            source: "Example News".into(),
+            day: "22 November 2026".into(),
+            summary: summary.into(),
+            link: link.into(),
+        };
+        Found {
+            page: None,
+            news: vec![
+                story("Rover spots chip-shaped rocks on Mars", "Scientists are puzzled by thin curled rocks.", "https://example.com/chips"),
+                story("A Mars lander passes its last engine test", "The lander fired for 40 seconds.", "https://example.com/lander"),
+            ],
+            web: vec![WebPage {
+                title: "Every mission to Mars ever".into(),
+                site: "example.org".into(),
+                day: String::new(),
+                excerpt: "Perseverance is NASA's newest rover.".into(),
+                link: "https://example.org/missions".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn tells_which_thing_found_was_told_of() {
+        let (found, query) = (mars(), "the Mars missions");
+        assert_eq!(found.told(query, "Scientists are puzzled by thin curled rocks the rover spotted."), Some("https://example.com/chips"));
+        assert_eq!(found.told(query, "A lander fired its engine for 40 seconds in its last test."), Some("https://example.com/lander"));
+        assert_eq!(
+            found.told(query, "Perseverance is NASA's newest rover, from a list of every mission."),
+            Some("https://example.org/missions")
+        );
+        assert_eq!(found.told(query, "There's a lot going on with the Mars missions."), None, "only what was asked");
+        assert_eq!(found.told(query, "Something about rocks."), None, "one word can be chance");
+        assert_eq!(found.told(query, "Curled rocks, and a lander's engine."), None, "two things, as much of each");
+        let raised = crate::research::Raised::looked_up(query, found, String::new());
+        assert_eq!(raised.page(""), "https://example.org/missions", "nothing told of it yet: the web's first page");
+        assert_eq!(raised.page("A lander fired its engine for 40 seconds in its last test."), "https://example.com/lander");
     }
 }

@@ -35,6 +35,10 @@ const SMALL: &[&str] = &[
     "did", "got", "too", "can", "all", "any", "now", "told", "noted", "asked",
 ];
 
+/// The sounds people make while they look for the next word: a line ending on one isn't finished, and one said alone
+/// isn't a turn.
+pub const HESITATIONS: &[&str] = &["uh", "um", "uhm", "er", "erm", "ehm", "öhm"];
+
 /// Whether two pieces say the same: at least three words in common, most of the shorter one's. A fact and the summary
 /// sentence it came from are seldom word for word ("likes beans, chapati…", "listed … beans, chapati…").
 pub fn same(a: &str, b: &str) -> bool {

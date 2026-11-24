@@ -1,9 +1,11 @@
-//! How a reply's words come out: no second question in a row, nothing said twice, a cut reply ending in "…".
+//! How a reply's words come out: not opening with their words said back, no second question in a row, nothing said
+//! twice, a cut reply ending in "…".
 
 use serde_json::Value;
 
 use crate::Message;
 use crate::flourish;
+use crate::steps;
 use crate::text;
 
 /// How many of Fren's last lines in a row ended on a question.
@@ -25,6 +27,80 @@ pub fn minimal(line: &str) -> bool {
     line.split_whitespace().filter(|word| *word != "(laughs)").count() <= 3 && !line.contains('?')
 }
 
+// How a line starts when it asks Fren for something: "Give me…", "Can you…", "I want you to…".
+const ASKING: &[&str] = &[
+    "give me",
+    "tell me",
+    "show me",
+    "teach me",
+    "find me",
+    "get me",
+    "make me",
+    "write me",
+    "read me",
+    "send me",
+    "help me",
+    "explain",
+    "describe",
+    "list",
+    "make",
+    "create",
+    "write",
+    "draw",
+    "build",
+    "find",
+    "look up",
+    "search",
+    "check",
+    "compare",
+    "summarize",
+    "summarise",
+    "recommend",
+    "suggest",
+    "translate",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "i want you to",
+    "i need you to",
+    "i'd like you to",
+    "please",
+];
+
+// Words before a request that leave it one: "So, give me…", "Okay Fren, tell me…".
+const BEFORE_ASKING: &[&str] =
+    &["so", "okay", "ok", "well", "um", "uh", "hey", "fren", "alright", "right", "now", "yeah", "yes", "oh", "just"];
+
+// A question typed without its "?": "what does it take…" opens on a question word and then one of AFTER_ASKING, where
+// "what I did yesterday…" and "when we got there…" tell something.
+const QUESTION_WORDS: &[&str] = &["what", "how", "why", "who", "when", "where", "which"];
+const AFTER_ASKING: &[&str] = &[
+    "do", "does", "did", "is", "are", "was", "were", "can", "could", "should", "would", "will", "has", "have", "if", "about", "much",
+    "many", "long", "far", "often", "old", "come", "kind", "one", "of",
+];
+// The same from its other end: "should I learn C first…", "is there a faster way…".
+const ASKING_FIRST: &[&str] = &["do", "does", "did", "is", "are", "was", "were", "should", "can", "could", "would", "will", "has", "have"];
+const ASKED_OF: &[&str] = &["i", "you", "we", "they", "he", "she", "it", "there", "this", "that", "anyone", "anybody", "someone"];
+
+/// Whether a line asks Fren for something, by how it starts: someone asking isn't in the middle of telling.
+pub fn asks(line: &str) -> bool {
+    let words = text::words(line);
+    let start = words.iter().position(|word| !BEFORE_ASKING.contains(&word.lower.as_str())).unwrap_or(words.len());
+    let rest: Vec<&str> = words[start..].iter().map(|word| word.lower.as_str()).collect();
+    let spaced = format!(" {} ", rest.join(" "));
+    ASKING.iter().any(|asking| spaced.starts_with(&format!(" {asking} "))) || opens_a_question(&rest)
+}
+
+/// Whether the words open the way a question does, whatever they end on.
+fn opens_a_question(words: &[&str]) -> bool {
+    let (Some(first), Some(second)) = (words.first(), words.get(1)) else { return false };
+    let shortened = first.split_once('\'').is_some_and(|(word, _)| QUESTION_WORDS.contains(&word));
+    shortened
+        || (QUESTION_WORDS.contains(first) && AFTER_ASKING.contains(second))
+        || (ASKING_FIRST.contains(first) && ASKED_OF.contains(second))
+}
+
 /// How many of Fren's last lines in a row `holds` is true of.
 fn in_a_row(messages: &[Message], holds: impl Fn(&str) -> bool) -> usize {
     messages
@@ -43,11 +119,13 @@ pub fn says_again(history: &[Message], line: &str) -> bool {
     })
 }
 
-/// What Fren says of `text` written whole, after saying `before`: a closing question straight after one is left off,
-/// and so is a later sentence it said already. A stage direction at its start goes too: only replies laugh or sigh.
-pub fn spoken(text: &str, asked_last: bool, before: &[String]) -> String {
-    let (mut asking, mut repeating) = (NoSecondQuestion::new(asked_last), NoRepeat::new(before.to_vec()));
-    let mut said = repeating.push(&asking.push(&flourish::words(text)));
+/// What Fren says of `text` written whole in answer to `theirs`, after saying `before`: their words said back at its
+/// start are left off, so is a closing question straight after one, and so is a later sentence it said already. A stage
+/// direction at its start goes too: only replies laugh or sigh.
+pub fn spoken(text: &str, theirs: &str, asked_last: bool, before: &[String]) -> String {
+    let (mut echo, mut asking, mut repeating) = (NoEcho::new(theirs), NoSecondQuestion::new(asked_last), NoRepeat::new(before.to_vec()));
+    let mut said = repeating.push(&asking.push(&echo.push(&flourish::words(text))));
+    said.push_str(&repeating.push(&asking.push(&echo.finish().unwrap_or_default())));
     said.push_str(&repeating.push(&asking.finish().unwrap_or_default()));
     said.push_str(&repeating.finish().unwrap_or_default());
     said.trim().to_string()
@@ -55,7 +133,7 @@ pub fn spoken(text: &str, asked_last: bool, before: &[String]) -> String {
 
 /// After a question a beat gives room: a closing question is left off, and a beat that still asks anything isn't said.
 pub fn giving_room(beat: &str, asked: bool) -> Option<String> {
-    let said = spoken(beat, asked, &[]);
+    let said = spoken(beat, "", asked, &[]);
     let nothing_left = said.is_empty() || (asked && said.contains('?'));
     (!nothing_left).then_some(said)
 }
@@ -236,6 +314,94 @@ impl NoRepeat {
     }
 }
 
+/// Leaves out the start of a reply that only says their words back: Once, the 4B opened reply after reply
+/// with the line it was answering ("It's doing a lot of work. That's a good sign…"), once with nothing else, and each
+/// one in the history made the next likelier. An opening sentence of LIKE_BEFORE words or more that is one of theirs
+/// word for word goes, and the next one is checked the same way. A statement of theirs asked back stays ("Kiambu?
+/// That's close to Nairobi."), and so does a shorter echo, mostly a hello returned. The reply waits only while its
+/// words so far could still be theirs.
+pub struct NoEcho {
+    theirs: Vec<Sentence>,
+    held: String,
+    /// Past the opening, where everything goes as it comes.
+    through: bool,
+    pub dropped: bool,
+}
+
+/// A sentence as an echo is told: its words in lower case, and whether it asks.
+struct Sentence {
+    words: Vec<String>,
+    asks: bool,
+}
+
+impl Sentence {
+    fn of(text: &str) -> Self {
+        let words = text::words(text).into_iter().map(|word| word.lower).collect();
+        let asks = text.trim_end().trim_end_matches(['"', '\'', ')', '’', '”']).ends_with('?');
+        Self { words, asks }
+    }
+}
+
+impl NoEcho {
+    /// For a reply to `theirs`; with none of their sentences long enough to count, nothing is ever held.
+    pub fn new(theirs: &str) -> Self {
+        let theirs: Vec<Sentence> = sentences(theirs)
+            .iter()
+            .map(|sentence| Sentence::of(sentence))
+            .filter(|sentence| sentence.words.len() >= LIKE_BEFORE)
+            .collect();
+        Self { through: theirs.is_empty(), theirs, held: String::new(), dropped: false }
+    }
+
+    /// What of the reply can go out now.
+    pub fn push(&mut self, piece: &str) -> String {
+        if self.through {
+            return piece.to_string();
+        }
+        self.held.push_str(piece);
+        while let Some(end) = sentence_end(&self.held) {
+            if !self.echoes(&self.held[..end]) {
+                return self.let_through();
+            }
+            self.held.drain(..end);
+            self.dropped = true;
+        }
+        if self.could_be_theirs() { String::new() } else { self.let_through() }
+    }
+
+    /// The rest, once the reply is complete: nothing when all of it was theirs.
+    pub fn finish(&mut self) -> Option<String> {
+        if !self.through && self.echoes(&self.held) {
+            self.held.clear();
+            self.dropped = true;
+        }
+        let rest = self.let_through();
+        (!rest.is_empty()).then_some(rest)
+    }
+
+    fn let_through(&mut self) -> String {
+        self.through = true;
+        std::mem::take(&mut self.held)
+    }
+
+    fn echoes(&self, sentence: &str) -> bool {
+        let mine = Sentence::of(sentence);
+        mine.words.len() >= LIKE_BEFORE && self.theirs.iter().any(|theirs| theirs.words == mine.words && (theirs.asks || !mine.asks))
+    }
+
+    /// Whether the whole words held so far begin one of their sentences.
+    fn could_be_theirs(&self) -> bool {
+        // A word the next piece may still go on.
+        let whole = if self.held.ends_with(char::is_whitespace) {
+            self.held.as_str()
+        } else {
+            self.held.rsplit_once(char::is_whitespace).map_or("", |(done, _)| done)
+        };
+        let mine = Sentence::of(whole).words;
+        self.theirs.iter().any(|theirs| theirs.words.starts_with(&mine))
+    }
+}
+
 /// A sentence's first LIKE_BEFORE words as they're compared for a repeat: lower case, without the punctuation around them.
 fn first_words(text: &str) -> Vec<String> {
     text.split_whitespace()
@@ -280,11 +446,21 @@ pub fn sentences(text: &str) -> Vec<String> {
     all
 }
 
-/// The sentences Fren said in `messages`.
+/// What Fren said last in `messages`, or nothing.
+pub fn said_last(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == "assistant")
+        .find_map(|m| serde_json::from_str::<Value>(&m.content).ok()?.get("say")?.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// The sentences Fren said in `messages`, but for its lists of steps: asked about a step, it says it again.
 pub fn said_in(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
-        .filter(|m| m.role == "assistant")
+        .filter(|m| m.role == "assistant" && !steps::lists_steps(m))
         .filter_map(|m| serde_json::from_str::<Value>(&m.content).ok()?.get("say")?.as_str().map(sentences))
         .flatten()
         .collect()
@@ -371,6 +547,56 @@ mod tests {
     }
 
     #[test]
+    fn a_request_is_told_by_how_it_starts() {
+        assert!(asks("give me some hard facts about tech that will blow my mind"));
+        assert!(asks("Okay Fren, tell me the three biggest risks of opening a bakery in a small town"));
+        assert!(asks("So can you walk me through how the inverter on a home solar system works"));
+        assert!(!asks("So I went to the market this morning and the guy tried to charge me double for tomatoes"));
+        assert!(!asks("My sister wants me to help her move this weekend but I already promised to go to the match"));
+        // Typed on 24 Nov with no "?": told to just react, the Mind answered "Yeah.".
+        assert!(asks("what does it take for me to be a badass rust systems engineer"));
+        assert!(asks("So how long would it take me to learn enough Rust to write a small operating system"));
+        assert!(asks("what's the fastest way for someone like me to get good at systems programming"));
+        assert!(asks("should I learn C first or go straight into Rust if I want to write drivers"));
+        assert!(!asks("What I did yesterday was walk all the way to the market and back with no shoes"));
+        assert!(!asks("When we got there the whole place was shut and nobody could tell us why at all"));
+        assert!(!asks("Did the laundry this morning and then the power went out for the rest of the day"));
+    }
+
+    #[test]
+    fn its_lists_of_steps_can_be_said_again() {
+        let line = |say: &str| Message::assistant(json!({ "say": say, "do": [] }).to_string());
+        let messages = [line("Nice one."), line("For the bakery: 1. Bake three recipes. 2. Price them. 3. Find a stall.")];
+        assert_eq!(said_in(&messages), ["Nice one."]);
+    }
+
+    #[test]
+    fn leaves_out_their_words_said_back() {
+        let run = |theirs: &str, pieces: &[&str]| {
+            let mut echo = NoEcho::new(theirs);
+            let mut out: Vec<String> = pieces.iter().map(|piece| echo.push(piece)).collect();
+            out.push(echo.finish().unwrap_or_default());
+            (out, echo.dropped)
+        };
+        // the line it answered came back at the start of reply after reply.
+        let (out, dropped) = run("It's doing a lot of work.", &["It's do", "ing a lot of wo", "rk. That's a good", " sign."]);
+        assert_eq!((out.concat(), dropped), ("That's a good sign.".to_string(), true));
+        let line = "Kofi is the one who introduced us. Kofi, you still with us?";
+        assert_eq!(run(line, &[line]), (vec![String::new(), String::new()], true), "all of it theirs, nothing is said");
+        let (out, _) = run("Kofi, the drone's LEDs are", &["Kofi, the drone's LEDs are… wait, did you mean the LEDs?"]);
+        assert_eq!(out.concat(), "wait, did you mean the LEDs?", "an unfinished line said back");
+        // Asked back, a statement of theirs stays, and so does an echo too short to count, mostly a hello returned.
+        let asked = "Atoms floating in a vacuum? That sounds like a quantum computer.";
+        assert_eq!(run("Atoms floating in a vacuum.", &[asked]), (vec![asked.to_string(), String::new()], false));
+        assert_eq!(run("Hi, bro.", &["Hi, bro! "]).0[0], "Hi, bro! ", "after a line too short to count, nothing waits");
+        let later = "Sounds busy. It's doing a lot of work.";
+        assert_eq!(run("It's doing a lot of work.", &[later]).0.concat(), later, "only the opening is checked");
+        // A reply that starts like their line goes out at the first word that isn't theirs.
+        assert_eq!(run("I think so.", &["I think", " you're", " right."]).0, ["", "", "I think you're right.", ""]);
+        assert_eq!(spoken("It's doing a lot of work. Busy day?", "It's doing a lot of work.", false, &[]), "Busy day?", "the evals' too");
+    }
+
+    #[test]
     fn says_nothing_twice() {
         let before = vec!["It's the kind of thing that makes me want to build a drone that can fly to the moon.".to_string()];
         let run = |pieces: &[&str]| {
@@ -435,6 +661,8 @@ mod tests {
         );
         let messages = [Message::user("hi".into()), Message::assistant(json!({ "say": "Hey. What's up?", "do": [] }).to_string())];
         assert_eq!(said_in(&messages), ["Hey.", "What's up?"]);
+        assert_eq!(said_last(&[messages.as_slice(), &[Message::user("ok".into())]].concat()), "Hey. What's up?");
+        assert_eq!(said_last(&[Message::user("hi".into())]), "");
     }
 
     #[test]

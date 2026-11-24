@@ -114,7 +114,7 @@ mod tests {
         let mouth = Mouth::new(&models, Voice::default()).unwrap();
         let played = mouth.played();
         let (mic_in, mic) = mpsc::channel();
-        let (_stream, mic_rate, name) = ears::open_microphone(mic_in, Default::default()).unwrap();
+        let (_stream, mic_rate, name) = crate::audio::microphone::open(mic_in, Default::default()).unwrap();
         println!("Microphone: {name} at {mic_rate} Hz; speaker at {} Hz", mouth.rate());
 
         let mut from_mic = Resampler::new(mic_rate, RATE);

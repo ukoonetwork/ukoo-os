@@ -78,7 +78,7 @@ async fn a_conversation_by_stage() {
         };
         take_turn(parts, &mut seen, &Said::typed(line.clone(), true), None, false).await.unwrap();
         if ahead {
-            let (model, messages, opts) = mind.read_ahead(system(), &seen.messages[contract::history_start(&seen.messages)..]);
+            let (model, messages, opts) = mind.read_ahead(system(), &contract::history(&seen.messages));
             ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
         }
         // Live, they talk for a while before the next turn: the engine's own read-ahead has that long.

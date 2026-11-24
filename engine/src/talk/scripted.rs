@@ -6,10 +6,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ukoo_core::contract::{self, Abilities, Body};
-use ukoo_core::manners::GOING_IN_CIRCLES;
+use ukoo_core::lookup::{Found, Headline, WebPage};
+use ukoo_core::manners::{GOING_IN_CIRCLES, said_last};
 use ukoo_core::numbers;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
+use ukoo_core::{smaller, steps};
 
 use crate::body::eyes::Eyes;
 use crate::body::show::Lookups;
@@ -21,7 +23,7 @@ use crate::mind::ollama::Client;
 use crate::talk::aloud::{Reader, Saved, Text};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED};
 use crate::talk::chatty::Topic;
-use crate::talk::quiet::opening_topic;
+use crate::talk::quiet::{after_upkeep, opening_topic, upkeep_when_quiet};
 use crate::talk::reply::take_turn;
 use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
@@ -54,9 +56,8 @@ impl Room {
         self.answers(None, text).await
     }
 
-    /// What's said in answer to a line Fren started, if any.
-    async fn answers(&mut self, line: Option<Started>, text: &str) -> Chose {
-        let parts = Parts {
+    fn parts(&self) -> Parts<'_> {
+        Parts {
             store: &self.store,
             ollama: &self.ollama,
             mind: &self.mind,
@@ -68,8 +69,15 @@ impl Room {
             embedder: "scripted",
             screen: &self.screen,
             trace: &self.trace,
-        };
-        take_turn(parts, &mut self.seen, &Said::typed(text.to_string(), true), line, false).await.unwrap()
+        }
+    }
+
+    /// What's said in answer to a line Fren started, if any.
+    async fn answers(&mut self, line: Option<Started>, text: &str) -> Chose {
+        let mut seen = std::mem::take(&mut self.seen);
+        let chose = take_turn(self.parts(), &mut seen, &Said::typed(text.to_string(), true), line, false).await.unwrap();
+        self.seen = seen;
+        chose
     }
 
     /// The conversation as memory keeps it.
@@ -128,6 +136,40 @@ async fn a_second_question_in_a_row_is_left_unsaid() {
     let chose = room.says("Long day.").await;
     assert!(!chose.asked);
     assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, "Sounds rough.".to_string()));
+}
+
+const SUMMARY: &str = r#"{"summary": "The person said the bus was late.", "gist": "talked about a late bus", "facts": []}"#;
+
+/// A quiet spell's upkeep on the room's memory: what the scripted Mind was sent for it and after it.
+async fn upkeep(room: &Room) -> Vec<Vec<(&'static str, String)>> {
+    let done = upkeep_when_quiet(&room.store, &room.ollama, &room.mind, "scripted", &room.lookups, 0).await;
+    if let Some(afresh) = after_upkeep(room.parts(), done).unwrap() {
+        afresh.await.unwrap();
+    }
+    room.script.lock().unwrap().sent.clone()
+}
+
+#[tokio::test]
+async fn after_a_quiet_spells_upkeep_the_mind_is_unloaded_and_reads_its_prompt_again() {
+    let room = Room::new("afresh", Abilities::default(), &[SUMMARY]).await;
+    let talk = room.store.start_conversation(now() - 3600).unwrap();
+    room.store.add_turn(talk, now() - 3600, Speaker::Person, "The bus was late again.", None).unwrap();
+    let sent = upkeep(&room).await;
+    let kinds: Vec<&str> = sent.iter().map(|request| request[0].0).collect();
+    assert_eq!(kinds, ["system", "unload", "system"], "the summary, the unload, then the prompt read again: {sent:?}");
+    assert_eq!(sent[2].len(), 2, "the system prompt and a hello, with none of the talk");
+}
+
+#[tokio::test]
+async fn with_a_conversation_going_upkeep_leaves_the_mind_loaded() {
+    let room = Room::new("afresh-talking", Abilities::default(), &[SUMMARY]).await;
+    let earlier = room.store.start_conversation(now() - 7200).unwrap();
+    room.store.add_turn(earlier, now() - 7200, Speaker::Person, "The bus was late again.", None).unwrap();
+    room.store.end_conversation(earlier).unwrap();
+    let going = room.store.start_conversation(now() - 60).unwrap();
+    room.store.add_turn(going, now() - 60, Speaker::Person, "Back to the plan.", None).unwrap();
+    let sent = upkeep(&room).await;
+    assert_eq!(sent.len(), 1, "only the summary: their next reply would wait for a reload: {sent:?}");
 }
 
 const OK: &str = r#"{"say": "Got it.", "do": []}"#;
@@ -200,6 +242,21 @@ async fn a_phone_number_nobody_gave_isnt_said() {
 }
 
 #[tokio::test]
+async fn their_words_said_back_are_left_out() {
+    // As once where UFren opened reply after reply with the line it was answering.
+    let echoed = r#"{"say": "It's doing a lot of work. That's a good sign.", "do": []}"#;
+    let line = "Kofi is the one who introduced us. Kofi, you still with us?";
+    let all_theirs = format!(r#"{{"say": "{line}", "do": []}}"#);
+    let mut room = Room::new("echo", Abilities::default(), &[echoed, &all_theirs]).await;
+    room.says("It's doing a lot of work.").await;
+    assert_eq!(room.kept().last().unwrap().1, "That's a good sign.");
+    let said = |message: &ukoo_core::Message| serde_json::from_str::<serde_json::Value>(&message.content).unwrap()["say"].clone();
+    assert_eq!(said(&room.seen.messages[1]), "That's a good sign.", "the history the Mind reads next has no echo to copy");
+    room.says(line).await;
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, String::new()), "all of it theirs, nothing is said");
+}
+
+#[tokio::test]
 async fn a_no_gets_one_push_and_a_second_no_drops_the_plan() {
     let mut room = Room::new("push", Abilities::default(), &[OK, OK]).await;
     let conversation = room.store.start_conversation(now() - 3600).unwrap();
@@ -233,6 +290,36 @@ async fn a_missed_plan_is_asked_about_at_the_next_hello() {
     room.says("Hi Fren.").await;
     assert!(room.asked()[0].contains("They told you they'd do this: \"I'll call Wanjiru at 5.\""), "{:?}", room.asked());
     assert_eq!(room.store.plan(id).unwrap().unwrap().state, State::Checked);
+}
+
+#[tokio::test]
+async fn a_plan_asked_for_is_kept_and_put_on_the_face_page() {
+    let plan = r#"{"say": "For your bakery: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May. I'm guessing weekends.", "do": []}"#;
+    let flours = r#"{"say": "1. Bread flour. 2. Rye. 3. Spelt.", "do": []}"#;
+    let mut room = Room::new("plan", Abilities::default(), &[plan, flours]).await;
+    room.says("Make me a plan for my bakery.").await;
+    assert!(room.asked()[0].contains(steps::NOTE), "the note to lay it out goes under the ask");
+    let kept = room.store.docs().unwrap();
+    assert_eq!((kept.len(), kept[0].plan.topic.as_str(), kept[0].plan.steps.len()), (1, "Your bakery", 3));
+    assert_eq!(kept[0].plan.after, "I'm guessing weekends.");
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1, "its card goes on the face page");
+    room.says("What are three good flours for bread?").await;
+    assert_eq!(room.store.docs().unwrap().len(), 1, "a list nobody asked to lay out isn't kept");
+}
+
+#[tokio::test]
+async fn smaller_steps_asked_for_go_under_their_step() {
+    let plan = r#"{"say": "For your bakery: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May.", "do": []}"#;
+    let parts = r#"{"say": "Start here: 1. List what bakeries nearby charge. 2. Work out what each loaf costs you. 3. Price a little under them.", "do": []}"#;
+    let mut room = Room::new("smaller", Abilities::default(), &[plan, parts]).await;
+    room.says("Make me a plan for my bakery.").await;
+    room.says("How do I do the second one?").await;
+    let asked = room.asked();
+    assert!(asked[1].contains(smaller::SMALLER) && asked[1].contains("\"Price them\""), "the note names the step: {}", asked[1]);
+    assert!(!asked[1].contains(steps::NOTE), "not a new plan");
+    let doc = &room.store.docs().unwrap()[0];
+    assert_eq!((room.store.docs().unwrap().len(), doc.parts[&2].steps.len()), (1, 3), "under step 2 of the one plan");
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 2, "the plan's card again, with them");
 }
 
 #[tokio::test]
@@ -330,6 +417,17 @@ async fn asked_to_draw_a_thing_it_puts_up_no_board_and_says_why() {
     let said = "Got it. Drawing a mango. Actually, I can't draw pictures, only sketch what we've talked about.";
     assert_eq!(room.kept()[1], (Speaker::Ukoo, said.to_string()));
     assert_eq!(room.did(), [None], "and memory keeps no sketch");
+}
+
+#[tokio::test]
+async fn asked_to_draw_a_project_it_puts_up_the_board() {
+    let reply = r#"{"say": "Here's the layout.", "do": [{"skill": "sketch", "topic": "Rust project", "ideas": ["Cargo.toml", "src/main.rs", "tests/"]}]}"#;
+    let mut room = Room::new("draw-a-project", Abilities { show: true, ..Abilities::default() }, &[reply]).await;
+    // once this board was taken down for a picture, but a layout is words, which the board shows.
+    room.says("can you draw me an ideal boiler plate rust project?").await;
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1);
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "Here's the layout.".to_string()), "and no \"I can't draw\"");
+    assert!(room.did()[0].as_deref().is_some_and(|did| did.contains(r#""skill":"sketch""#)), "memory keeps the sketch");
 }
 
 #[tokio::test]
@@ -440,7 +538,14 @@ async fn more_just_after_a_lookup_reads_on_or_says_it_cannot() {
     room.lookups = Lookups::unreachable().unwrap();
     room.says("I was reading about quantum computers.").await;
     let found = "(What you found when you looked \"Atom Computing\" up: a $100 million award.)";
-    room.seen.reading = Some(Raised::looked_up("Atom Computing", "https://example.com/atom", found.to_string()));
+    let atom = WebPage {
+        title: "Atom Computing".into(),
+        site: "example.com".into(),
+        day: String::new(),
+        excerpt: "A $100 million award.".into(),
+        link: "https://example.com/atom".into(),
+    };
+    room.seen.reading = Some(Raised::looked_up("Atom Computing", Found { web: vec![atom], ..Found::default() }, found.to_string()));
     // As said once just after a lookup of the news.
     room.says("I need more details about that.").await;
     let more = room.asked().pop().unwrap();
@@ -450,8 +555,44 @@ async fn more_just_after_a_lookup_reads_on_or_says_it_cannot() {
 }
 
 #[tokio::test]
+async fn read_me_that_opens_what_it_told_of() {
+    let told = r#"{"say": "A Mars lander just passed its last engine test.", "do": []}"#;
+    let mut room = Room::new("told-of", Abilities::default(), &[OK, told]).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("I was reading about Mars.").await;
+    let story = |title: &str, summary: &str, link: &str| Headline {
+        title: title.into(),
+        source: "Example News".into(),
+        day: String::new(),
+        summary: summary.into(),
+        link: link.into(),
+    };
+    let found = Found {
+        page: None,
+        news: vec![
+            story("Rover spots chip-shaped rocks on Mars", "Scientists are puzzled by thin curled rocks.", "https://example.com/chips"),
+            story("A Mars lander passes its last engine test", "The lander fired its engine.", "https://example.com/lander"),
+        ],
+        web: vec![WebPage {
+            title: "Every mission to Mars ever".into(),
+            site: "example.org".into(),
+            day: String::new(),
+            excerpt: "Perseverance is NASA's newest rover.".into(),
+            link: "https://example.org/missions".into(),
+        }],
+    };
+    room.seen.reading = Some(Raised::looked_up("the Mars missions", found, "(What you found…)".into()));
+    let opens = |room: &Room| room.seen.reading.as_ref().unwrap().page(&said_last(&room.seen.messages)).to_string();
+    assert_eq!(opens(&room), "https://example.org/missions", "nothing told of it yet: the web's first page");
+    // After lookups of what's new on 22 Nov, Fren told of another story or page than that one in 29 of 36 replies.
+    room.says("Okay, what else?").await;
+    assert_eq!(opens(&room), "https://example.com/lander", "what \"read me that\" and \"tell me more\" open now");
+}
+
+#[tokio::test]
 async fn a_reply_said_before_word_for_word_is_asked_for_again() {
-    let again = r#"{"say": "I can't look up pictures of the first telephone, but I can describe it.", "do": []}"#;
+    // a talk's line was "I can't look up pictures of the first telephone…", which is now corrected as a denial first.
+    let again = r#"{"say": "Bell's first telephone was a wooden box, from 1876.", "do": []}"#;
     let new = r#"{"say": "Fine: a wooden box, a crank on the side and a cone you spoke into.", "do": []}"#;
     let mut room = Room::new("said-again", Abilities::default(), &[again, again, new]).await;
     room.says("Can you show me the first telephone?").await;

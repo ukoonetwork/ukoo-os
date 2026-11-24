@@ -1,10 +1,10 @@
 //! The Guardian: rules for a body that the Mind can't talk its way past. Before a reply's moves start, it plays them out
 //! from where the rover is and refuses them all but a stop if one would end in a no-go zone, cross into one, or break a limit. The
 //! rover link watches the position while it moves, and "stop" from the keyword detector halts it at once. A say/do
-//! check catches replies that claim an action they don't take.
+//! check catches replies that claim an action they don't take, deny one they can, or promise one no skill does.
 
 pub use ukoo_core::skills::Claim;
-use ukoo_core::skills::{DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection, moves};
+use ukoo_core::skills::{Can, DEFS, DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection, moves};
 
 /// Where a body is on its map: metres, and radians from the x axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -173,6 +173,7 @@ const LOOKS_UP: &[&str] = &[
     "search",
     "google",
     "check online",
+    "check again",
     "check the news",
     "check the internet",
     "check the web",
@@ -227,6 +228,87 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
         }
     }
     None
+}
+
+// Saying it can't, before a skill's `denied_by` words: "I can't access websites".
+const CANT: &[&str] = &[
+    "i can't",
+    "i cannot",
+    "i can not",
+    "i'm not able",
+    "i am not able",
+    "i'm unable",
+    "i am unable",
+    "i don't have access",
+    "i do not have access",
+    "i don't have the ability",
+    "i have no access",
+    "i have no way",
+];
+// Promising what no skill does: one of PROMISING right before one of these ("i'll" "send you a message"). Reminders
+// aren't here: Fren keeps those.
+const BEYOND: &[&str] = &[
+    "send you a message",
+    "send a message",
+    "message you",
+    "text you",
+    "email you",
+    "call you",
+    "ring you",
+    "whatsapp",
+    "keep an eye on",
+    "watch over",
+    "watch the house",
+    "watch your",
+    "guard",
+    "keep the house safe",
+    "keep your house safe",
+    "make sure the house",
+    "make sure your house",
+    "lock the",
+    "lock your",
+];
+
+/// A reply saying it can't do what a skill on offer does, told plainly, or promising what none does.
+#[derive(Debug, PartialEq)]
+pub enum Misstated {
+    Denies(&'static str),
+    Promises,
+}
+
+/// The first statement in `say` that denies a skill on `offered` or promises what no skill does. Live
+/// Fren said it couldn't reach websites a turn before looking something up, and promised a WhatsApp alert on a break-in.
+pub fn misstates(say: &str, offered: &[&str]) -> Option<Misstated> {
+    let cans: Vec<&Can> = DEFS.iter().filter(|def| offered.contains(&def.name)).filter_map(|def| def.can.as_ref()).collect();
+    for sentence in say.split_inclusive(['.', '!', '?', '\n']) {
+        let sentence = sentence.trim();
+        if sentence.ends_with('?') {
+            continue;
+        }
+        let said = sentence.to_lowercase().replace('\u{2019}', "'");
+        // What's theirs is theirs to give: "I can't check your email" is true.
+        if let Some(after) = CANT.iter().filter_map(|cant| said.find(cant).map(|at| &said[at + cant.len()..])).next()
+            && !after.split_whitespace().any(|word| word.trim_matches(|c: char| !c.is_alphanumeric()) == "your")
+            && let Some(can) = cans.iter().find(|can| can.denied_by.iter().any(|word| after.contains(word)))
+        {
+            return Some(Misstated::Denies(can.plainly));
+        }
+        if PROMISING.iter().any(|who| BEYOND.iter().any(|what| said.contains(&format!("{who} {what}")))) {
+            return Some(Misstated::Promises);
+        }
+    }
+    None
+}
+
+// How a question about Fren itself opens, after a "but" or "so": answered, not acted on. "Can you…?" asks for it.
+const ABOUT_ITSELF: &[&str] = &["how", "why", "do you", "does", "are you", "is it", "what can"];
+
+/// Whether `said` asks about what Fren can do rather than for it: "How do you look things up?", not "Can you look it up?".
+/// A correction to "I can't" does nothing after one: live eval, 22 Nov, the 4B looked "GitHub" up 3/3 after it.
+pub fn asks_about_itself(said: &str) -> bool {
+    let said = said.trim().to_lowercase();
+    let said = ["but ", "so ", "and ", "okay ", "ok "].iter().fold(said.as_str(), |said, lead| said.strip_prefix(lead).unwrap_or(said));
+    said.ends_with('?') && ABOUT_ITSELF.iter().any(|opening| said.starts_with(&format!("{opening} ")))
 }
 
 /// Takes a refused reply's moves out of its skills and returns them; `sees` is a look through the computer's camera.
@@ -289,6 +371,7 @@ mod tests {
     use super::*;
 
     use ukoo_core::skills::LookDirection;
+    use ukoo_core::skills::defs::LOOKUP;
 
     fn rules() -> Rules {
         Rules {
@@ -425,5 +508,72 @@ mod tests {
         let mut looks = vec![Skill::Look { direction: Some(LookDirection::Left) }];
         assert_eq!(named(&refuse(&mut looks, true)), Vec::<String>::new(), "a look through the computer's camera isn't the body's");
         assert_eq!(named(&refuse(&mut looks, false)), ["look left"]);
+    }
+
+    fn lookup_can() -> &'static str {
+        LOOKUP.can.as_ref().unwrap().plainly
+    }
+
+    #[test]
+    fn denying_a_skill_on_offer_is_caught() {
+        let offered = ["lookup", "look", "show", "sleep"];
+        // a talk's lines, 21 Nov.
+        for said in [
+            "I can't access news sites or browse the internet for you.",
+            "I can't access GitHub or any external websites for you.",
+            "I can't look up things for you. I don't have access to external websites or databases.",
+            "I can\u{2019}t access any browser or websites for you.",
+            "I can't check Hakan News for you.",
+            "I can't access Hacanyos.",
+        ] {
+            assert_eq!(misstates(said, &offered), Some(Misstated::Denies(lookup_can())), "{said}");
+        }
+        assert!(matches!(misstates("I can't take photos or selfies for you.", &offered), Some(Misstated::Denies(_))));
+        assert!(matches!(misstates("I can't show pictures of people for you.", &offered), Some(Misstated::Denies(_))));
+    }
+
+    #[test]
+    fn honest_limits_and_skills_not_on_offer_pass() {
+        let offered = ["lookup", "sleep"];
+        for said in [
+            "I can't take photos or selfies for you.",
+            "I can't eat, but I get why you love it.",
+            "I can't check your bank balance.",
+            "I can't access your files.",
+            "I can't see why not.",
+            "Can't you search for it yourself?",
+            "Let me look that up.",
+        ] {
+            assert_eq!(misstates(said, &offered), None, "{said}");
+        }
+        assert_eq!(misstates("I can't browse the web.", &["sleep"]), None, "no lookup on a rover");
+    }
+
+    #[test]
+    fn promising_what_no_skill_does_is_caught() {
+        // a talk's lines, 21 Nov.
+        for said in [
+            "I'll make sure the house is safe for you.",
+            "I'll send you a message on WhatsApp if anyone breaks in.",
+            "Okay, I will keep an eye on the place.",
+            "I'm going to text you when they arrive.",
+        ] {
+            assert_eq!(misstates(said, &[]), Some(Misstated::Promises), "{said}");
+        }
+        for said in
+            ["I'll remind you at five.", "Let me know if you want a message drafted.", "Will you call me later?", "Keep an eye on it."]
+        {
+            assert_eq!(misstates(said, &[]), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn questions_about_itself_are_answered_not_acted_on() {
+        for said in ["But how can you access GitHub?", "So how do you manage to look up things?", "Do you have internet access?"] {
+            assert!(asks_about_itself(said), "{said}");
+        }
+        for said in ["Can you look up the latest news on Anthropic?", "Check Hacker News.", "Take a selfie.", "how about the news"] {
+            assert!(!asks_about_itself(said), "{said}");
+        }
     }
 }

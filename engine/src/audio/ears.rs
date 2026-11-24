@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as sync_mpsc};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use anyhow::{Context, Result};
 use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::audio::echo::Canceller;
 use crate::audio::keywords::{self, Catcher, Event, Example, Keyword, Keywords, Watched};
+use crate::audio::microphone::{Input, Microphone};
 use crate::audio::mouth::{self, Mouth};
 use crate::audio::parakeet::Parakeet;
 use crate::audio::room::RoomSound;
@@ -64,6 +64,8 @@ const KEPT: usize = RATE as usize * 30;
 const MOST_CAUGHT: usize = 32;
 // Woken this soon after its name was heard, Fren was woken by its name, not by hand.
 const WOKEN_BY_NAME: Duration = Duration::from_secs(2);
+// Muted, no sound comes to wake the listening thread, so it looks this often whether the ears are closing.
+const CLOSING_CHECK: Duration = Duration::from_millis(100);
 
 pub enum Heard {
     /// `over`: said over Fren, and it gave way. `sound`: what Parakeet heard, at 16 kHz. `unsure`: words in it
@@ -161,7 +163,7 @@ pub struct Ears {
     pub stop_try: Arc<AtomicBool>,
     /// Whether the voice detector is in the middle of someone's speech.
     pub speaking: Arc<AtomicBool>,
-    pub microphone: String,
+    pub microphone: Microphone,
     /// How many times sound from the microphone went missing, when the Mac was too busy to take it in time.
     pub dropped: Arc<AtomicU64>,
     /// Whether the owner's keyword detector is listening for "Fren" and "stop", asleep or awake.
@@ -195,8 +197,13 @@ impl Ears {
         recorded
     }
 
-    /// Loads Parakeet, opens the microphone and listens while awake, even while `mouth` talks: the echo canceller takes
-    /// its voice out. What it hears comes out of the receiver.
+    /// Muted, the microphone closes, so nothing at all is heard, its name and "stop" included; unmuted, it opens again.
+    pub fn hear(&self, on: bool) -> Result<()> {
+        if on { self.microphone.open() } else { self.microphone.close() }
+    }
+
+    /// Loads Parakeet, opens the microphone unless `muted` and listens while awake, even while `mouth` talks: the echo
+    /// canceller takes its voice out. What it hears comes out of the receiver.
     /// `keyword_detector` is where the owner's is, or will be once learning makes one (learn/keywords.py writes it);
     /// until then the one for any voice listens, from `models`. `brake` stops the body it's connected to, the moment
     /// "stop" is heard.
@@ -205,26 +212,11 @@ impl Ears {
         mouth: Arc<Mouth>,
         keyword_detector: Option<&Path>,
         brake: Option<Brake>,
+        muted: bool,
     ) -> Result<(Ears, mpsc::UnboundedReceiver<Heard>)> {
         let parakeet = Arc::new(Mutex::new(Parakeet::load(models)?));
-
-        // cpal's stream can't move between threads, so one thread opens it and keeps it alive.
-        let (chunks_in, chunks) = sync_mpsc::channel::<Vec<f32>>();
-        let (opened, rate) = sync_mpsc::channel();
         let dropped = Arc::new(AtomicU64::new(0));
-        let missing = dropped.clone();
-        std::thread::spawn(move || match open_microphone(chunks_in, missing) {
-            Ok((_stream, rate, name)) => {
-                opened.send(Ok((rate, name))).ok();
-                loop {
-                    std::thread::park();
-                }
-            }
-            Err(e) => {
-                opened.send(Err(e)).ok();
-            }
-        });
-        let (rate, microphone) = rate.recv().context("the microphone thread stopped")??;
+        let (microphone, input) = Microphone::start(muted, dropped.clone())?;
         let mut ears = Ears {
             awake: Arc::new(AtomicBool::new(false)),
             examples: Arc::new(Mutex::new(VecDeque::new())),
@@ -266,7 +258,7 @@ impl Ears {
                 None
             }
         };
-        let (mut from_mic, mut from_speaker) = (Resampler::new(rate, RATE as u32), Resampler::new(mouth.rate(), RATE as u32));
+        let (mut from_mic, mut from_speaker) = (None, Resampler::new(mouth.rate(), RATE as u32));
         let (played, mut canceller) = (mouth.played(), Canceller::new());
         let (segments_in, mut segments) = mpsc::unbounded_channel::<(Vec<f32>, Instant, Option<Duration>, Option<Guessed>)>();
         let (guesses_in, mut guesses) = mpsc::unbounded_channel::<(Vec<f32>, oneshot::Sender<Result<Transcript>>)>();
@@ -284,10 +276,23 @@ impl Ears {
             let (mut guess, mut guessing) = (Guess::default(), None);
             let (mut catcher, mut was_asleep, mut called_at) = (Catcher::default(), true, None::<Instant>);
             let mut trying: Option<(usize, Vec<f32>, oneshot::Sender<Vec<f32>>)> = None;
-            for chunk in chunks {
-                if closing.load(Ordering::SeqCst) {
-                    break;
-                }
+            loop {
+                let input = match input.recv_timeout(CLOSING_CHECK) {
+                    Err(sync_mpsc::RecvTimeoutError::Timeout) if !closing.load(Ordering::SeqCst) => continue,
+                    Err(_) => break,
+                    Ok(_) if closing.load(Ordering::SeqCst) => break,
+                    Ok(input) => input,
+                };
+                let chunk = match input {
+                    Input::Sound(chunk) => chunk,
+                    // Opened again after a mute: what the speaker played meanwhile is no echo of anything heard now.
+                    Input::Opened(rate) => {
+                        (from_mic, canceller) = (Some(Resampler::new(rate, RATE as u32)), Canceller::new());
+                        played.try_iter().for_each(drop);
+                        continue;
+                    }
+                };
+                let Some(from_mic) = from_mic.as_mut() else { continue };
                 // What the speaker played reaches the canceller before the microphone hears it.
                 for piece in played.try_iter() {
                     canceller.played(&from_speaker.push(&piece));
@@ -604,42 +609,6 @@ fn detecting(models: &Path, threshold: f32, min_speech: f32, silence: Duration) 
     }
 }
 
-pub(crate) fn open_microphone(chunks: sync_mpsc::Sender<Vec<f32>>, dropped: Arc<AtomicU64>) -> Result<(cpal::Stream, u32, String)> {
-    let device = cpal::default_host().default_input_device().context("no microphone found")?;
-    let supported = device.default_input_config()?;
-    if supported.sample_format() != cpal::SampleFormat::F32 {
-        bail!("the microphone gives {} samples; only f32 is handled", supported.sample_format());
-    }
-    let config = supported.config();
-    let channels = config.channels as usize;
-    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "the microphone".to_string());
-    let rate = config.sample_rate;
-    let mut last: Option<(cpal::StreamInstant, usize)> = None;
-    let stream = device.build_input_stream(
-        config,
-        move |data: &[f32], info: &cpal::InputCallbackInfo| {
-            let (at, frames) = (info.timestamp().capture, data.len() / channels);
-            // A piece arriving later than the last one's length means sound in between never reached us.
-            if let Some((before, length)) = last
-                && at.duration_since(before) > Duration::from_secs_f64(length as f64 / rate as f64) + Duration::from_millis(5)
-            {
-                dropped.fetch_add(1, Ordering::SeqCst);
-            }
-            last = Some((at, frames));
-            let mono = data.chunks(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect();
-            chunks.send(mono).ok();
-        },
-        |e| {
-            if e.kind() != cpal::ErrorKind::Xrun {
-                eprintln!("microphone: {e}");
-            }
-        },
-        None,
-    )?;
-    stream.play().map_err(|e| anyhow!("the microphone wouldn't start: {e}"))?;
-    Ok((stream, config.sample_rate, name))
-}
-
 /// What Parakeet heard, and the words in it it gave a low chance.
 #[derive(Default)]
 pub(crate) struct Transcript {
@@ -890,7 +859,7 @@ fn just_listening(text: &str) -> bool {
 /// trails off, and so does a last word nobody stops at ("And.", "Öhm."). With no mark at the end they don't say: a
 /// whole sentence can come without punctuation.
 pub(crate) fn finished(text: &str) -> Option<bool> {
-    const GOING_ON: &[&str] = &["and", "but", "because", "um", "uh", "uhm", "er", "erm", "ehm", "öhm"];
+    const GOING_ON: &[&str] = &["and", "but", "because"];
     // A statement doesn't end on these, full stop or not: live, "Let's talk about" was answered as a whole turn. A
     // question can ("What's it about?"), and so can a phrasal verb ("hold on"), so those words aren't here.
     const NOT_AN_END: &[&str] = &[
@@ -900,7 +869,8 @@ pub(crate) fn finished(text: &str) -> Option<bool> {
     let text = text.trim_end_matches(['"', '\'', ')', ' ']);
     let last = words(text).pop();
     let left_open = !text.ends_with('?') && last.as_ref().is_some_and(|word| NOT_AN_END.contains(&word.as_str()));
-    if text.ends_with("...") || text.ends_with(',') || left_open || last.is_some_and(|word| GOING_ON.contains(&word.as_str())) {
+    let going_on = |word: &String| GOING_ON.contains(&word.as_str()) || ukoo_core::text::HESITATIONS.contains(&word.as_str());
+    if text.ends_with("...") || text.ends_with(',') || left_open || last.as_ref().is_some_and(going_on) {
         return Some(false);
     }
     text.ends_with(['.', '?', '!']).then_some(true)
@@ -1101,7 +1071,7 @@ mod tests {
         let listening = line("listening", "Yeah, right.");
         let question = line("question", "Wait, wait. Can you explain superposition again, more slowly?");
         let mouth = Arc::new(Mouth::new(&models, crate::audio::voices::Voice::default()).unwrap());
-        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
+        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None, false).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         mouth.mark();
         for sentence in [
@@ -1162,7 +1132,7 @@ mod tests {
     async fn hears_short_commands() {
         let models = crate::models_folder();
         let mouth = Arc::new(Mouth::new(&models, crate::audio::voices::Voice::default()).unwrap());
-        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None).await.unwrap();
+        let (ears, mut heard) = Ears::start(&models, mouth.clone(), None, None, false).await.unwrap();
         ears.awake.store(true, Ordering::SeqCst);
         let commands = [
             "Turn around.",

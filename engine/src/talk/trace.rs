@@ -1,6 +1,7 @@
 //! With UKOO_TRACE set, one line of JSON per turn in `evals/sessions/<started>.jsonl` beside the memory: how long each
-//! part took, which memories were recalled (by id, never their text) and which skills were chosen. The memory seals
-//! every file it keeps and this one isn't, so it's developer data like the eval results, off unless asked for.
+//! part took, which Mind answered, which memories were recalled (by id, never their text) and which skills were chosen.
+//! The memory seals every file it keeps and this one isn't, so it's developer data like the eval results, off unless
+//! asked for.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;

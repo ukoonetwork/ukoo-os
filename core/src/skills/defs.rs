@@ -51,6 +51,13 @@ impl Claim {
     }
 }
 
+/// What a skill lets Fren do, in plain words, and the words that, after "I can't" in the same sentence, deny it: a reply
+/// that says it can't do what it can is asked again.
+pub struct Can {
+    pub plainly: &'static str,
+    pub denied_by: &'static [&'static str],
+}
+
 /// A skill's line in the contract, and where it goes: the contract lists skills in its own order, not the schema's, and
 /// in tens, so a new one fits between two.
 pub struct Line {
@@ -68,6 +75,7 @@ pub struct Def {
     pub rule: Rule,
     /// What a "say" that claims it is held to.
     pub claim: Option<Claim>,
+    pub can: Option<Can>,
 }
 
 const BASE: Def = Def {
@@ -79,6 +87,7 @@ const BASE: Def = Def {
     line: |_| Line { at: 0, text: "" },
     rule: |_| None,
     claim: None,
+    can: None,
 };
 
 pub static DRIVE_TO: Def = Def {
@@ -230,6 +239,10 @@ pub static LOOK: Def = Def {
         })
     },
     claim: Some(Claim::Looking),
+    can: Some(Can {
+        plainly: "look through the camera and say what's in front of it",
+        denied_by: &["camera", "photo", "selfie", "see you", "see what", "see anything", "see around", "see the room"],
+    }),
     ..BASE
 };
 
@@ -249,6 +262,20 @@ pub static SHOW: Def = Def {
             text: r#"- {"skill": "show", "kind": "map" | "image" | "camera", "query": <what to find>}: put something on the screen when they ask to see it: a map of a place, a picture of a thing, or what your camera sees (leave out "query"). Never for an answer you can say."#,
         },
     },
+    can: Some(Can {
+        plainly: "put a map or a picture of anything on the screen",
+        denied_by: &[
+            "show pictures",
+            "show you pictures",
+            "show a picture",
+            "show you a picture",
+            "show images",
+            "show photos",
+            "show a map",
+            "show you a map",
+            "show maps",
+        ],
+    }),
     ..BASE
 };
 
@@ -292,6 +319,27 @@ pub static LOOKUP: Def = Def {
     // Before show, so the line for answers comes before the one for pictures.
     line: |_| Line { at: 118, text: LOOKUP_LINE },
     claim: Some(Claim::LookingUp),
+    // Live it said it couldn't browse or reach websites, then looked something up the next turn. "check"
+    // and "access" catch "I can't check Hakan News"; what's theirs ("I can't check your email") is left alone.
+    can: Some(Can {
+        plainly: "look things up online, in Wikipedia and the news",
+        denied_by: &[
+            "check",
+            "access",
+            "look up",
+            "look things up",
+            "look it up",
+            "look that up",
+            "search",
+            "browse",
+            "browser",
+            "internet",
+            "online",
+            "website",
+            "the web",
+            "the news",
+        ],
+    }),
     ..BASE
 };
 

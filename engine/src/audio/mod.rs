@@ -7,6 +7,7 @@ pub mod echo;
 pub mod examples;
 pub mod keywords;
 pub mod melody;
+pub mod microphone;
 pub mod mouth;
 pub mod onnx;
 pub mod parakeet;

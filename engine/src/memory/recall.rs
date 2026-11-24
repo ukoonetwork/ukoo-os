@@ -63,6 +63,7 @@ impl<'a> Request<'a> {
     }
 }
 
+#[derive(Default)]
 pub struct Recall {
     pub asked: Option<Asked>,
     /// Every memory searched, best first.

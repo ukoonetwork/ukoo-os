@@ -9,7 +9,7 @@ use jiff::Zoned;
 use jiff::civil::Date;
 use ukoo_core::Message;
 use ukoo_core::contract;
-use ukoo_core::manners::{asked_in_a_row, minimal, short_in_a_row};
+use ukoo_core::manners::{asked_in_a_row, asks, minimal, short_in_a_row};
 use ukoo_core::research::Reading;
 use ukoo_core::skills::Switch;
 
@@ -392,6 +392,17 @@ pub fn unclear(text: &str, doubted: usize) -> bool {
     all >= UNCLEAR_FROM && doubted * 5 >= all * 2
 }
 
+// Thinking aloud as well, though "hmm" can be a reaction too: alone, it's taken as a pause.
+const HUMS: &[&str] = &["hmm", "hm"];
+
+/// Whether `text` is only sounds people make while they think ("Uh…", "Hmm."): a pause in their turn, not one of its
+/// own. Asked as a question ("Hmm?") it's a question.
+pub fn only_thinking(text: &str) -> bool {
+    let thinking = |word: &String| ukoo_core::text::HESITATIONS.contains(&word.as_str()) || HUMS.contains(&word.as_str());
+    let words = words(text);
+    !words.is_empty() && words.iter().all(thinking) && !text.trim_end().ends_with('?')
+}
+
 /// A piece of speech heard while Fren is awake, as the rules for what it answers see it.
 pub struct Piece {
     /// How long ago it began and ended.
@@ -406,6 +417,8 @@ pub struct Piece {
     pub whose: Whose,
     /// Fren couldn't make out most of its words.
     pub unclear: bool,
+    /// Only sounds made while thinking ("uh", "hmm").
+    pub thinking: bool,
 }
 
 /// Where the conversation stands when a piece is heard.
@@ -425,10 +438,16 @@ pub struct Floor {
     pub everyone: bool,
 }
 
-/// Whether Fren takes `piece` as a turn. Its name always counts. A piece it couldn't make out counts only as an answer
-/// to it or said over it. Unless every voice counts, a voice it doesn't know never does otherwise, and while one is
-/// near, a piece too short to tell whose it is counts only if said over Fren.
+/// Whether Fren takes `piece` as a turn. Only thinking sounds never do, even straight after a call, which then waits for
+/// the line after them. Otherwise its name always counts, and a piece it couldn't make out counts only as an answer to it
+/// or said over it. Unless every voice counts, a voice it doesn't know never does otherwise, and while one is near, a
+/// piece too short to tell whose it is counts only if said over Fren.
 pub fn is_for_it(piece: &Piece, floor: &Floor) -> bool {
+    // Answered, a lone "Uh" got a ramble made of old memories and made-up plans. Words with its name in
+    // them are more than thinking, so here only a call before them is passed over.
+    if piece.thinking {
+        return false;
+    }
     if !piece.own_voice && piece.calls_it {
         return true;
     }
@@ -456,6 +475,9 @@ pub fn answers_quickly(piece: &Piece, floor: &Floor) -> bool {
 
 /// What the screen says about a piece that wasn't for Fren, heard where `floor` says.
 pub fn dropped(floor: &Floor, piece: &Piece) -> String {
+    if piece.thinking {
+        return "Only a thinking sound: still listening.".to_string();
+    }
     if piece.whose == Whose::Stranger && !floor.everyone {
         return format!("Heard a voice it doesn't know: dropped. Say \"{}\" to talk to it.", contract::CALL);
     }
@@ -502,6 +524,16 @@ pub fn says_stop(text: &str) -> bool {
     words.len() <= 4 && words.iter().any(|word| matches!(word.as_str(), "stop" | "wait" | "quiet" | "enough" | "hush" | "shut"))
 }
 
+/// What the words, all of them beside its name or a please, ask of the mute: `Some(true)` for "mute", "mute yourself" or
+/// "go on mute", `Some(false)` for "unmute". "Mute the TV" asks nothing of it, and "be quiet" is a stop.
+pub fn asks_to_mute(text: &str) -> Option<bool> {
+    const MUTE: &[&str] = &["mute", "mute yourself", "go on mute", "go mute", "put yourself on mute"];
+    const UNMUTE: &[&str] = &["unmute", "unmute yourself"];
+    const BESIDE: &[&str] = &["hey", "fren", "friend", "okay", "ok", "please", "now", "just", "can", "could", "you"];
+    let asked = words(text).into_iter().filter(|word| !BESIDE.contains(&word.as_str())).collect::<Vec<_>>().join(" ");
+    if MUTE.contains(&asked.as_str()) { Some(true) } else { UNMUTE.contains(&asked.as_str()).then_some(false) }
+}
+
 /// Whether the words end a conversation, and with it chatty mode.
 pub fn is_goodbye(text: &str) -> bool {
     let plain = format!(" {} ", words(text).join(" "));
@@ -517,7 +549,8 @@ pub fn is_goodbye(text: &str) -> bool {
 /// after a line of theirs that isn't a question, when Fren's last one wasn't either. A goodbye gets neither.
 pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static str> {
     let question = said.trim_end().ends_with('?');
-    let telling = !said.contains('?') && said.split_whitespace().count() >= TELLING;
+    // A request gets the reply it asks for: told to just react unless they asked, the 4B answered one with "Yeah.".
+    let telling = !said.contains('?') && said.split_whitespace().count() >= TELLING && !asks(said);
     let asked = asked_in_a_row(history);
     let kept_it_going = minimal(said) && asked == 0 && history.last().is_some_and(|m| m.role == "assistant");
     let asks_back = if chatty { asked < 2 } else { asked == 0 && !question };
@@ -615,6 +648,10 @@ mod tests {
         let asked_first = "Did you send the text to my phone? Or you could put it in the chat like the first one.";
         assert_eq!(note(false, &[], asked_first), Some(contract::ASK_BACK));
         assert_eq!(note(false, &[], "Okay, I have to go now, my mum is calling me, talk to you later."), None);
+        let request = "give me some hard facts about tech that will blow my mind";
+        assert_eq!(note(false, &[], request), Some(contract::ASK_BACK), "a request, not telling");
+        let typed = "what does it take for me to be a badass rust systems engineer";
+        assert_eq!(note(false, &[], typed), Some(contract::ASK_BACK), "a question typed without its mark");
     }
 
     #[test]
@@ -741,6 +778,16 @@ mod tests {
         assert!(says_stop("Hold on, wait."));
         assert!(!says_stop("Wait until you see what the stop signs on the highway say."));
 
+        assert_eq!(asks_to_mute("Mute."), Some(true));
+        assert_eq!(asks_to_mute("Hey Fren, mute yourself."), Some(true));
+        assert_eq!(asks_to_mute("Okay friend, go on mute please."), Some(true));
+        assert_eq!(asks_to_mute("Can you mute yourself?"), Some(true));
+        assert_eq!(asks_to_mute("Unmute."), Some(false));
+        assert_eq!(asks_to_mute("Mute the TV."), None, "it's the TV they want quiet");
+        assert_eq!(asks_to_mute("My uncle is mute."), None);
+        assert_eq!(asks_to_mute("Be quiet."), None, "a stop, not a mute");
+        assert_eq!(asks_to_mute("Are you mute?"), None);
+
         assert!(is_goodbye("Okay, bye Fren."));
         assert!(is_goodbye("Thanks, that's all for now."));
         assert!(is_goodbye("Talk to you later."));
@@ -804,6 +851,7 @@ mod tests {
             own_voice: false,
             whose,
             unclear: false,
+            thinking: false,
         };
         assert!(dropped(&quiet(33), &piece(Whose::Unsure)).contains("33 s after Fren last spoke"));
         assert!(dropped(&quiet(0), &piece(Whose::Known)).contains("while Fren was talking"));
@@ -819,6 +867,35 @@ mod tests {
         assert_eq!(dropped(&quiet(133), &unclear), "Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.");
         let everyone = Floor { everyone: true, ..quiet(133) };
         assert!(dropped(&everyone, &Piece { whose: Whose::Stranger, ..unclear }).starts_with("Couldn't make out"), "every voice counts");
+        let thinking = Piece { thinking: true, ..piece(Whose::Stranger) };
+        assert_eq!(dropped(&quiet(5), &thinking), "Only a thinking sound: still listening.");
+    }
+
+    #[test]
+    fn uh_or_hmm_alone_is_no_turn() {
+        for said in ["Uh", "Um.", "Uh, um…", "Öhm.", "Hmm.", "hmm"] {
+            assert!(only_thinking(said), "{said}");
+        }
+        for said in ["Hmm?", "Uh-huh.", "Um, what time is it?", "Uh, Fren.", "Okay.", ""] {
+            assert!(!only_thinking(said), "{said}");
+        }
+        let secs = Duration::from_secs_f32;
+        // "Uh" in the owner's voice, a few seconds after Fren's line.
+        let uh = Piece {
+            began: secs(1.0),
+            ended: secs(0.5),
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose: Whose::Known,
+            unclear: false,
+            thinking: true,
+        };
+        let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: false, everyone: false };
+        assert!(!is_for_it(&uh, &open), "on an open floor");
+        assert!(!is_for_it(&uh, &Floor { awaited: true, ..open }), "a line of Fren's waits: they're thinking about it");
+        assert!(!is_for_it(&Piece { over: true, ..uh }, &open), "said over Fren");
+        assert!(!is_for_it(&Piece { calls_it: true, ..uh }, &open), "straight after a call: it waits for the line after");
     }
 
     #[test]
@@ -866,8 +943,16 @@ mod tests {
     #[test]
     fn takes_turns_from_voices_it_knows() {
         let secs = Duration::from_secs_f32;
-        let piece =
-            |whose| Piece { began: secs(3.0), ended: secs(0.5), over: false, calls_it: false, own_voice: false, whose, unclear: false };
+        let piece = |whose| Piece {
+            began: secs(3.0),
+            ended: secs(0.5),
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose,
+            unclear: false,
+            thinking: false,
+        };
         let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(5.0), strangers: false, everyone: false };
         assert!(is_for_it(&piece(Whose::Known), &open));
         assert!(is_for_it(&piece(Whose::Unsure), &open), "too short to tell: as before the voice check");
@@ -898,6 +983,7 @@ mod tests {
             own_voice: false,
             whose: Whose::Unsure,
             unclear: false,
+            thinking: false,
         };
         let near = Floor { open: true, awaited: false, talked_over: false, quiet: secs(7.5), strangers: true, everyone: false };
         let later = Floor { quiet: secs(21.5), ..near };
@@ -937,6 +1023,7 @@ mod tests {
             own_voice: false,
             whose: Whose::Known,
             unclear: true,
+            thinking: false,
         };
         let open = Floor { open: true, awaited: false, talked_over: false, quiet: secs(133.0), strangers: false, everyone: false };
         assert!(!is_for_it(&rapped, &open), "out of the blue");

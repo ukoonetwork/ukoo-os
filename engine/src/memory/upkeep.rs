@@ -8,6 +8,7 @@ use jiff::{Timestamp, Zoned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::audio::speakers;
 use crate::memory::recall::{self, as_document, pieces, unit};
 use crate::memory::speech;
 pub use crate::memory::store::PROFILE;
@@ -34,7 +35,8 @@ Write only what was said. Don't guess anyone's gender: use their name, or "they"
 
 // About 2,500 tokens: a part of a long conversation plus the instructions fit in the Mind's context.
 const PART_CHARS: usize = 10_000;
-const NUM_PREDICT: i32 = 700;
+// At 700 a wordy Mind's JSON was cut off, and the whole summary lost with it.
+const NUM_PREDICT: i32 = 1_200;
 // Measured with embeddinggemma: a fact and its update scored 0.64 to 0.84, unrelated facts 0.43 to 0.68,
 // so from here the Mind decides whether a new fact repeats, updates or sits beside the old one.
 const ASK_AT: f32 = 0.6;
@@ -97,7 +99,7 @@ pub async fn catch_up(store: &Store, ollama: &Client, mind: &Mind, embedder: &st
     for id in store.unsummarized()? {
         done.push(summarize(store, ollama, mind, embedder, id).await);
     }
-    speech::tidy(store, Timestamp::now().as_second())?;
+    speech::tidy(store, Timestamp::now().as_second(), speakers::owners_lines)?;
     let learned = done.iter().any(|summarized| summarized.as_ref().is_ok_and(|s| s.learned > 0));
     if (learned || store.setting(PROFILE)?.is_none())
         && let Err(e) = write_profile(store, ollama, mind).await
@@ -156,24 +158,22 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
     // The Mind dates day words wrongly, even when thinking, so the code dates the ones that are certain.
     let turns = store.turns(id)?;
     let parts = parts(&turns, &tz);
-    // A conversation too long to read at once is read in parts, each with the summary so far.
-    let (mut written, mut found): (Option<Written>, Vec<WrittenFact>) = (None, Vec::new());
+    if parts.is_empty() {
+        bail!("c{id} has no turns to summarize");
+    }
+    // A conversation too long to read at once is read in parts, each on its own, and keeps all their summaries and gists
+    // in order: handed the summary so far, both Minds kept little but the last part's.
+    let (mut summaries, mut gists, mut found) = (Vec::new(), Vec::new(), Vec::<WrittenFact>::new());
     for part in &parts {
-        let mut content = heading.clone();
-        if let Some(earlier) = &written {
-            content.push_str(&format!("\nSummary of the part before: {}\nIt went on:", earlier.summary));
-        }
-        content.push('\n');
-        content.push_str(part);
-        let messages = [Message::system(INSTRUCTIONS.replace("{name}", NAME)), Message::user(content)];
+        let messages = [Message::system(INSTRUCTIONS.replace("{name}", NAME)), Message::user(format!("{heading}\n{part}"))];
         let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema()), |_| {}).await?;
         let mut this: Written = serde_json::from_str(generated.text.trim()).context("the summary wasn't the JSON asked for")?;
         found.append(&mut this.facts);
-        written = Some(this);
+        summaries.push(this.summary.trim().to_string());
+        gists.push(this.gist.trim().trim_end_matches('.').to_string());
     }
-    let Some(Written { summary, gist, .. }) = written else {
-        bail!("c{id} has no turns to summarize");
-    };
+    let joined = |pieces: &[String], by: &str| pieces.iter().filter(|piece| !piece.is_empty()).cloned().collect::<Vec<_>>().join(by);
+    let (summary, gist) = (joined(&summaries, " "), joined(&gists, "; "));
     // It still adds a date now and then, as in "on Friday (2023-04-28)", so any date it wasn't given goes.
     let said = parts.concat();
     let (summary, gist) = (keep_said_dates(summary.trim(), &said), keep_said_dates(gist.trim(), &said));
@@ -524,7 +524,7 @@ fn schema() -> Value {
 }
 
 /// The transcript as "Person:" lines and lines under the robot's name, cut into parts of at most PART_CHARS.
-fn parts(turns: &[Turn], tz: &TimeZone) -> Vec<String> {
+pub(crate) fn parts(turns: &[Turn], tz: &TimeZone) -> Vec<String> {
     let (mut parts, mut part) = (Vec::new(), String::new());
     for turn in turns {
         let text = dated(turn, tz);
@@ -715,5 +715,32 @@ mod tests {
         let parts = parts(&turns, &TimeZone::UTC);
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|p| p.len() <= PART_CHARS));
+    }
+
+    #[tokio::test]
+    async fn a_long_conversation_keeps_every_part() {
+        let (ollama, script) = Client::scripted(&[
+            r#"{"summary": "They asked about quantum computers.", "gist": "talked about quantum computers", "facts": []}"#,
+            r#"{"summary": "They said they were going house hunting.", "gist": "talked about house hunting.", "facts": []}"#,
+        ]);
+        let (body, can) = (ukoo_core::contract::Body::Nothing, ukoo_core::contract::Abilities::default());
+        let mind = Mind::new(&ollama, "scripted", body, can).await.unwrap();
+        let store = Store::in_memory().unwrap();
+        let id = store.start_conversation(0).unwrap();
+        let long = "word ".repeat(1_200);
+        for at in 0..2 {
+            store.add_turn(id, at, Speaker::Person, &long, None).unwrap();
+        }
+        store.end_conversation(id).unwrap();
+        summarize(&store, &ollama, &mind, "scripted", id).await.unwrap();
+        let kept = store.conversation(id).unwrap().unwrap();
+        // its summary kept only the second part.
+        assert_eq!(kept.summary.as_deref(), Some("They asked about quantum computers. They said they were going house hunting."));
+        assert_eq!(kept.gist.as_deref(), Some("talked about quantum computers; talked about house hunting"));
+        let sent = script.lock().unwrap().sent.clone();
+        assert!(
+            sent.iter().flatten().all(|(_, content)| !content.contains("quantum")),
+            "the second part isn't read with the first's summary"
+        );
     }
 }

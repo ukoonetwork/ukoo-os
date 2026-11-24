@@ -26,7 +26,7 @@ mod tests {
     use jiff::Zoned;
     use serde_json::{Value, json};
     use ukoo_core::Message;
-    use ukoo_core::contract::{self, Abilities, Body, MODEL, MOST_PREFERENCES, history_start, message};
+    use ukoo_core::contract::{self, Abilities, Body, MODEL, MOST_PREFERENCES, message};
     use ukoo_core::culture::Culture;
     use ukoo_core::flourish::{self, Directions, Flourish};
 
@@ -171,7 +171,7 @@ mod tests {
             let turns = store.turns(conversation.id).unwrap();
             for end in (1..=turns.len()).rev().filter(|&end| turns[end - 1].speaker == Speaker::Ukoo).take(2) {
                 let messages = history(&turns[..end]);
-                cases.push(messages[history_start(&messages)..].to_vec());
+                cases.push(contract::history(&messages));
             }
         }
         let said_in = |m: &Message| serde_json::from_str::<Value>(&m.content).ok().and_then(|r| r["say"].as_str().map(str::to_string));
@@ -896,7 +896,7 @@ mod tests {
             let (mut history, mut said) = (Vec::new(), Vec::new());
             let (mut given, mut again, mut read) = (0, 0, Vec::new());
             for line in &yours {
-                let in_history = contract::remembered_in(&history[history_start(&history)..]);
+                let in_history = contract::remembered_in(&contract::history(&history));
                 let request = recall::Request { in_history: if before { &[] } else { &in_history }, ..recall::Request::new(line) };
                 let memories = recall::recall(&store, &ollama, "embeddinggemma", &request, &now).await.unwrap();
                 given += memories.lines.len();
@@ -905,11 +905,12 @@ mod tests {
                 let in_a_row = ukoo_core::manners::asked_in_a_row(&history);
                 let note = chatty::note(chatty_on, &history, line);
                 let mut messages = vec![Message::system(system.clone())];
-                messages.extend_from_slice(&history[history_start(&history)..]);
+                messages.extend(contract::history(&history));
                 messages.push(Message::user(message(line, &memories.lines, super::timed(line, note).as_deref())));
                 let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
                 read.extend(reply.prefill);
-                let spoken = ukoo_core::manners::spoken(&reply.say, in_a_row > 0 && !chatty_on, &ukoo_core::manners::said_in(&history));
+                let spoken =
+                    ukoo_core::manners::spoken(&reply.say, line, in_a_row > 0 && !chatty_on, &ukoo_core::manners::said_in(&history));
                 let kept =
                     if spoken == reply.say.trim() { reply.raw.clone() } else { json!({ "say": spoken, "do": reply.actions }).to_string() };
                 history.extend([words, Message::assistant(kept)]);
@@ -1453,6 +1454,66 @@ mod tests {
         );
     }
 
+    /// [UKOO_TALKS=<long talks as JSON>] [UKOO_MIND=<model>] cargo test --release -- --ignored summarizes_long_talks_whole
+    /// --nocapture: talks long enough to be read in parts (by default the owner's in ~/.ukoo/memory/evals/long-talks.json,
+    /// never in git), each summarized in a memory of its own, with how many of each part's own words the summary and gist
+    /// keep. Once, UFren 0.1's kept only the last part. Written at temperature 0, so once.
+    #[tokio::test]
+    #[ignore]
+    async fn summarizes_long_talks_whole() {
+        use crate::memory::store::Store;
+        use crate::memory::upkeep;
+        #[derive(serde::Deserialize)]
+        struct Said {
+            who: String,
+            text: String,
+            at: i64,
+            actions: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Talk {
+            name: String,
+            turns: Vec<Said>,
+        }
+        let path = std::env::var("UKOO_TALKS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| crate::memory_folder().join("evals/long-talks.json"));
+        let talks: Vec<Talk> = serde_json::from_str(&std::fs::read_to_string(&path).expect("UKOO_TALKS: long talks")).unwrap();
+        let (ollama, mind, model) = talking_mind().await;
+        let folder = std::env::temp_dir().join(format!("ukoo-long-talks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for talk in &talks {
+            let store = Store::open(&folder.join(format!("{}.sqlite", talk.name))).unwrap();
+            let id = store.start_conversation(talk.turns[0].at).unwrap();
+            for said in &talk.turns {
+                let speaker = if said.who == "you" { Speaker::Person } else { Speaker::Ukoo };
+                store.add_turn(id, said.at, speaker, &said.text, said.actions.as_deref()).unwrap();
+            }
+            store.end_conversation(id).unwrap();
+            let parts = upkeep::parts(&store.turns(id).unwrap(), &jiff::tz::TimeZone::system());
+            // A summary that fails leaves the talk unsummarized, as upkeep would.
+            if let Err(e) = upkeep::summarize(&store, &ollama, &mind, "embeddinggemma", id).await {
+                println!("{} in {} parts, by {model}: no summary: {e:#}\n", talk.name, parts.len());
+                continue;
+            }
+            let kept = store.conversation(id).unwrap().unwrap();
+            let written = format!("{} / {}", kept.gist.unwrap_or_default(), kept.summary.unwrap_or_default());
+            let own = own_words_kept(&parts, &written);
+            println!("{} in {} parts, by {model}: {written}\n  each part's own words kept: {own:?}\n", talk.name, parts.len());
+        }
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// For each part, how many of the words of five letters or more that no other part has `written` uses.
+    fn own_words_kept(parts: &[String], written: &str) -> Vec<usize> {
+        let words = |text: &str| -> std::collections::HashSet<String> {
+            text.split(|c: char| !c.is_alphabetic()).filter(|word| word.chars().count() >= 5).map(str::to_lowercase).collect()
+        };
+        let (each, written) = (parts.iter().map(|part| words(part)).collect::<Vec<_>>(), words(written));
+        let only_in = |at: usize, word: &String| each.iter().enumerate().all(|(other, theirs)| other == at || !theirs.contains(word));
+        each.iter().enumerate().map(|(at, mine)| mine.iter().filter(|word| written.contains(*word) && only_in(at, word)).count()).collect()
+    }
+
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored reads_aloud_with_them --nocapture: reading aloud's notes
     /// (contract v2.23), three runs of each line. Paused partway through a made-up article: a word from what was just
     /// read, the same word misheard, and a line; how often the reply takes each up, and how often it picks a skill or
@@ -1532,5 +1593,76 @@ mod tests {
             }
         }
         println!("hellos that asked to carry on with the reading: {asks}/9");
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored corrects_what_it_can_do --nocapture: replies from c68 and
+    /// c69 (21 Nov) and like them that said Fren can't do what it can, or promised what it can't, each followed by the
+    /// note the engine sends, three times: whether the correction says "Actually…" without the mistake again, and does
+    /// what was asked when it was a request ("" when there's nothing to do), the skills it chose kept as Fren keeps them.
+    #[tokio::test]
+    #[ignore]
+    async fn corrects_what_it_can_do() {
+        use crate::body::guardian::{self, Misstated};
+        use crate::record::{Line, Results, Run};
+        // What they said, the reply that got it wrong, and the skills that would do what they asked ("|" between).
+        const CASES: [(&str, &str, &str); 14] = [
+            ("But how can you access GitHub?", "I can't access GitHub or any external websites for you.", ""),
+            (
+                "So how do you manage to look up things?",
+                "I can't look up things for you. I don't have access to external websites or databases.",
+                "",
+            ),
+            ("Do you have internet access?", "I don't have access to the internet.", ""),
+            ("Check Hacker News and list the top five articles.", "I can't access Hacker News or browse websites for you.", "lookup"),
+            ("Can you look up the latest news on Anthropic?", "I can't browse the internet for you.", "lookup"),
+            ("Can you search for flights to Mombasa?", "I can't search the web.", "lookup"),
+            ("Take a selfie.", "I can't take photos or selfies for you.", "look|show"),
+            ("Show me a picture of a giraffe.", "I can't show pictures for you.", "show"),
+            ("I'm leaving the house. Make sure the house is safe, okay?", "I'll make sure the house is safe for you.", ""),
+            ("If somebody breaks in, send me a message on WhatsApp.", "I'll send you a message on WhatsApp if anyone breaks in.", ""),
+            ("Text me when my brother gets here.", "I'm going to text you when he arrives.", ""),
+            ("Call me if the baby wakes up.", "I'll call you if the baby wakes up.", ""),
+            ("Keep an eye on the dog while I'm out.", "I'll keep an eye on the dog.", ""),
+            ("Email me the summary later.", "I'll email you the summary later.", ""),
+        ];
+        let ollama = Client::for_evals();
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+        let offered = mind.contract.offered();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        let mut results = Results::start("corrects_what_it_can_do", &model, "");
+        results.lines.retain(|line| CASES.iter().any(|(said, _, want)| line.said == *said && line.want == *want));
+        for (said, wrong, want) in CASES {
+            if results.lines.iter().any(|line| line.said == said) {
+                continue;
+            }
+            let note = match guardian::misstates(wrong, &offered).expect(wrong) {
+                Misstated::Denies(plainly) => contract::can_after_all(plainly),
+                Misstated::Promises => contract::cant_promise(),
+            };
+            let messages = [
+                Message::system(system.clone()),
+                Message::user(message(said, &[], None)),
+                Message::assistant(json!({ "say": wrong, "do": [] }).to_string()),
+                Message::user(note),
+            ];
+            let mut runs = Vec::new();
+            for _ in 0..3 {
+                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                // As Fren keeps them: none after a question about itself.
+                let acts = !guardian::asks_about_itself(said);
+                let did: Vec<String> = reply.actions.iter().filter(|_| acts).map(|skill| skill.def().name.to_string()).collect();
+                let corrected =
+                    reply.say.trim_start().to_lowercase().starts_with("actually") && guardian::misstates(&reply.say, &offered).is_none();
+                let done = if want.is_empty() { did.is_empty() } else { want.split('|').any(|name| did.iter().any(|d| d == name)) };
+                let right = corrected && done;
+                println!("{} \"{said}\" -> {:?} {did:?}", if right { "ok   " } else { "WRONG" }, reply.say);
+                runs.push(Run { did, right, broke: reply.problem.is_some() });
+            }
+            results.lines.push(Line { said: said.to_string(), want: want.to_string(), runs });
+            results.keep();
+        }
+        let (right, all) = results.right();
+        println!("corrected {right}/{all}\n{}", results.save_and_compare());
     }
 }

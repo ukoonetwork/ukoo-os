@@ -16,7 +16,7 @@ pub use found::{
 /// What kind of lookup it is, which says where it's read (`reads`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sources {
-    /// "What's new in …": the news, and the web when there's a web search.
+    /// "What's new in …": the news, and the web's news of the last week when there's a web search.
     News,
     /// "Look up …": the web when there's a web search; else the opening of the best Wikipedia page, and the news.
     General,

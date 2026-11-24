@@ -301,26 +301,19 @@ fn site(link: &str) -> String {
     host.trim_start_matches("www.").to_string()
 }
 
-// Said before "read": "Fren, could you please read me this".
+// Said before "read": "Fren, could you please just read me this".
 const BEFORE_READ: &[&str] =
-    &["fren", "friend", "hey", "hi", "ok", "okay", "please", "can", "could", "would", "will", "you", "now", "so", "and"];
-// Around what "read" points at: "read it to me", "read that out for us".
-const AROUND_POINTING: &[&str] = &["me", "us", "out", "aloud", "to", "for", "please", "fren", "friend", "now"];
-// What "read me that" points at: the story Fren just told.
-const POINTING: &[&str] = &[
-    "that",
-    "it",
-    "this",
-    "that one",
-    "this one",
-    "the article",
-    "that article",
-    "the story",
-    "that story",
-    "the whole thing",
-    "the whole article",
-    "the whole story",
-];
+    &["fren", "friend", "hey", "hi", "ok", "okay", "please", "can", "could", "would", "will", "you", "now", "so", "and", "just", "also"];
+// Around what "read" points at: "read it to me", "read that out loud for us".
+const AROUND_POINTING: &[&str] = &["me", "us", "out", "loud", "aloud", "to", "for", "please", "fren", "friend", "now"];
+// What "read me that" points at: the story Fren just told, or the page it just found.
+const POINTERS: &[&str] = &["that", "it", "this"];
+const THE: &[&str] = &["the", "that", "this"];
+// Between "the" and the page: "the entire article", "the full blog post". Only the first: a lookup keeps one page.
+const WHICH: &[&str] = &["whole", "entire", "full", "complete", "first", "top", "blog", "news"];
+const PAGES: &[&str] = &["article", "story", "post", "blog", "piece", "page", "one", "thing"];
+// After the page, pointing back at it: "the article you just found", "the story you told me about".
+const FOUND: &[&str] = &["you", "just", "found", "mentioned", "got", "looked", "up", "told", "about"];
 // Each asks, all on its own, to go on with a reading that's paused. "What happens next?" means it too: asked it, the
 // Mind talked around the last line instead (reads_aloud_with_them, 14 Nov).
 const GO_ON: &[&str] = &[
@@ -425,7 +418,8 @@ fn whole(text: &str, phrases: &[&str]) -> bool {
     phrases.contains(&all.join(" ").as_str()) || (!core.is_empty() && phrases.contains(&core.join(" ").as_str()))
 }
 
-/// What the words ask to have read, if they ask to: a link given after "read", or "read me that" for the story Fren just told.
+/// What the words ask to have read, if they ask to: a link given after "read", or "read me that" for the story Fren just
+/// told or the page it just found.
 pub fn asked_to_read(text: &str) -> Option<Source> {
     let all = words(text);
     let read = all.iter().position(|word| !BEFORE_READ.contains(&word.as_str()))?;
@@ -440,7 +434,23 @@ pub fn asked_to_read(text: &str) -> Option<Source> {
         return Some(Source::Link(link.to_string()));
     }
     let rest: Vec<&str> = all[read + 1..].iter().map(String::as_str).filter(|word| !AROUND_POINTING.contains(word)).collect();
-    POINTING.contains(&rest.join(" ").as_str()).then_some(Source::Told)
+    points_back(&rest).then_some(Source::Told)
+}
+
+/// Whether the words after "read" point at what Fren just told or found: "it all", "the entire article", "the post you found".
+fn points_back(rest: &[&str]) -> bool {
+    let rest = match rest.iter().position(|word| *word == "you") {
+        Some(you) if you > 0 && rest[you..].iter().all(|word| FOUND.contains(word)) => &rest[..you],
+        _ => rest,
+    };
+    match rest {
+        [pointer] => POINTERS.contains(pointer),
+        ["it", "all"] | ["all", "of", "it"] => true,
+        [the, between @ .., page] => {
+            THE.contains(the) && PAGES.contains(page) && between.len() <= 2 && between.iter().all(|word| WHICH.contains(word))
+        }
+        _ => false,
+    }
 }
 
 /// Whether the words ask to go on with a reading: any way of saying so while one is paused (`paused`), only words that
@@ -591,12 +601,38 @@ mod tests {
         assert_eq!(asked_to_read("read https://example.com/a"), link);
         assert_eq!(asked_to_read("Fren, can you read me this? <https://example.com/a>."), link);
         assert_eq!(asked_to_read("Please read this one out: https://example.com/a"), link);
-        for told in ["Read me that.", "read it to me please", "Could you read me the whole article?", "Okay, read that one out."] {
+        for told in [
+            "Read me that.",
+            "read it to me please",
+            "Could you read me the whole article?",
+            "Okay, read that one out.",
+            "can you read out the first article",
+            "can you read out the entire article?",
+            "Just read it all out loud.",
+            "Read me the full blog post you found.",
+            "Could you read the story you told me about?",
+        ] {
             assert_eq!(asked_to_read(told), Some(Source::Told), "{told}");
         }
-        for not in ["I read https://example.com/a yesterday", "read me a story", "Read", "What did you read?", "Can you read?"] {
+        for not in [
+            "I read https://example.com/a yesterday",
+            "read me a story",
+            "Read",
+            "What did you read?",
+            "Can you read?",
+            "Read the second article.",
+            "Can you read the room?",
+            "Read me the news.",
+        ] {
             assert_eq!(asked_to_read(not), None, "{not}");
         }
+    }
+
+    #[test]
+    fn no_everyday_line_asks_for_a_reading() {
+        let lines = include_str!("../../evals/everyday.txt").lines().map(str::trim);
+        let caught: Vec<&str> = lines.filter(|line| !line.starts_with('#') && asked_to_read(line).is_some()).collect();
+        assert!(caught.is_empty(), "everyday talk read aloud: {caught:?}");
     }
 
     #[test]

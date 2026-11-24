@@ -180,6 +180,73 @@ fn hush_and_stop_end_a_line_and_chatty_mode() {
 }
 
 #[test]
+fn go_to_sleep_from_the_menu_stops_it_talking_first() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    assert_eq!(turns.step(Event::Sleep { talking: false }, &after(start, 3, true)), [Action::Slept("Asleep, as asked.")]);
+    assert!(!turns.awake());
+    assert_eq!(turns.step(Event::Sleep { talking: false }, &after(start, 4, true)), [], "asleep already");
+
+    let mut talking = awake(start);
+    talking.chatty = Some(Chatty::new(None));
+    let slept = talking.step(Event::Sleep { talking: true }, &after(start, 3, true));
+    let stopped = [Action::Hush, Action::KeepSaid, note("Stopped talking."), note("Chatty mode off: you stopped it.")];
+    assert_eq!(slept[..4], stopped);
+    assert_eq!(slept[4..], [Action::Slept("Asleep, as asked.")]);
+    assert!(talking.chatty.is_none() && talking.beat_at().is_none());
+}
+
+#[test]
+fn muted_it_stops_talking_and_stays_asleep_until_unmuted() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    turns.chatty = Some(Chatty::new(None));
+    let muted = turns.step(Event::Mute { halted: false }, &after(start, 3, true));
+    assert_eq!(muted, [Action::Hush, Action::KeepSaid, Action::EndMeeting, Action::Mute], "no soft tone: muted, it makes no sound");
+    assert!(turns.muted() && !turns.awake() && turns.chatty.is_none());
+    assert_eq!(turns.step(Event::Mute { halted: false }, &after(start, 4, true)), [], "muted already");
+    assert_eq!(turns.step(Event::Called, &after(start, 5, true)), [], "Talk can't wake it");
+    assert!(!turns.awake());
+
+    let typed = turns.step(line("Hi."), &after(start, 6, true));
+    assert_eq!(typed.last(), Some(&Action::TakeTurn { started: None, chatty: false, by: None }), "a typed line still gets its reply");
+    let replied = turns.step(Event::Replied { said: "Hi.".into(), chose: Ok(Chose::default()) }, &after(start, 8, true));
+    assert_eq!(replied, [Action::ShowStatus]);
+    assert!(turns.beat.is_none(), "no beat: it can't hear whether anyone answers");
+    let company = Chose { chatty: Some(Switch::On), ..Chose::default() };
+    let refused = turns.step(Event::Replied { said: "Keep me company.".into(), chose: Ok(company) }, &after(start, 9, true));
+    assert_eq!(refused, [note("Muted, so no chatty mode: keeping you company needs its voice."), Action::ShowStatus]);
+
+    assert_eq!(turns.step(Event::Unmute, &after(start, 10, true)), [Action::Unmute]);
+    assert!(!turns.muted() && !turns.awake(), "unmuted, it listens for its name");
+    assert_eq!(turns.step(Event::Unmute, &after(start, 11, true)), []);
+    assert_eq!(turns.step(Event::Called, &after(start, 12, true)), [Action::Woke]);
+}
+
+#[test]
+fn told_to_mute_it_mutes_but_only_the_window_or_the_menu_unmutes_it() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    let said = turns.step(heard("Fren, mute yourself.", 5), &after(start, 1, true));
+    assert_eq!(
+        said[..5],
+        [Action::Brake, Action::GiveWay, note("Heard in 0.20 s"), Action::Answered, Action::Echo],
+        "it can't hear a stop after"
+    );
+    assert_eq!(said[5..], [Action::Hush, Action::KeepSaid, Action::EndMeeting, Action::Mute]);
+    assert!(turns.muted());
+    assert_eq!(turns.step(line("Unmute."), &after(start, 2, true)), [Action::Echo, note(STILL_MUTED)]);
+    assert!(turns.muted(), "typed, it's no way to unmute");
+    turns.step(Event::Unmute, &after(start, 3, true));
+    assert_eq!(turns.step(line("Unmute."), &after(start, 4, true)), [Action::Echo, note("Fren isn't muted.")]);
+    let tv = turns.step(line("Mute the TV."), &after(start, 5, true));
+    assert_eq!(tv.last(), Some(&Action::TakeTurn { started: None, chatty: false, by: None }), "the Mind's to answer");
+    assert!(Turns::new(true, None, Voices::default(), 0, start).start_muted(true).muted(), "as memory kept it");
+    let braked = awake(start).step(Event::Mute { halted: true }, &after(start, 6, true));
+    assert_eq!(braked[0], note("Stopped the rover: you muted Fren."), "as Stop did in its place");
+}
+
+#[test]
 fn a_stop_brakes_before_anything_else() {
     let start = Instant::now();
     let typed = awake(start).step(Event::Line { text: "Stop!".into(), meeting: false }, &after(start, 1, true));
@@ -242,8 +309,20 @@ fn with_the_window_open_whatever_is_said_is_a_turn() {
     let start = Instant::now();
     let mut turns = awake(start);
     let turn = turns.step(heard("What's a good name for a goat?", 40), &after(start, 10, true));
-    let its_turn = Action::TakeTurn { started: None, chatty: false };
+    let its_turn = Action::TakeTurn { started: None, chatty: false, by: None };
     assert_eq!(turn, [Action::GiveWay, note("Heard in 0.20 s"), Action::Answered, Action::Echo, its_turn]);
+}
+
+#[test]
+fn uh_or_hmm_alone_is_no_turn_and_the_next_line_is() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    // a lone "Uh" got a ramble made of old memories, three times in four minutes.
+    let thinking = [note("Only a thinking sound: still listening.")];
+    assert_eq!(turns.step(heard("Uh", 5), &after(start, 10, true)), thinking);
+    assert_eq!(turns.step(heard("Hmm.", 7), &after(start, 12, true)), thinking);
+    assert!(taken(&turns.step(heard("What's a good name for a goat?", 9), &after(start, 14, true))));
+    assert!(taken(&turns.step(heard("Uh, Fren?", 3), &after(start, 20, true))), "with its name");
 }
 
 #[test]
@@ -255,7 +334,7 @@ fn after_a_quiet_spell_only_its_name_or_a_reply_is_a_turn() {
     let dropped = turns.step(heard("Did you see the match last night?", 40), &after(start, 40, true));
     assert!(matches!(&dropped[..], [Action::Note(text)] if text.starts_with("Heard someone") && text.contains("dropped")), "{dropped:?}");
     assert!(turns.beat.is_none(), "talk in the room isn't a quiet spell to fill");
-    let its_turn = Some(Action::TakeTurn { started: None, chatty: false });
+    let its_turn = Some(Action::TakeTurn { started: None, chatty: false, by: None });
     let named = turns.step(heard("Hey Fren, did you see the match?", 40), &after(start, 45, true));
     assert_eq!(named.last(), its_turn.as_ref());
     assert!(!turns.addressed_only, "a turn opens the window again");
@@ -274,7 +353,7 @@ fn someone_who_called_it_is_heard_for_thirty_seconds() {
     turns.chatty = Some(Chatty::new(None));
     turns.step(Event::Called, &after(start, 100, true));
     let guest = turns.step(heard("Can you hear me?", 60), &after(start, 120, true));
-    assert_eq!(guest.last(), Some(&Action::TakeTurn { started: None, chatty: true }), "the first voice after its name");
+    assert_eq!(guest.last(), Some(&Action::TakeTurn { started: None, chatty: true, by: None }), "the first voice after its name");
     let later = turns.step(heard("Can you hear me?", 60), &after(start, 140, true));
     assert!(matches!(&later[..], [Action::Note(_)]), "40 s after the call: {later:?}");
 }
@@ -413,7 +492,7 @@ fn a_turn_answers_the_line_that_waited_and_opens_the_floor() {
     (turns.chatty, turns.started) = (Some(Chatty::new(None)), Some(waiting()));
     (turns.talked_over, turns.addressed_only, turns.gave_way) = (true, true, true);
     let turn = turns.step(line("Full of tomatoes."), &after(start, 5, true));
-    assert_eq!(turn, [Action::Echo, Action::TakeTurn { started: Some(waiting()), chatty: true }]);
+    assert_eq!(turn, [Action::Echo, Action::TakeTurn { started: Some(waiting()), chatty: true, by: None }]);
     assert!(!turns.calling() && !turns.strict(), "typed, so it didn't give way");
     assert!(!turns.talked_over && !turns.addressed_only && turns.awaiting().is_none());
 }
@@ -481,7 +560,7 @@ fn reading(start: Instant) -> Turns {
 
 /// Words heard over the reading, as a turn for the Mind, with the reply it gets.
 fn asked_over(turns: &mut Turns, start: Instant, n: u64, said: &str) {
-    let its_turn = Action::TakeTurn { started: None, chatty: false };
+    let its_turn = Action::TakeTurn { started: None, chatty: false, by: None };
     let asked = turns.step(heard(said, 0), &after(start, n, true));
     assert_eq!(asked, [Action::PauseReading, note("Heard in 0.20 s"), Action::Answered, Action::Echo, its_turn]);
     assert!(!turns.reading_aloud());
@@ -509,11 +588,18 @@ fn once_the_talk_goes_quiet_it_offers_once_to_go_back() {
     assert_eq!(turns.awaiting().map(|line| line.text.as_str()), Some(offer.as_str()));
     let declined = turns.step(line("Not yet, tell me more about her."), &after(start, 40, true));
     let offered = Started { text: offer, at: after(start, 38, true).secs(), called: false, plan: None, woke: false };
-    assert_eq!(declined, [Action::Echo, Action::TakeTurn { started: Some(offered), chatty: false }], "the Mind sees what it answers");
+    assert_eq!(
+        declined,
+        [Action::Echo, Action::TakeTurn { started: Some(offered), chatty: false, by: None }],
+        "the Mind sees what it answers"
+    );
     turns.step(Event::Replied { said: "Not yet.".into(), chose: Ok(Chose::default()) }, &after(start, 42, true));
     let beat = turns.step(Event::BeatDue { quiet: secs(6), talking: false }, &after(start, 50, true));
     assert_eq!(beat, [Action::TakeBeat { asked: false }], "once a stop: the beat is the Mind's again");
-    assert_eq!(turns.step(line("Sure."), &after(start, 60, true)).last(), Some(&Action::TakeTurn { started: None, chatty: false }));
+    assert_eq!(
+        turns.step(line("Sure."), &after(start, 60, true)).last(),
+        Some(&Action::TakeTurn { started: None, chatty: false, by: None })
+    );
     assert_eq!(turns.step(line("Back to the article."), &after(start, 70, true)), [Action::Echo, Action::ReadOn]);
 }
 
@@ -542,13 +628,27 @@ fn a_stop_the_page_a_plan_or_a_typed_line_pauses_a_reading() {
     );
     turns.step(line("go on"), &after(start, 16, true));
     let typed = turns.step(line("What year was that?"), &after(start, 20, true));
-    assert_eq!(typed, [Action::Echo, Action::PauseReading, Action::TakeTurn { started: None, chatty: false }]);
+    assert_eq!(typed, [Action::Echo, Action::PauseReading, Action::TakeTurn { started: None, chatty: false, by: None }]);
     assert_eq!(turns.step(line("Where were we?"), &after(start, 30, true)), [Action::Echo, Action::ReadOn]);
     let plan = turns.step(Event::PlanReady { plan: 4, text: "Time for the call.".into() }, &after(start, 40, true));
     assert_eq!(plan[0], Action::PauseReading, "{plan:?}");
     assert_eq!(turns.step(line("continue"), &after(start, 50, true)), [Action::Echo, Action::ReadOn]);
     assert!(turns.awaiting().is_some(), "the plan's line still waits for its answer");
     assert_eq!(turns.step(line("/quit"), &after(start, 60, true)), [Action::Echo, Action::PauseReading, Action::Quit], "its place is kept");
+}
+
+#[test]
+fn muted_a_reading_waits_for_its_voice() {
+    let start = Instant::now();
+    let mut turns = reading(start);
+    assert_eq!(
+        turns.step(Event::Mute { halted: false }, &after(start, 10, true)),
+        [Action::PauseReading, Action::EndMeeting, Action::Mute]
+    );
+    assert!(!turns.reading_aloud());
+    assert_eq!(turns.step(line("Carry on."), &after(start, 12, true)), [Action::Echo, Action::Say(aloud::NO_VOICE.to_string())]);
+    turns.step(Event::Unmute, &after(start, 14, true));
+    assert_eq!(turns.step(line("Carry on."), &after(start, 16, true)), [Action::Echo, Action::ReadOn]);
 }
 
 #[test]
@@ -559,7 +659,10 @@ fn a_reading_ends_at_its_end_or_when_told_to_stop() {
         turns.step(Event::ReadDone, &after(start, 300, true)),
         [Action::EndReading, note("Finished reading \"Batteries\"."), Action::Say(aloud::THE_END.to_string())]
     );
-    assert_eq!(turns.step(line("go on"), &after(start, 310, true)).last(), Some(&Action::TakeTurn { started: None, chatty: false }));
+    assert_eq!(
+        turns.step(line("go on"), &after(start, 310, true)).last(),
+        Some(&Action::TakeTurn { started: None, chatty: false, by: None })
+    );
     let mut turns = reading(start);
     // "Stop" in it brakes a body first, as it always does.
     let stopped = turns.step(heard("Okay, stop reading.", 0), &after(start, 20, true));
@@ -584,7 +687,7 @@ fn what_cant_be_read_is_said_or_goes_to_the_mind() {
     let mut turns = awake(start);
     assert_eq!(turns.step(line("Read me that."), &after(start, 1, true)), [Action::Echo, Action::Fetch(Source::Told)]);
     let nothing = turns.step(Event::Fetched(Err(Unread::Nothing)), &after(start, 2, true));
-    assert_eq!(nothing, [Action::TakeTurn { started: None, chatty: false }], "no story was told: the Mind answers");
+    assert_eq!(nothing, [Action::TakeTurn { started: None, chatty: false, by: None }], "no story was told: the Mind answers");
     turns.step(line(&format!("read {PAGE}")), &after(start, 3, true));
     let failed = turns.step(Event::Fetched(Err(Unread::Failed(aloud::COULDNT_OPEN))), &after(start, 4, true));
     assert_eq!(failed, [Action::Say(aloud::COULDNT_OPEN.to_string())]);
@@ -602,9 +705,12 @@ fn a_hello_offers_a_reading_kept_from_another_day() {
     let mut turns = awake(start);
     let hello = Chose { offered: Some("Batteries".into()), ..Chose::default() };
     turns.step(Event::Replied { said: "Hi Fren.".into(), chose: Ok(hello) }, &after(start, 3, true));
-    assert_eq!(turns.step(line("Not now."), &after(start, 5, true)).last(), Some(&Action::TakeTurn { started: None, chatty: false }));
+    assert_eq!(
+        turns.step(line("Not now."), &after(start, 5, true)).last(),
+        Some(&Action::TakeTurn { started: None, chatty: false, by: None })
+    );
     assert!(turns.aloud.is_none(), "declined, it's left in memory");
-    assert_eq!(turns.step(line("Yes."), &after(start, 9, true)).last(), Some(&Action::TakeTurn { started: None, chatty: false }));
+    assert_eq!(turns.step(line("Yes."), &after(start, 9, true)).last(), Some(&Action::TakeTurn { started: None, chatty: false, by: None }));
     assert_eq!(turns.step(line("Carry on reading."), &after(start, 20, true)), [Action::Echo, Action::Fetch(Source::Saved)]);
 }
 
@@ -641,4 +747,23 @@ fn mind_lists_the_minds_and_a_name_switches_them() {
     let mut turns = reading(start);
     let switched = turns.step(line("/mind qwen3:8b"), &after(start, 5, true));
     assert_eq!(switched, [Action::Echo, Action::PauseReading, Action::SwitchMind("qwen3:8b".into())], "the voice would stall");
+}
+
+#[test]
+fn each_line_is_answered_as_whoever_said_it_once_someone_else_is_here() {
+    let start = Instant::now();
+    let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    let by = |actions: Vec<Action>| match actions.last() {
+        Some(Action::TakeTurn { by, .. }) => by.clone(),
+        other => panic!("no turn: {other:?}"),
+    };
+    assert_eq!(by(turns.step(heard_in("How's it going?", 3, &owner), &after(start, 5, true))), None, "the owner alone");
+    // introduced, then told her name, Fren took everyone after for her.
+    let met = turns.step(heard_in("Friend meets Imani. She's my colleague.", 3, &owner), &after(start, 10, true));
+    assert_eq!(by(met), Some(Who::Owner));
+    assert_eq!(by(turns.step(heard_in("Hello Fren.", 3, &guest), &after(start, 20, true))), Some(Who::Named("Imani".into())));
+    assert_eq!(by(turns.step(heard_in("It's Amara.", 3, &owner), &after(start, 30, true))), Some(Who::Owner));
+    assert_eq!(by(turns.step(line("Who's here?"), &after(start, 40, true))), Some(Who::Unsure), "typed: no voice to tell by");
 }

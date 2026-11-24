@@ -71,20 +71,20 @@ impl Drop for MemoryKey {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Bytes from macOS's random generator, the one its own keys come from.
 #[cfg(target_os = "macos")]
-fn random(bytes: &mut [u8]) {
+pub(crate) fn random(bytes: &mut [u8]) {
     // SAFETY: arc4random_buf fills exactly the `bytes.len()` bytes it's given, and can't fail.
     unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) }
 }
 
 /// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU (ENGINEERING.md, Testing).
 #[cfg(not(target_os = "macos"))]
-fn random(bytes: &mut [u8]) {
+pub(crate) fn random(bytes: &mut [u8]) {
     use std::io::Read;
     std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(bytes)).expect("Linux's /dev/urandom answers");
 }

@@ -1,7 +1,8 @@
-//! Looking something up when asked, during the turn: the top pages on the web when this Mac has a web search, and the
-//! top stories in the news when it's about something recent; without one, the opening of the best Wikipedia page and
-//! the news. Asked at once and each given IN_TIME, with the face looking meanwhile. Only the words looked up leave the
-//! computer. What the words ask, where they're read and what the Mind reads of the answer are `ukoo-core`'s (`lookup`).
+//! Looking something up when asked, during the turn: the top pages on the web when this Mac has a web search, and when
+//! it's about something recent the web's news of the last week and the top stories in the news; without one, the
+//! opening of the best Wikipedia page and the news. Asked at once and each given IN_TIME, with the face looking
+//! meanwhile. Only the words looked up leave the computer. What the words ask, where they're read and what the Mind
+//! reads of the answer are `ukoo-core`'s (`lookup`).
 
 use std::time::{Duration, Instant};
 
@@ -74,12 +75,14 @@ pub(super) async fn find(lookups: &Lookups, screen: &Screen, query: &str, source
     looked(query, &outcome)
 }
 
-/// The note for "tell me more" just after a lookup or a story Fren told: more of the page it came from, read in time,
-/// with the face looking meanwhile; or, as the error, the note saying it wouldn't open.
-pub(super) async fn read_on(lookups: &Lookups, screen: &Screen, raised: &Raised) -> Result<String, String> {
+/// The note for "tell me more" just after a lookup or a story Fren told: more of the page it came from, the one Fren's
+/// last words (`said_last`) told of, read in time, with the face looking meanwhile; or, as the error, the note saying it
+/// wouldn't open.
+pub(super) async fn read_on(lookups: &Lookups, screen: &Screen, raised: &Raised, said_last: &str) -> Result<String, String> {
     screen.note(&format!("Reading more on \"{}\"…", raised.topic));
     screen.looking(true);
-    let page = in_time(async { research::article(lookups, &raised.link).await.ok_or_else(|| anyhow!("no words on the page")) }).await;
+    let page =
+        in_time(async { research::article(lookups, raised.page(said_last)).await.ok_or_else(|| anyhow!("no words on the page")) }).await;
     screen.looking(false);
     match page {
         Ok(page) if !page.trim().is_empty() => Ok(lookup::read_on(&raised.topic, &page)),
@@ -94,7 +97,7 @@ pub(super) async fn read_on(lookups: &Lookups, screen: &Screen, raised: &Raised)
 fn looked(query: &str, outcome: &Outcome) -> Looked {
     let (riding, adding) = match outcome {
         Outcome::Found(found) => {
-            (Some(Raised::looked_up(query, found.link(), lookup::riding(query, found))), Some(lookup::adding(query, found)))
+            (Some(Raised::looked_up(query, found.clone(), lookup::riding(query, found))), Some(lookup::adding(query, found)))
         }
         Outcome::Nothing | Outcome::Failed => (None, None),
     };
@@ -120,7 +123,7 @@ pub(super) async fn fetch(lookups: &Lookups, query: &str, sources: Sources, scre
     let news = async { if reads.news { in_time(research::search(lookups, query)).await } else { Ok(Vec::new()) } };
     let web = async {
         match lookups.web().filter(|_| reads.web) {
-            Some(web) => in_time(web.search(query)).await,
+            Some(web) => in_time(web.search(query, sources)).await,
             None => Ok(Vec::new()),
         }
     };

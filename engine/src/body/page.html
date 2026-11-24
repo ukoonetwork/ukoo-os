@@ -3,344 +3,753 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Fren</title>
+<title>Ukoo</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&family=Michroma&family=Kalam:wght@700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&family=Martian+Mono:wght@400;500&family=Kalam:wght@700&display=swap">
 <!-- Draws sketches by hand; without it a sketch is a plain list. -->
 <script async src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
 <style>
+  /* The night stage, from the design canvas's "Ukoo · the window" boards. Night only. */
   :root {
     color-scheme: dark;
-    --bg: #050505; --ink: #f2efe9; --muted: rgba(242, 239, 233, .62); --faint: rgba(242, 239, 233, .34);
-    --line: rgba(242, 239, 233, .09); --glass: rgba(16, 15, 14, .72); --bone: #e3d7c1;
-    --amber: #f0b46a; --light: #ffd9a0; --bad: #e8875f;
-    --text: "Archivo", system-ui, -apple-system, "Segoe UI", sans-serif;
-    --mark: "Michroma", "Archivo", system-ui, sans-serif;
-    --mono: "Martian Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --bg: #0b0a09; --card: #141311; --cardline: rgba(243, 238, 229, .09); --line: rgba(243, 238, 229, .08);
+    --text: #f3eee5; --text2: #9a948a; --fill: rgba(243, 238, 229, .07); --fill2: rgba(243, 238, 229, .12);
+    --sel: rgba(255, 244, 222, .12); --bone: #e6dcc8; --onbone: #12100d; --red: #ff4245; --amber: #f0b46a;
+    --glass: rgba(30, 28, 25, .72); --glassline: rgba(255, 255, 255, .1);
+    --glassshadow: 0 10px 30px rgba(0, 0, 0, .5), 0 0 0 .5px rgba(255, 255, 255, .08);
+    --float: rgba(30, 28, 25, .74); --floatshadow: 0 24px 60px -24px rgba(0, 0, 0, .85), inset 0 0 0 .5px rgba(255, 255, 255, .13);
+    --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif;
+    --disp: "Archivo", "Helvetica Neue", Arial, sans-serif;
+    --mono: "Martian Mono", ui-monospace, Menlo, monospace;
     --gutter: clamp(16px, 2.4vw, 28px);
-    --rail: 340px;
+    --drawer: 420px;
+    --top: 52px;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body {
-    background: var(--bg); color: var(--ink); font: 15px/1.5 var(--text); overflow: hidden;
-    -webkit-font-smoothing: antialiased;
-  }
-  button { font: inherit; color: inherit; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.38 var(--ui); overflow: hidden; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; border: 0; margin: 0; padding: 0; background: transparent; cursor: pointer; }
+  button:disabled { cursor: default; }
+  [hidden] { display: none !important; }
+  .i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .mono { font-family: var(--mono); font-weight: 500; letter-spacing: .13em; text-transform: uppercase; }
+  .disp { font-family: var(--disp); font-stretch: 116%; letter-spacing: -.03em; }
+  .glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%);
+    box-shadow: var(--glassshadow), inset 0 1px 0 var(--glassline); }
 
-  .room { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse 90% 70% at 50% 40%, #121110 0%, transparent 72%); }
+  .win { position: fixed; inset: 0; overflow: hidden; background: radial-gradient(44% 40% at 50% 33%, rgba(255, 214, 160, .11), transparent 70%), var(--bg); }
 
-  .app {
-    position: relative; height: 100dvh; display: grid;
-    grid-template-columns: 0 1fr 0; grid-template-rows: auto 1fr auto;
-    transition: grid-template-columns .45s cubic-bezier(.2, .7, .2, 1);
-  }
-  body.system-open .app { grid-template-columns: var(--rail) 1fr 0; }
-  body.log-open .app { grid-template-columns: 0 1fr var(--rail); }
-  body.system-open.log-open .app { grid-template-columns: var(--rail) 1fr var(--rail); }
+  /* The top bar: Ukoo, then quick controls, the conversation, Memory and Settings, and Mute on its own. */
+  .top { position: absolute; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 10px;
+    padding: 0 14px 0 18px; z-index: 7; }
+  /* In the Ukoo app the window's buttons sit at the bar's left end. */
+  body.in-app .top { padding-left: 84px; }
+  .title { font-size: 15px; font-weight: 600; color: rgba(243, 238, 229, .72); user-select: none; -webkit-user-select: none; }
+  .spacer { flex: 1; }
+  .tgroup { display: flex; align-items: center; height: 34px; border-radius: 17px; padding: 0 3px; }
+  .tb { height: 28px; min-width: 28px; padding: 0 10px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 12.5px; font-weight: 500; transition: background .15s; }
+  .tb:hover:not(:disabled), .tb[aria-pressed="true"], .tb[aria-expanded="true"] { background: var(--sel); }
+  .tb:disabled { opacity: .4; }
+  .tb .k { font-size: 10.5px; opacity: .6; }
+  /* Muted, Mute lights up as Unmute, the face dims, and the dock's microphone unmutes. */
+  #mute .off, body.muted #mute .on, body.muted #mute .k { display: none; }
+  body.muted #mute .off { display: block; }
+  body.muted #mute { background: var(--bone); color: var(--onbone); font-weight: 600; }
+  body.muted .face { opacity: .35; }
 
-  /* Top bar */
-  .bar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: calc(var(--gutter) * .7) var(--gutter); z-index: 3; }
-  .label { font: 500 10.5px/1 var(--mono); letter-spacing: .26em; text-transform: uppercase; color: var(--amber); }
-  .label b { color: var(--faint); font-weight: 400; margin: 0 .5em; }
-  .tools { display: flex; align-items: center; gap: 8px; }
-  .link { display: flex; align-items: center; gap: 8px; font: 10.5px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--faint); margin-right: 6px; }
-  .link i { width: 6px; height: 6px; border-radius: 50%; background: var(--light); box-shadow: 0 0 10px var(--light); }
-  body.offline .link i { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
-  #time { font: 10.5px/1 var(--mono); letter-spacing: .18em; color: var(--muted); margin-right: 8px; }
-  .chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 999px;
-    border: 1px solid var(--line); background: rgba(255, 255, 255, .02); cursor: pointer;
-    font: 10.5px/1 var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--muted); transition: .2s; }
-  .chip:hover { color: var(--ink); border-color: rgba(242, 239, 233, .22); }
-  .chip[aria-pressed="true"] { color: var(--ink); border-color: rgba(240, 180, 106, .45); background: rgba(240, 180, 106, .07); }
+  /* The stage: the face centred and large, what was heard under it, then the reply in big type. */
+  .stage { position: absolute; left: 0; top: 0; bottom: 0; right: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; padding: var(--top) var(--gutter) calc(118px + env(safe-area-inset-bottom)); transition: right .35s cubic-bezier(.2, .7, .2, 1);
+    container-type: inline-size; container-name: stage; }
+  .face { position: relative; flex: none; width: min(562px, 100%, (100vh - 330px) * 360 / 132); min-width: 220px; aspect-ratio: 360 / 132;
+    transition: opacity .4s;
+    -webkit-mask-image: radial-gradient(closest-side, #000 25%, transparent); mask-image: radial-gradient(closest-side, #000 25%, transparent); }
+  .face canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .captions { width: min(640px, 100%); min-height: 8.5em; margin-top: 18px; display: flex; flex-direction: column; align-items: center; transition: opacity .8s; }
+  .captions.stale { opacity: .38; }
+  .said { display: flex; align-items: baseline; justify-content: center; gap: 10px; max-width: 100%; font-size: 14px; color: var(--text2); text-align: left; }
+  .said[hidden] { display: none; }
+  .said #heard { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .chip { flex: none; font-size: 8px; padding: 3px 7px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--cardline); color: var(--text2); }
+  .cap { margin: 14px 0 0; text-align: center; font-size: clamp(21px, 2.3vw + 4px, 30px); line-height: 1.22; font-weight: 500; text-wrap: balance; }
+  .hint { margin: 10px 0 0; min-height: 1.4em; font-size: 13px; color: var(--text2); text-align: center; }
+  #progress { width: 180px; height: 2px; margin-top: 10px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  #progress i { display: block; width: 0; height: 100%; background: var(--bone); transition: width 1s linear; }
+  body.offline .face { opacity: .55; }
 
-  /* Side rails: system on the left, transcript on the right */
-  .rail { grid-row: 2 / 4; min-width: 0; overflow: hidden; z-index: 2; }
-  .rail > .inner { width: var(--rail); height: 100%; display: flex; flex-direction: column; gap: 22px;
-    padding: 6px var(--gutter) var(--gutter); }
-  .system { grid-column: 1; }
-  .transcript { grid-column: 3; }
-  .rail h2 { margin: 0 0 12px; }
-  .rail section { min-height: 0; }
-  dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: 10px 12px; font-size: 13.5px; }
-  dt { font: 10px/1.9 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
-  dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
-  #minds { max-width: 100%; padding: 0 0 2px; border: 0; border-bottom: 1px solid var(--faint); background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
-  #minds option { background: var(--bg); color: var(--ink); }
-  dd.tune { display: flex; align-items: center; gap: 10px; }
-  .tune[hidden] { display: none; }
-  .tune input { flex: 1; min-width: 0; margin: 0; accent-color: rgb(240, 180, 106); cursor: pointer; }
-  .tune output { min-width: 6ch; font: 10.5px/1 var(--mono); color: var(--muted); text-align: right; }
+  /* What Fren shows floats beside the face; a sketch takes the middle of the stage. */
+  .card { position: absolute; right: 40px; top: calc(var(--top) + 64px); width: 300px; max-height: calc(100% - var(--top) - 200px); z-index: 4;
+    display: flex; flex-direction: column; padding: 10px 10px 14px; border-radius: 20px; background: var(--float);
+    -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); box-shadow: var(--floatshadow); }
+  .card-body { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; border-radius: 12px; background: #000; }
+  .card-body .picture { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+  .card header { display: flex; gap: 10px; align-items: flex-start; margin: 12px 4px 0 6px; }
+  .card header div { flex: 1; min-width: 0; }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+  .card header p { margin: 4px 0 0; font-size: 8px; line-height: 1.6; color: var(--text2); }
+  .card header p:empty, .card footer:empty { display: none; }
+  .card .close { flex: none; width: 24px; height: 24px; border-radius: 12px; background: var(--fill); color: var(--text2); font-size: 15px; line-height: 24px; }
+  .card .close:hover { color: var(--text); background: var(--fill2); }
+  .card footer { margin: 6px 6px 0; font-size: 11.5px; color: var(--text2); }
+  .card footer a { color: var(--text2); }
+  .tiles { position: relative; width: 100%; overflow: hidden; background: #1a2125; }
+  .tiles img { position: absolute; width: 256px; height: 256px; }
+  .pin { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+    background: var(--text); box-shadow: 0 0 0 3px rgba(0, 0, 0, .55); }
+  .camp { display: block; width: 100%; max-height: 40vh; }
+  .camp .ground { fill: #0d0c0b; stroke: rgba(242, 239, 233, .22); stroke-width: .06; }
+  .camp .zone { fill: rgba(232, 135, 95, .16); stroke: #e8875f; stroke-width: .05; stroke-dasharray: .22 .16; }
+  .camp .place { fill: var(--text); }
+  .camp .label { fill: var(--text2); font: .46px var(--ui); text-anchor: middle; }
+  .camp .rover { fill: var(--bone); }
+  .card.wide { right: auto; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 12px); width: min(900px, calc(100% - 2 * var(--gutter)));
+    max-height: calc(100% - var(--top) - 150px); }
+  .stage.showing .face { opacity: .2; }
+  .chalk { background: radial-gradient(ellipse 80% 70% at 50% 45%, #1b1917, #0b0a09 80%); }
+  .card-body.board { display: block; }
+  .card-body.board svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 300px); }
+  .card-body.ideas { display: block; padding: 16px 22px 20px; background: transparent; }
+  .ideas h3 { margin: 0 0 8px; font: 700 22px/1.3 "Kalam", var(--ui); color: var(--amber); }
+  .ideas ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+  /* A plan: a checklist with how far along it is, the next step lit, and when each falls; then the line after it and
+     its exports. Its name is the card's title. */
+  /* The plan is on its card, so the big caption, which held all of it as it was written, makes way. */
+  .stage.showing-plan .captions { visibility: hidden; }
+  .card-body.plan { display: block; place-items: normal; overflow-y: auto; padding: 8px 24px 16px; background: transparent; scrollbar-width: thin; }
+  .plan .progress { display: flex; align-items: center; gap: 12px; margin: 2px 2px 12px; }
+  .plan .progress .mono { font-size: 9px; color: var(--text2); white-space: nowrap; }
+  .plan .bar { flex: 1; height: 3px; border-radius: 2px; background: rgba(243, 238, 229, .12); overflow: hidden; }
+  .plan .bar i { display: block; height: 100%; border-radius: 2px; background: var(--amber); transition: width .3s; }
+  .plan ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+  .plan .row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; font-size: 15px; line-height: 1.4; }
+  .plan li.next > .row { background: #1c1a17; }
+  .plan li.done > .row .what { color: var(--text2); text-decoration: line-through; text-decoration-color: rgba(154, 148, 138, .6); }
+  .plan .tick { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--onbone);
+    box-shadow: inset 0 0 0 1.5px rgba(243, 238, 229, .35); }
+  .plan .tick:hover { box-shadow: inset 0 0 0 1.5px var(--bone); }
+  .plan li.next > .row .tick { box-shadow: inset 0 0 0 1.5px var(--amber); }
+  .plan .tick[aria-pressed="true"] { background: var(--bone); box-shadow: none; }
+  .plan .tick svg { width: 12px; height: 12px; stroke-width: 2.6; visibility: hidden; }
+  .plan .tick[aria-pressed="true"] svg { visibility: visible; }
+  /* A step's words open it: Fren writes smaller steps under it the first time, kept after that. */
+  .plan .what { flex: 1; min-width: 0; text-align: left; line-height: inherit; border-radius: 6px; }
+  .plan .what:hover { color: var(--bone); }
+  .plan .fold { flex: none; color: var(--text2); display: grid; place-items: center; }
+  .plan .fold .i { width: 14px; height: 14px; transition: transform .2s; }
+  .plan li.open > .row .fold .i { transform: rotate(90deg); }
+  .plan .parts { margin: 0 0 8px 31px; padding-left: 12px; border-left: 1px solid rgba(243, 238, 229, .14); display: grid; gap: 0; }
+  .plan .parts .row { padding: 5px 8px; font-size: 13.5px; gap: 10px; }
+  .plan .parts .tick { width: 16px; height: 16px; }
+  .plan .parts .tick svg { width: 10px; height: 10px; }
+  .plan .writing { display: flex; align-items: center; gap: 6px; margin: 0 0 8px 43px; font: 500 9px var(--mono); letter-spacing: .1em;
+    text-transform: uppercase; color: var(--text2); }
+  .plan .writing i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); animation: writing 1.2s ease-in-out infinite; }
+  .plan .writing i:nth-child(2) { animation-delay: .2s; }
+  .plan .writing i:nth-child(3) { animation-delay: .4s; margin-right: 6px; }
+  @keyframes writing { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+  .plan .now { flex: none; font: 500 8.5px var(--mono); letter-spacing: .12em; text-transform: uppercase; padding: 3px 7px; border-radius: 6px;
+    background: var(--amber); color: var(--onbone); }
+  .plan .when { flex: none; font: 500 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text2); white-space: nowrap; }
+  .plan li.next > .row .when { color: var(--amber); }
+  .plan .after { margin: 16px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
+  .exports { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: .5px solid var(--line); }
+  .exports button { height: 30px; padding: 0 13px; border-radius: 15px; font-size: 9px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16); }
+  .exports button:hover { background: var(--fill); }
+  .exports .saved { font-size: 11.5px; color: var(--text2); }
+
+  /* The dock: a line to type into, Space to talk, and the microphone, which follows Fren. */
+  .dockwrap { position: absolute; left: 50%; bottom: calc(30px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: min(620px, calc(100% - 2 * var(--gutter))); z-index: 3; }
+  .dock { height: 54px; border-radius: 27px; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 20px; }
+  #said { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font: 14px var(--ui); }
+  #said::placeholder { color: var(--text2); }
+  .dock .k { flex: none; font-size: 9px; color: var(--text2); padding: 4px 8px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--cardline); }
+  .mic { position: relative; flex: none; width: 40px; height: 40px; border-radius: 20px; background: var(--bone); color: var(--onbone);
+    display: flex; align-items: center; justify-content: center; transition: transform .2s; }
+  .mic:hover:not(:disabled) { transform: scale(1.05); }
+  .mic:disabled { opacity: .35; }
+  .mic .i { width: 18px; height: 18px; }
+  .mic .stop, .mic .muted-icon { display: none; }
+  body[data-face="speaking"] .mic .mic-icon { display: none; }
+  body[data-face="speaking"] .mic .stop { display: block; }
+  body.muted .mic { background: var(--fill2); color: var(--text2); }
+  body.muted .mic .mic-icon, body.muted .mic .stop { display: none; }
+  body.muted .mic .muted-icon { display: block; }
+  body.muted .mic::after { animation: none; border-color: transparent; }
+  .mic::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid transparent; }
+  body[data-face="listening"] .mic::after { border-color: rgba(230, 220, 200, .55); animation: ring 1.8s ease-out infinite; }
+  body[data-face="thinking"] .mic::after, body[data-face="looking"] .mic::after { border-top-color: rgba(230, 220, 200, .85); animation: spin .9s linear infinite; }
+  body[data-face="calling"] .mic { animation: call .5s ease-in-out infinite alternate; }
+
+  /* The conversation, in a drawer on the right: your words in bone, Fren's on a card. */
+  .drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(var(--drawer), 100%); z-index: 5; display: flex; flex-direction: column;
+    padding: calc(var(--top) + 14px) 18px calc(20px + env(safe-area-inset-bottom)); background: rgba(18, 17, 16, .94);
+    border-left: .5px solid var(--line); transform: translateX(100%); visibility: hidden;
+    transition: transform .35s cubic-bezier(.2, .7, .2, 1), visibility 0s .35s; }
+  body.log-open #transcript, body.docs-open #docs { transform: none; visibility: visible; transition: transform .35s cubic-bezier(.2, .7, .2, 1); }
+  .dh { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px 12px; border-bottom: .5px solid var(--line); }
+  .dh b { font-size: 17px; font-weight: 600; }
+  .dh .mono { font-size: 8.5px; color: var(--text2); }
+  #log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 12px 2px 4px; scrollbar-width: thin; }
+  #log > :first-child { margin-top: auto; }
+  .empty { margin: 0; color: var(--text2); font-size: 13.5px; text-align: center; }
+  .m { display: flex; flex-direction: column; align-items: flex-start; }
+  .m.you { align-items: flex-end; }
+  .who { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .m.you .who { flex-direction: row-reverse; }
+  .who time { font-size: 9px; color: var(--text2); }
+  .mark { width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; background: #0e0d0b;
+    box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14); }
+  .mark svg { width: 15px; height: 15px; fill: var(--bone); }
+  .m p { margin: 6px 0 0; max-width: 92%; padding: 9px 14px; border-radius: 18px 18px 18px 6px; font-size: 14px; line-height: 1.42;
+    white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .m.you p { border-radius: 18px 18px 6px 18px; background: var(--bone); color: var(--onbone); box-shadow: none; }
+  /* A sketch stays on Fren's line it came with, to open again. */
+  .att { margin-top: 8px; display: flex; align-items: center; gap: 12px; max-width: 100%; border-radius: 16px; padding: 8px 16px 8px 8px;
+    background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); text-align: left; }
+  .att:hover, .att[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgba(230, 220, 200, .45); }
+  .att .thumb { flex: none; width: 74px; height: 52px; border-radius: 10px; overflow: hidden; }
+  .att .thumb svg { display: block; width: 100%; height: 100%; }
+  .att .thumb path { vector-effect: non-scaling-stroke; stroke-width: 1px; }
+  .att .thumb text { display: none; }
+  .att .what { display: grid; min-width: 0; }
+  .att b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .att .mono { font-size: 8.5px; color: var(--text2); margin-top: 3px; }
+  /* A plan's chip, and its row in the Docs list: a sheet with lines on it. */
+  .att .thumb.doc { display: grid; place-items: center; background: #1c1a17; }
+  .att .thumb.doc svg { width: 40px; height: 40px; }
+  .att .thumb.doc rect { fill: var(--bone); }
+  .att .thumb.doc path { vector-effect: none; stroke: var(--onbone); stroke-width: 1.6px; stroke-linecap: round; }
+  /* The Docs list covers the conversation while it's open, and leaves it as it was when closed. */
+  #docs { z-index: 6; }
+  .docs-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px 2px 4px; scrollbar-width: thin; }
+  .docs-list .att { width: 100%; margin: 0; }
+
+  /* Quick controls: the Mind, the voice, its speed and its volume. */
+  .pop { position: absolute; top: calc(var(--top) + 4px); width: 330px; max-width: calc(100% - 16px); padding: 16px 16px 12px; border-radius: 18px;
+    z-index: 8; background: rgba(32, 30, 27, .92); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%);
+    box-shadow: 0 24px 60px -16px rgba(0, 0, 0, .85), inset 0 0 0 .5px rgba(255, 255, 255, .14); }
+  .lab { display: flex; justify-content: space-between; align-items: baseline; font-size: 8.5px; color: var(--text2); margin: 14px 2px 8px; }
+  .pop > .lab:first-child { margin-top: 0; }
+  .lab b { font: 500 12px var(--ui); letter-spacing: 0; text-transform: none; color: var(--text); }
+  .sel { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 11px;
+    background: var(--fill); box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .1); font-size: 13.5px; }
+  .sel select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+  .sel select:disabled { cursor: progress; }
+  .sel:focus-within { box-shadow: inset 0 0 0 1.5px rgba(230, 220, 200, .55); }
+  .badge { font-size: 7.5px; padding: 3px 6px; border-radius: 5px; background: var(--text); color: var(--onbone); }
+  .chev { margin-left: auto; color: var(--text2); }
+  .pop .note { margin: 6px 2px 0; font-size: 11.5px; line-height: 1.4; color: var(--text2); }
+  .vseg { display: flex; gap: 6px; }
+  .vseg button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 34px; border-radius: 10px; font-size: 12.5px;
+    box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12); }
+  .vseg button:hover { background: var(--fill); }
+  .vseg button[aria-pressed="true"] { background: var(--text); color: var(--onbone); font-weight: 600; }
+
+  /* Phones: on the Mac, the address and code a phone pairs with, and the phones paired; on a phone, where it types the code. */
+  .wide { width: 100%; height: 36px; margin-top: 12px; border-radius: 10px; background: var(--bone); color: var(--onbone); font-size: 13px; font-weight: 600; }
+  .wide.quiet { background: var(--fill); color: var(--text); font-weight: 500; }
+  .addr { margin: 4px 2px 0; font-size: 12px; letter-spacing: .04em; text-transform: none; color: var(--text); overflow-wrap: anywhere; user-select: all; }
+  .code { margin: 2px 2px 0; font-size: 40px; font-weight: 700; letter-spacing: .12em; }
+  .phone-list { list-style: none; margin: 0; padding: 0; }
+  .phone-list li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-top: .5px solid var(--line); }
+  .phone-list li:first-child { border-top: 0; }
+  .phone-list span { flex: 1; }
+  .phone-list small { display: block; color: var(--text2); font-size: 11px; }
+  .phone-list button { padding: 5px 10px; border-radius: 8px; background: var(--fill); font-size: 12px; }
+  body.on-phone #phones-toggle { display: none; }
+  .pairing { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(11, 10, 9, .86); }
+  .pair-card { width: min(340px, 100%); padding: 22px 20px 18px; border-radius: 22px; }
+  .pair-card b { font-size: 22px; font-weight: 650; }
+  .pair-card p { margin: 8px 0 0; color: var(--text2); font-size: 13.5px; line-height: 1.4; }
+  .pair-card input { width: 100%; margin-top: 16px; height: 56px; border-radius: 12px; border: 0; background: var(--fill2); color: var(--text);
+    font: 600 28px var(--mono); letter-spacing: .3em; text-align: center; }
+  .pair-card input:focus { outline: 1.5px solid rgba(230, 220, 200, .55); }
+  .pair-card .pair-err { color: var(--amber); min-height: 1.4em; }
+  .vseg .i { width: 10px; height: 10px; fill: currentColor; stroke: none; }
+  .slide { display: flex; align-items: center; gap: 10px; }
+  .slide .i { width: 15px; height: 15px; color: var(--text2); }
+  .ticked { position: relative; flex: 1; display: flex; }
+  .ticks { position: absolute; left: 9px; right: 9px; top: 50%; display: flex; justify-content: space-between; margin-top: -1.5px; pointer-events: none; }
+  .ticks i { width: 3px; height: 3px; border-radius: 2px; background: rgba(11, 10, 9, .6); }
+  input[type="range"] { -webkit-appearance: none; appearance: none; flex: 1; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer; --at: 50%; }
+  input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, var(--bone) var(--at), rgba(243, 238, 229, .16) var(--at)); }
+  input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 9px;
+    background: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+  input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(243, 238, 229, .16); }
+  input[type="range"]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--bone); }
+  input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 9px; background: var(--text); }
+  input[type="range"]:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 4px; border-radius: 4px; }
+  .ends { display: flex; justify-content: space-between; margin: 5px 2px 0; font-size: 10.5px; color: var(--text2); }
+  .more { display: block; width: calc(100% + 8px); margin: 14px -4px 0; padding: 9px 6px 2px; border-top: .5px solid rgba(255, 255, 255, .1); font-size: 12.5px;
+    color: var(--text2); text-align: left; }
+  .more:hover { color: var(--text); }
+
+  /* Settings, over the stage until they get a window of their own: Kept speech first. */
+  .sheet { width: min(560px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 0; border: 0; border-radius: 14px; color: var(--text); overflow: auto;
+    background: radial-gradient(60% 30% at 50% 0, rgba(255, 214, 160, .1), transparent 70%), var(--bg);
+    box-shadow: 0 0 0 1px var(--cardline), 0 30px 80px -30px #000; }
+  .sheet::backdrop { background: rgba(5, 5, 5, .62); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  .sheet-top { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 18px; border-bottom: 1px solid var(--line); }
+  .sheet-top b { font-weight: 600; color: rgba(243, 238, 229, .72); }
+  .sheet-top button { width: 28px; height: 28px; border-radius: 14px; font-size: 18px; color: var(--text2); }
+  .sheet-top button:hover { background: var(--sel); color: var(--text); }
+  .set { margin: 18px 20px 22px; padding: 16px 18px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 13px; line-height: 1.45; }
+  .set-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .set h2 { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.15; }
+  .set p { margin: 8px 0 0; color: var(--text2); }
+  .set p b { color: var(--text); font-weight: 500; }
+  .set .lab { margin: 16px 0 7px; font-size: 9.5px; }
+  .set .lab b { font-size: 13px; }
+  .sw { flex: none; position: relative; width: 38px; height: 22px; border-radius: 11px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); transition: background .15s; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text2); transition: left .15s; }
+  .sw[aria-checked="true"] { background: var(--bone); }
+  .sw[aria-checked="true"]::after { left: 19px; background: var(--onbone); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 10px; background: var(--fill); }
+  .seg button { padding: 8px 10px; border-radius: 8px; text-align: left; }
+  .seg button:hover:not([aria-checked="true"]):not(:disabled) { background: var(--fill); }
+  .seg small { display: block; margin-top: 1px; font-size: 11.5px; color: var(--text2); }
+  .seg [aria-checked="true"] { background: var(--bone); color: var(--onbone); font-weight: 600; }
+  .seg [aria-checked="true"] small { color: rgba(18, 16, 13, .7); font-weight: 400; }
+  .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+  .set-row span { flex: 1 1 220px; color: var(--text); }
+  .pill { padding: 6px 12px; border-radius: 14px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 12.5px; }
+  .pill:hover:not(:disabled) { background: var(--fill2); }
+  .pill.red { color: var(--red); }
+  .sheet button:disabled { opacity: .45; }
+  .sheet button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
+
+  /* For the developer: what the System panel showed. ⌥-click "Ukoo", or press `, to open it. */
+  .dev { position: absolute; left: 0; top: 0; bottom: 0; width: min(340px, 88vw); z-index: 6; display: flex; flex-direction: column; gap: 22px;
+    padding: calc(var(--top) + 14px) 18px 18px; background: rgba(12, 11, 10, .96); border-right: .5px solid var(--line);
+    transform: translateX(-100%); visibility: hidden; transition: transform .35s cubic-bezier(.2, .7, .2, 1), visibility 0s .35s; }
+  body.dev-open .dev { transform: none; visibility: visible; transition: transform .35s cubic-bezier(.2, .7, .2, 1); }
+  .dev h2 { margin: 0 0 12px; font-size: 8.5px; color: var(--amber); }
+  .dev dl { margin: 0; display: grid; grid-template-columns: 76px 1fr; gap: 10px 12px; font-size: 13px; }
+  .dev dt { font: 9.5px/1.9 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--text2); }
+  .dev dd { margin: 0; color: var(--text); overflow-wrap: anywhere; opacity: .8; }
+  #minds { max-width: 100%; padding: 0 0 2px; border: 0; border-bottom: 1px solid var(--text2); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+  #minds option { background: var(--bg); color: var(--text); }
   #minds:disabled { opacity: .5; cursor: progress; }
   .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  .metric { background: var(--bg); padding: 12px 14px; }
-  .metric small { display: block; font: 9.5px/1.6 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
-  .metric b { font: 400 17px/1.4 var(--mono); letter-spacing: -.01em; }
-  .activity { flex: 1; display: flex; flex-direction: column; min-height: 140px; }
-  #activity { flex: 1; overflow-y: auto; font: 11px/1.55 var(--mono); color: var(--faint); scrollbar-width: thin; padding-right: 4px; }
+  .metric { background: #0e0d0c; padding: 12px 14px; }
+  .metric small { display: block; font: 9px/1.6 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--text2); }
+  .metric b { font: 400 16px/1.4 var(--mono); }
+  .activity { flex: 1; display: flex; flex-direction: column; min-height: 120px; }
+  #activity { flex: 1; overflow-y: auto; font: 11px/1.55 var(--mono); color: var(--text2); scrollbar-width: thin; padding-right: 4px; }
   #activity div { padding: 5px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
   #activity time { color: rgba(240, 180, 106, .7); margin-right: 8px; }
 
-  #log { flex: 1; overflow-y: auto; scrollbar-width: thin; padding-right: 6px; }
-  .turn { margin: 0 0 18px; }
-  .turn small { display: block; font: 9.5px/1.8 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--faint); }
-  .turn p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .turn.you p { color: var(--muted); }
-  .turn.ukoo small { color: var(--amber); }
-  .empty { color: var(--faint); font-size: 13.5px; }
-
-  /* The stage */
-  .stage { grid-column: 2; grid-row: 2; position: relative; min-height: 0; display: flex; flex-direction: column; align-items: center; }
-  .figure { position: relative; flex: 1; width: 100%; min-height: 220px; display: grid; place-items: center; container-type: size; }
-  .figure::before { content: ""; position: absolute; inset: 0; background: radial-gradient(closest-side, rgba(255, 220, 182, .1), transparent); transition: opacity 1.2s; }
-  body[data-face="asleep"] .figure::before { opacity: .25; }
-  body.offline .figure::before { opacity: 0; }
-  /* Fren's face, drawn by face.js: as on the website, it fades out from its middle so it never ends in a box. */
-  .face { position: relative; width: min(100cqw - 2 * var(--gutter), 100cqh * 360 / 132, 760px); aspect-ratio: 360 / 132;
-    -webkit-mask-image: radial-gradient(closest-side, #000 25%, transparent); mask-image: radial-gradient(closest-side, #000 25%, transparent); }
-  .face canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .readout { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 var(--gutter); text-align: center; }
-  #state { display: flex; align-items: center; gap: 12px; font: 400 13px/1 var(--mark); letter-spacing: .3em; text-transform: uppercase; }
-  #state::before { content: ""; width: 22px; height: 2px; border-radius: 2px; background: var(--light); box-shadow: 0 0 12px 1px rgba(255, 190, 110, .8); transition: .4s; }
-  body[data-face="asleep"] #state::before { opacity: .3; box-shadow: none; }
-  body[data-face="listening"] #state::before { animation: breathe 2.6s ease-in-out infinite; }
-  #hint { margin: 0; min-height: 1.5em; font-size: 13.5px; color: var(--faint); }
-  #progress { width: 180px; height: 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
-  #progress i { display: block; width: 0; height: 100%; background: var(--light); box-shadow: 0 0 10px 1px rgba(255, 190, 110, .6); transition: width 1s linear; }
-
-  /* Captions: what was heard, then Fren's words as they come */
-  .captions { width: min(760px, 100%); min-height: 7.5em; padding: 18px var(--gutter) 6px; text-align: center; transition: opacity .8s; }
-  .captions.stale { opacity: .38; }
-  #heard { margin: 0 0 10px; font-size: 14.5px; color: var(--muted); }
-  #heard:empty { display: none; }
-  #heard::before { content: "You"; font: 9.5px/1 var(--mono); letter-spacing: .24em; text-transform: uppercase; color: var(--faint); margin-right: 10px; vertical-align: 2px; }
-  #saying { margin: 0; font: 400 clamp(19px, 2.3vw, 27px)/1.32 var(--text); font-stretch: 96%; letter-spacing: -.01em; text-wrap: balance; }
-
-  /* What Fren shows: a card over the stage, with the face dimmed behind it */
-  .card { position: absolute; z-index: 4; top: 2%; left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 2 * var(--gutter)));
-    max-height: 76%; display: flex; flex-direction: column; overflow: hidden; background: rgba(13, 12, 11, .95);
-    border: 1px solid rgba(242, 239, 233, .14); border-radius: 14px; box-shadow: 0 24px 80px rgba(0, 0, 0, .65), 0 0 46px rgba(255, 190, 110, .07); }
-  .card[hidden] { display: none; }
-  .card header { display: flex; gap: 12px; align-items: flex-start; padding: 14px 14px 10px 18px; }
-  .card header div { flex: 1; min-width: 0; }
-  .card h2 { margin: 0; font: 400 12.5px/1.35 var(--mark); letter-spacing: .16em; text-transform: uppercase; }
-  .card header p { margin: 4px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
-  .card header p:empty { display: none; }
-  .card button { flex: none; width: 30px; height: 30px; border: 1px solid rgba(242, 239, 233, .16); border-radius: 50%; background: transparent;
-    color: var(--muted); font: 17px/1 var(--text); cursor: pointer; }
-  .card button:hover { color: var(--ink); border-color: rgba(240, 180, 106, .45); }
-  /* Sized to fit the card on a short window too: the card is at most 76% of the stage. */
-  .card-body { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; background: #000; }
-  .card-body .picture { display: block; max-width: 100%; max-height: 40vh; object-fit: contain; }
-  .card footer { padding: 8px 18px 12px; font-size: 12px; color: var(--faint); }
-  .card footer a { color: var(--muted); }
-  .tiles { position: relative; width: 100%; overflow: hidden; background: #111; }
-  .tiles img { position: absolute; width: 256px; height: 256px; }
-  .pin { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
-    background: var(--light); box-shadow: 0 0 0 3px rgba(0, 0, 0, .55), 0 0 16px 2px var(--light); }
-  .camp { display: block; width: 100%; max-height: 40vh; }
-  .camp .ground { fill: #0d0c0b; stroke: rgba(242, 239, 233, .22); stroke-width: .06; }
-  .camp .zone { fill: rgba(232, 135, 95, .16); stroke: var(--bad); stroke-width: .05; stroke-dasharray: .22 .16; }
-  .camp .place { fill: var(--ink); }
-  .camp .label { fill: var(--muted); font: .46px var(--text); text-anchor: middle; }
-  .camp .rover { fill: var(--light); filter: drop-shadow(0 0 .2px var(--light)); }
-  .stage .figure { transition: opacity .4s; }
-  .stage.showing .figure { opacity: .22; }
-
-  /* A sketch of the talk: a board drawn in chalk, kept as a chip on the transcript line it came with */
-  .card.wide { width: min(900px, calc(100% - 2 * var(--gutter))); max-height: 86%; }
-  .chalk { background: radial-gradient(ellipse 80% 70% at 50% 45%, #1b1917, #0b0a09 80%); }
-  .card-body.board { display: block; }
-  .card-body.board svg { display: block; width: 100%; height: auto; max-height: calc(86vh - 190px); }
-  .card-body.ideas { display: block; justify-items: start; padding: 16px 22px 20px; }
-  .ideas h3 { margin: 0 0 8px; font: 700 22px/1.3 "Kalam", var(--text); color: var(--amber); }
-  .ideas ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
-  .kept { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 10px; padding: 6px 12px 6px 6px; border: 1px solid var(--line);
-    border-radius: 12px; background: rgba(255, 255, 255, .025); text-align: left; cursor: pointer; transition: border-color .2s, background .2s; }
-  .kept:hover, .kept[aria-pressed="true"] { border-color: rgba(240, 180, 106, .5); background: rgba(240, 180, 106, .07); }
-  .kept .thumb { flex: none; width: 88px; height: 44px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
-  .kept .thumb svg { display: block; width: 100%; height: 100%; }
-  .kept .thumb path { vector-effect: non-scaling-stroke; stroke-width: 1px; }
-  .kept .thumb text { display: none; }
-  .kept .what { display: grid; min-width: 0; gap: 1px; }
-  .kept small { font: 9px/1.6 var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--amber); }
-  .kept b { font: 500 14px/1.3 var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .kept em { font: normal 12px/1.35 var(--text); color: var(--faint); }
-
-  /* The dock: one voice button that follows Fren, and a line to type into */
-  .dock { grid-column: 2; grid-row: 3; display: flex; align-items: center; justify-content: center; gap: 12px;
-    padding: 8px var(--gutter) calc(var(--gutter) + env(safe-area-inset-bottom)); }
-  .voice { position: relative; flex: none; width: 58px; height: 58px; border-radius: 50%; border: 1px solid rgba(240, 180, 106, .5);
-    background: radial-gradient(circle at 50% 35%, rgba(255, 210, 150, .18), rgba(240, 180, 106, .05) 70%); cursor: pointer;
-    display: grid; place-items: center; color: var(--light); transition: transform .2s, border-color .2s; }
-  .voice:hover { transform: scale(1.04); }
-  .voice:disabled { opacity: .35; cursor: default; transform: none; }
-  .voice svg { width: 22px; height: 22px; }
-  .voice .stop { display: none; }
-  body[data-face="speaking"] .voice .mic { display: none; }
-  body[data-face="speaking"] .voice .stop { display: block; }
-  .voice::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 1px solid rgba(255, 200, 130, .0); }
-  body[data-face="listening"] .voice::after { border-color: rgba(255, 200, 130, .5); animation: ring 1.8s ease-out infinite; }
-  body[data-face="thinking"] .voice::after, body[data-face="looking"] .voice::after { border-color: transparent; border-top-color: rgba(255, 200, 130, .8); animation: spin .9s linear infinite; }
-  body[data-face="calling"] .voice { animation: call .5s ease-in-out infinite alternate; }
-  .composer { flex: 1; max-width: 640px; display: flex; align-items: center; height: 52px; padding: 0 6px 0 20px; border-radius: 999px;
-    border: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); transition: border-color .2s; }
-  .composer:focus-within { border-color: rgba(240, 180, 106, .45); }
-  #said { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); font: 15px var(--text); }
-  #said::placeholder { color: var(--faint); }
-  .send { height: 40px; padding: 0 18px; border: 0; border-radius: 999px; cursor: pointer; background: var(--bone); color: #0b0b0c;
-    font: 600 10.5px/1 var(--mono); letter-spacing: .2em; text-transform: uppercase; }
-  .send:disabled { opacity: .3; cursor: default; }
-
-  @keyframes breathe { 50% { opacity: .45; } }
-  @keyframes ring { from { transform: scale(.92); opacity: 1; } to { transform: scale(1.22); opacity: 0; } }
+  @keyframes ring { from { transform: scale(.92); opacity: 1; } to { transform: scale(1.3); opacity: 0; } }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes call { to { box-shadow: 0 0 0 10px rgba(255, 190, 110, .15); } }
+  @keyframes call { to { box-shadow: 0 0 0 9px rgba(255, 214, 160, .16); } }
 
-  /* Narrow screens: the rails slide over the stage */
-  @media (max-width: 1100px) {
-    .app, body.system-open .app, body.log-open .app, body.system-open.log-open .app { grid-template-columns: 0 1fr 0; }
-    .rail { position: fixed; top: 0; bottom: 0; width: min(var(--rail), 88vw); background: rgba(8, 8, 8, .94); backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px); transition: transform .4s cubic-bezier(.2, .7, .2, 1); z-index: 5; }
-    .rail > .inner { width: 100%; padding-top: 72px; }
-    .system { left: 0; transform: translateX(-100%); border-right: 1px solid var(--line); }
-    .transcript { right: 0; transform: translateX(100%); border-left: 1px solid var(--line); }
-    body.system-open .system, body.log-open .transcript { transform: none; }
-    .bar { position: relative; z-index: 6; }
+  /* Side by side when there's room: the stage gives the drawer its width. Narrower, the drawer covers the stage. */
+  @media (min-width: 1100px) {
+    body.log-open .stage, body.docs-open .stage { right: var(--drawer); }
   }
+  @media (max-width: 1099px) {
+    .drawer { background: #121110; }
+  }
+  /* A stage too narrow for the card beside the face, the drawer open or a small window: it comes over the face. */
+  @container stage (max-width: 1000px) {
+    .card:not(.wide) { right: auto; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 12px); width: min(360px, calc(100% - 2 * var(--gutter))); }
+    .showing-any > .face { opacity: .2; }
+  }
+  /* A phone's width. */
   @media (max-width: 640px) {
-    .link span, #time { display: none; }
-    .chip { padding: 0 10px; letter-spacing: .14em; }
-    .captions { min-height: 6em; }
-    .composer { height: 48px; padding-left: 16px; }
-    .voice { width: 52px; height: 52px; }
+    :root { --gutter: 12px; }
+    .top { gap: 6px; padding: 0 8px 0 14px; }
+    .tb { padding: 0 8px; }
+    .mute-words { display: none; }
+    .cap { font-size: 21px; }
+    .dock { padding-left: 16px; }
+    .dock .k { display: none; }
+    .pop { left: 8px !important; right: 8px; width: auto; }
+    .set { margin: 12px; }
+    .seg { grid-template-columns: 1fr; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  /* Printed, a plan is on paper alone: the window isn't printed. */
+  #print { display: none; }
+  @media print {
+    html, body { height: auto; background: #fff; overflow: visible; }
+    .win { display: none !important; }
+    #print { display: block; color: #12100d; font: 12pt/1.5 var(--disp); }
+    #print h1 { margin: 0 0 4pt; font: 600 22pt/1.2 var(--disp); }
+    #print .made { margin: 0 0 18pt; font: 500 7.5pt var(--mono); letter-spacing: .12em; text-transform: uppercase; color: #6e675c; }
+    #print ol { margin: 0; padding: 0; list-style: none; }
+    #print li { margin: 0 0 9pt; }
+    #print .line { display: flex; gap: 10pt; }
+    #print .parts { margin: 5pt 0 0 19pt; }
+    #print .parts li { margin: 0 0 4pt; font-size: 10.5pt; }
+    #print .box { flex: none; width: 9pt; height: 9pt; margin-top: 3pt; border: 1pt solid #12100d; border-radius: 50%; }
+    #print li.done .box { background: #12100d; }
+    #print li.done .what { color: #6e675c; text-decoration: line-through; }
+    #print .what { flex: 1; }
+    #print .when { font: 500 7.5pt var(--mono); letter-spacing: .1em; text-transform: uppercase; color: #6e675c; white-space: nowrap; }
+    #print .after { margin: 14pt 0 0; color: #4a443b; }
+    #print footer { margin-top: 28pt; font: 500 7pt var(--mono); letter-spacing: .14em; color: #8a8275; }
+  }
 </style>
 </head>
 <body class="offline" data-face="asleep">
-<div class="room"></div>
-<div class="app">
-  <header class="bar">
-    <div class="label">Ukoo<b>·</b>Fren</div>
-    <div class="tools">
-      <span class="link"><i></i><span id="link">connecting</span></span>
-      <time id="time">--:--</time>
-      <button class="chip" id="system-toggle" type="button" aria-pressed="false" aria-controls="system">System</button>
-      <button class="chip" id="log-toggle" type="button" aria-pressed="false" aria-controls="transcript">Transcript</button>
+<div class="win">
+  <!-- The Ukoo app drags its window by the bar, all but its buttons; a browser ignores the attribute. -->
+  <header class="top" data-tauri-drag-region="deep">
+    <b class="title disp" id="title" title="⌥-click for the developer panel">Ukoo</b>
+    <span class="spacer"></span>
+    <div class="tgroup glass">
+      <button class="tb" id="controls-toggle" type="button" aria-label="Quick controls: Mind, voice, speed and volume" aria-expanded="false" aria-controls="controls">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
+      </button>
+      <button class="tb" id="log-toggle" type="button" aria-label="Show the conversation" aria-pressed="false" aria-controls="transcript">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z"/></svg>
+      </button>
+      <button class="tb" id="docs-toggle" type="button" aria-label="Show the plans Fren keeps" aria-pressed="false" aria-controls="docs" title="Docs">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12.5h5M10 16h5"/></svg>
+      </button>
+      <button class="tb" id="phones-toggle" type="button" aria-label="Phones: talk to Fren from a phone on this Wi-Fi" aria-expanded="false" aria-controls="phones" title="Phones">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/></svg>
+      </button>
+      <button class="tb" type="button" aria-label="Memory: what Fren remembers (coming)" title="Memory comes in its own window" disabled>
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>
+      </button>
+      <button class="tb" id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
+      </button>
+    </div>
+    <!-- Stopping without muting is the dock's button while Fren talks, Space, Esc, ⌘. or "stop". -->
+    <div class="tgroup glass" id="mute-group" hidden>
+      <button class="tb" id="mute" type="button" aria-pressed="false">
+        <svg class="i on" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <svg class="i off" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16"/></svg>
+        <span class="mute-words"><span id="mute-word">Mute</span><span class="k"> ⇧⌘M</span></span>
+      </button>
     </div>
   </header>
 
-  <aside class="rail system" id="system" aria-label="System">
-    <div class="inner">
-      <section>
-        <h2 class="label">Status</h2>
-        <dl>
-          <dt>Mind</dt><dd id="mind">–</dd>
-          <dt>Memory</dt><dd id="memory">–</dd>
-          <dt>Body</dt><dd id="body">–</dd>
-          <dt>Voice</dt><dd id="voice">–</dd>
-          <dt class="tune" hidden>Speed</dt>
-          <dd class="tune" hidden><input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"><output id="speed-out" for="speed"></output></dd>
-          <dt class="tune" hidden>Volume</dt>
-          <dd class="tune" hidden><input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume"><output id="volume-out" for="volume"></output></dd>
-        </dl>
-      </section>
-      <section>
-        <h2 class="label">Last turn</h2>
-        <div class="metrics">
-          <div class="metric"><small>Recall</small><b id="recall">–</b></div>
-          <div class="metric"><small>First word</small><b id="first-word">–</b></div>
-          <div class="metric"><small>First sound</small><b id="first-sound">–</b></div>
-          <div class="metric"><small>Whole reply</small><b id="done">–</b></div>
-        </div>
-      </section>
-      <section class="activity">
-        <h2 class="label">Activity</h2>
-        <div id="activity"></div>
-      </section>
-    </div>
-  </aside>
-
-  <main class="stage">
-    <div class="figure" id="stage" role="img" aria-label="Fren">
-      <div class="face" id="field" data-state="asleep" aria-hidden="true"></div>
+  <main class="stage" id="stage">
+    <div class="face" id="field" data-state="asleep" role="img" aria-label="Fren"></div>
+    <div class="captions" id="captions">
+      <div class="said" id="said-line" hidden><span class="chip mono">You</span><span id="heard"></span></div>
+      <p class="cap disp" id="saying" aria-live="polite"></p>
+      <p class="hint" id="hint"></p>
+      <div id="progress" role="progressbar" aria-label="Starting" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
     </div>
     <section class="card" id="card" hidden aria-live="polite">
-      <header><div><h2 id="card-title"></h2><p id="card-caption"></p></div><button id="card-close" aria-label="Close" title="Close (Esc)">×</button></header>
       <div class="card-body" id="card-body"></div>
+      <header><div><h2 id="card-title"></h2><p id="card-caption" class="mono"></p></div><button class="close" id="card-close" type="button" aria-label="Close" title="Close (Esc)">×</button></header>
       <footer id="card-source"></footer>
     </section>
-    <div class="readout">
-      <div id="state">connecting</div>
-      <div id="progress" role="progressbar" aria-label="Starting" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
-      <p id="hint"></p>
-    </div>
-    <div class="captions" id="captions" aria-live="polite">
-      <p id="heard"></p>
-      <p id="saying"></p>
+    <div class="dockwrap">
+      <form class="dock glass" id="form">
+        <input id="said" autocomplete="off" placeholder="Type, or say “Hey Fren”" aria-label="Message">
+        <span class="k mono" id="space-hint">Hold Space</span>
+        <button class="mic" id="talk" type="button" aria-label="Talk to Fren">
+          <svg class="i mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+          <svg class="i stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor" stroke="none"/></svg>
+          <svg class="i muted-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16"/></svg>
+        </button>
+      </form>
     </div>
   </main>
 
-  <aside class="rail transcript" id="transcript" aria-label="Transcript">
-    <div class="inner">
-      <h2 class="label">Transcript</h2>
-      <div id="log"><p class="empty">Nothing said yet.</p></div>
-    </div>
+  <aside class="drawer" id="transcript" aria-label="Conversation">
+    <div class="dh"><b>Conversation</b><span class="mono">Today</span></div>
+    <div id="log"><p class="empty">Nothing said yet.</p></div>
   </aside>
 
-  <footer class="dock">
-    <button class="voice" id="talk" type="button" aria-label="Talk to Fren" title="Talk (Space)">
-      <svg class="mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
-      <svg class="stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg>
-    </button>
-    <form class="composer" id="form">
-      <input id="said" autocomplete="off" placeholder="Type to Fren…" aria-label="Message">
-      <button class="send" type="submit">Send</button>
+  <aside class="drawer" id="docs" aria-label="Docs">
+    <div class="dh"><b>Docs</b><span class="mono" id="docs-count"></span></div>
+    <div class="docs-list" id="docs-list"><p class="empty">No plans yet. Ask Fren for one, and it keeps the plan it lays out.</p></div>
+  </aside>
+
+  <div class="pop" id="controls" role="dialog" aria-label="Quick controls" hidden>
+    <div class="lab mono">Mind</div>
+    <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
+      <select id="mind-pick" aria-label="Mind"></select></label>
+    <p class="note" id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</p>
+    <div id="voice-controls">
+      <div class="lab mono">Voice</div>
+      <div class="vseg" id="voice-pick" role="group" aria-label="Voice"></div>
+      <div class="lab mono">Speed<b id="speed-out">Normal</b></div>
+      <div class="ticked"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"></div>
+      <div class="ends"><span>Slower</span><span>Faster</span></div>
+      <div class="lab mono">Volume<b id="volume-out">–</b></div>
+      <div class="slide">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/></svg>
+        <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+      </div>
+    </div>
+    <p class="note" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
+    <button class="more" id="more-settings" type="button">More in Settings…</button>
+  </div>
+
+  <dialog class="sheet" id="settings" aria-labelledby="settings-title">
+    <header class="sheet-top"><b id="settings-title">Settings</b><button id="settings-close" type="button" aria-label="Close" title="Close (Esc)">×</button></header>
+    <section class="set">
+      <div class="set-head"><h2 class="disp" id="keep-title">Kept speech</h2>
+        <button class="sw" id="keep-speech" type="button" role="switch" aria-checked="false" aria-labelledby="keep-title"></button></div>
+      <p>Fren keeps the sound of what's said to it, so it can learn your voice. The words stay in its memory either way. <b>It never leaves this computer.</b></p>
+      <div class="lab mono">How long<b id="kept-size">–</b></div>
+      <div class="seg" id="keep-for" role="radiogroup" aria-label="How long kept speech stays">
+        <button type="button" role="radio" aria-checked="false" data-for="month">30 days<small>Everything goes a month after it was said</small></button>
+        <button type="button" role="radio" aria-checked="false" data-for="my_voice">Keep my voice<small>Yours stays to learn from. Guests' still goes after 30 days</small></button>
+      </div>
+      <div class="set-row" id="forget-ask"><button class="pill red" id="forget-speech" type="button">Delete kept speech…</button></div>
+      <div class="set-row" id="forget-sure" hidden>
+        <span>Delete all the kept speech? It can't be brought back. The words stay in Fren's memory.</span>
+        <button class="pill red" id="forget-yes" type="button">Delete</button><button class="pill" id="forget-no" type="button">Cancel</button>
+      </div>
+    </section>
+  </dialog>
+
+  <div class="pop" id="phones" role="dialog" aria-label="Phones" hidden>
+    <div class="lab mono">Phones<b id="phones-state">Off</b></div>
+    <div id="phones-off">
+      <p class="note">Talk to Fren from a phone on this Wi-Fi. It shows the same conversation, and Fren keeps the same memory.</p>
+      <button class="wide" id="phones-on" type="button">Let a phone in</button>
+    </div>
+    <div id="phones-live" hidden>
+      <p class="note" id="phones-where">On the phone, open</p>
+      <p class="addr" id="phones-address"></p>
+      <div id="pair-shown" hidden>
+        <p class="note">and type this code</p>
+        <p class="code disp" id="pair-code"></p>
+        <p class="note" id="pair-left"></p>
+      </div>
+      <button class="wide quiet" id="pair-new" type="button">New code</button>
+      <div class="lab mono">Paired<b id="phones-count">None yet</b></div>
+      <ul class="phone-list" id="phone-list"></ul>
+      <button class="wide quiet" id="phones-stop" type="button">Turn phones off</button>
+    </div>
+  </div>
+
+  <div class="pairing" id="pairing" hidden>
+    <form class="pair-card glass" id="pair-form">
+      <b class="disp">Pair with Fren</b>
+      <p>On the Mac, open Phones in Ukoo's top bar and type the code it shows.</p>
+      <input id="pair-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="······" aria-label="Pair code">
+      <p class="pair-err" id="pair-err" role="alert"></p>
+      <button type="submit" class="wide">Pair</button>
     </form>
-  </footer>
+  </div>
+
+  <aside class="dev" id="system" aria-label="Developer">
+    <section>
+      <h2 class="mono">Status</h2>
+      <dl>
+        <dt>Mind</dt><dd id="mind">–</dd>
+        <dt>Memory</dt><dd id="memory">–</dd>
+        <dt>Body</dt><dd id="body">–</dd>
+        <dt>Voice</dt><dd id="voice">–</dd>
+        <dt>Link</dt><dd id="link">connecting</dd>
+      </dl>
+    </section>
+    <section>
+      <h2 class="mono">Last turn</h2>
+      <div class="metrics">
+        <div class="metric"><small>Recall</small><b id="recall">–</b></div>
+        <div class="metric"><small>First word</small><b id="first-word">–</b></div>
+        <div class="metric"><small>First sound</small><b id="first-sound">–</b></div>
+        <div class="metric"><small>Whole reply</small><b id="done">–</b></div>
+      </div>
+    </section>
+    <section class="activity">
+      <h2 class="mono">Activity</h2>
+      <div id="activity"></div>
+    </section>
+  </aside>
 </div>
+
+<div id="print" aria-hidden="true"></div>
+
+<template id="doc-sheet"><span class="thumb doc" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="10" y="4" width="20" height="32" rx="2.5"/><path d="M14.5 13h11M14.5 18.5h11M14.5 24h7"/></svg></span></template>
+<template id="giraffe"><span class="mark" aria-hidden="true"><svg viewBox="43.8 5.6 144.4 144.4"><path d="M70 146L90.13 67.41A29.81 29.81 0 0 1 133.85 48.96A140 140 0 0 1 173.24 82.67A12.5 12.5 0 0 1 162.07 102.92L128 99L121 128Z"/><path d="M94.42 55.54L92.42 21.45L102.58 20.55L106.58 54.46Z"/><path d="M89.1 21a8.4 8.4 0 1 1 16.8 0a8.4 8.4 0 1 1 -16.8 0Z"/><path d="M109.4 50.82L111.4 17.85L121.6 18.15L121.6 51.18Z"/><path d="M108.1 18a8.4 8.4 0 1 1 16.8 0a8.4 8.4 0 1 1 -16.8 0Z"/><path d="M101 62A34.26 34.26 0 0 1 56 58A34.26 34.26 0 0 1 101 62Z"/></svg></span></template>
 
 <script>
   const face = { state: "asleep" };
   const $ = (id) => document.getElementById(id);
   // A page left open across an upgrade reloads itself when the engine says another number.
   const PROTOCOL = 1;
-  const labels = { idle: "Ready", listening: "Listening", thinking: "Thinking", looking: "Looking", speaking: "Speaking", asleep: "Asleep", calling: "Calling you" };
-  const hints = {
-    idle: "Type, or press Talk and speak.",
-    listening: "Go ahead. Say \"go to sleep\" when you're done.",
-    thinking: "", looking: "The camera is on for a moment.", speaking: "Esc stops it.", calling: "Fren wants your attention.",
-    asleep: "Nothing is heard or kept until you press Talk.",
-  };
-  // While Fren starts, the field stays asleep and the readout says what it's doing and about how long is left.
+  // The Ukoo app sets this before the page loads: "serve" when it runs Fren itself, "talk" when it shows `ukoo talk`'s.
+  const app = window.ukooApp;
+  if (app) document.body.classList.add("in-app");
+  // `ukoo serve` gives its page a token after the #, and its socket lets in only that.
+  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  // Opened over the Wi-Fi, it's a phone: it pairs with the Mac's code once, then connects with the token that gives it.
+  const onPhone = !["127.0.0.1", "localhost"].includes(location.hostname);
+  if (onPhone) document.body.classList.add("on-phone");
+  let pairCode = null;
+  // While Fren starts, the field stays asleep and a line under it says about how long is left.
   const STEPS = { memory: "opening memory", voice: "loading voice and hearing", summaries: "summarizing earlier talks", mind: "loading the Mind" };
-  let socket, reply = null, voiced = false, stale, starting = null;
+  const OFFLINE = app === "serve" ? "Fren stopped. Open Ukoo from the menu bar to start it again." : "Fren isn't running. Start it with ukoo talk.";
+  let socket, reply = null, voiced = false, muted = false, stale, starting = null, offline = true;
 
   function remember(key, value) {
     try { value === undefined ? (value = localStorage.getItem(key)) : localStorage.setItem(key, value); } catch { return null; }
     return value;
   }
-  // Wide, the rails sit beside Fren and are remembered; narrow, one at a time slides over it and starts closed.
-  const narrow = matchMedia("(max-width: 1100px)");
-  const isOpen = (name) => document.body.classList.contains(`${name}-open`);
-  function rail(name, open) {
-    if (open && narrow.matches) rail(name === "system" ? "log" : "system", false);
-    document.body.classList.toggle(`${name}-open`, open);
-    $(`${name}-toggle`).setAttribute("aria-pressed", String(open));
-    if (!narrow.matches) remember(`ukoo.${name}`, open ? "1" : "0");
+  const wide = matchMedia("(min-width: 1100px)");
+
+  // The conversation drawer: beside the stage when there's room, and remembered there; over it when narrow.
+  function drawer(open) {
+    document.body.classList.toggle("log-open", open);
+    $("log-toggle").setAttribute("aria-pressed", String(open));
+    $("log-toggle").setAttribute("aria-label", open ? "Hide the conversation" : "Show the conversation");
+    if (wide.matches) remember("ukoo.log", open ? "1" : "0");
+    if (open) $("log").scrollTop = $("log").scrollHeight;
   }
-  function restore() {
-    rail("system", !narrow.matches && remember("ukoo.system") === "1");
-    rail("log", !narrow.matches && (remember("ukoo.log") ?? "1") === "1");
+  drawer(wide.matches && remember("ukoo.log") === "1");
+  $("log-toggle").addEventListener("click", () => drawer(!document.body.classList.contains("log-open")));
+
+  // The plans Fren keeps, newest first: the engine sends the list when the drawer opens.
+  function docsDrawer(open) {
+    document.body.classList.toggle("docs-open", open);
+    $("docs-toggle").setAttribute("aria-pressed", String(open));
+    $("docs-toggle").setAttribute("aria-label", open ? "Hide the plans" : "Show the plans Fren keeps");
+    if (open) send({ type: "docs" });
   }
-  restore();
-  narrow.addEventListener("change", restore);
-  $("system-toggle").addEventListener("click", () => rail("system", !isOpen("system")));
-  $("log-toggle").addEventListener("click", () => rail("log", !isOpen("log")));
-  for (const id of ["stage", "captions"]) $(id).addEventListener("click", () => { if (narrow.matches) { rail("system", false); rail("log", false); } });
+  $("docs-toggle").addEventListener("click", () => docsDrawer(!document.body.classList.contains("docs-open")));
+
+  // Quick controls, under their button.
+  function controls(open) {
+    const button = $("controls-toggle"), pop = $("controls");
+    pop.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const at = button.getBoundingClientRect();
+      pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
+    }
+  }
+  $("controls-toggle").addEventListener("click", (e) => { e.stopPropagation(); phonesPop(false); controls($("controls").hidden); });
+  $("controls").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => { controls(false); phonesPop(false); });
+
+  // Phones, under their button: on the Mac only.
+  function phonesPop(open) {
+    const button = $("phones-toggle"), pop = $("phones");
+    pop.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const at = button.getBoundingClientRect();
+      pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
+    }
+  }
+  $("phones-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls(false); phonesPop($("phones").hidden); });
+  $("phones").addEventListener("click", (e) => e.stopPropagation());
+  $("phones-on").addEventListener("click", () => send({ type: "phones", on: true }));
+  $("phones-stop").addEventListener("click", () => send({ type: "phones", on: false }));
+  $("pair-new").addEventListener("click", () => send({ type: "pair_code" }));
+  let codeUntil = 0, codeTimer;
+  const clock = (at) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  function showPhones(event) {
+    $("phones-state").textContent = event.on ? "On" : "Off";
+    $("phones-off").hidden = event.on;
+    $("phones-live").hidden = !event.on;
+    $("phones-where").textContent = event.address ? "On the phone, open" : "This Mac has no Wi-Fi address yet. Join a Wi-Fi, then press New code.";
+    $("phones-address").textContent = event.address || "";
+    $("pair-code").textContent = event.code || "";
+    codeUntil = event.code ? Date.now() + event.code_left_s * 1000 : 0;
+    clearInterval(codeTimer);
+    countdown();
+    if (codeUntil) codeTimer = setInterval(countdown, 1000);
+    $("phones-count").textContent = event.phones.length ? String(event.phones.length) : "None yet";
+    $("phone-list").replaceChildren(...event.phones.map((phone) => {
+      const li = document.createElement("li");
+      const words = document.createElement("span");
+      words.append(phone.name, Object.assign(document.createElement("small"), { textContent: `Paired ${clock(phone.paired_at)} · seen ${clock(phone.seen_at)}` }));
+      const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "Remove" });
+      remove.addEventListener("click", () => send({ type: "unpair", id: phone.id }));
+      li.append(words, remove);
+      return li;
+    }));
+  }
+  function countdown() {
+    const left = Math.ceil((codeUntil - Date.now()) / 1000);
+    $("pair-shown").hidden = left <= 0;
+    if (left <= 0) return clearInterval(codeTimer);
+    $("pair-left").textContent = `Works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  }
+
+  // On a phone: the code typed, then the socket tries it.
+  function askCode(why) {
+    $("pairing").hidden = false;
+    $("pair-err").textContent = why;
+    $("pair-input").value = "";
+    $("pair-input").focus();
+  }
+  $("pair-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const digits = $("pair-input").value.replace(/\D/g, "");
+    if (digits.length !== 6) return askCode("The code has 6 digits.");
+    pairCode = digits;
+    $("pair-err").textContent = "Pairing…";
+    connect();
+  });
+  // A refused socket and a stopped Fren close the same way; whether the page still answers tells them apart.
+  async function refusedOrOffline() {
+    const answers = await fetch("/", { method: "HEAD", cache: "no-store" }).then(() => true, () => false);
+    if (!answers) return setTimeout(connect, 1500);
+    if (pairCode) {
+      pairCode = null;
+      return askCode("That code didn't work. Check the Mac: a code works once, for two minutes.");
+    }
+    remember("phone-token", "");
+    askCode("This phone isn't paired with Fren any more. Type the code the Mac shows.");
+  }
+  function socketQuery() {
+    if (token) return `?token=${encodeURIComponent(token)}`;
+    if (!onPhone) return "";
+    if (pairCode) return `?code=${pairCode}`;
+    const kept = remember("phone-token");
+    return kept ? `?token=${encodeURIComponent(kept)}` : null;
+  }
+
+  // Settings: asked for as they open, so the size is the size now; a change shows at once and the engine's answer settles it.
+  let settings = null;
+  const SIZES = [[1e9, (bytes) => `${(bytes / 1e9).toFixed(1)} GB`], [1e6, (bytes) => `${Math.round(bytes / 1e6)} MB`], [1, () => "Under 1 MB"]];
+  function showSettings() {
+    const off = !settings;
+    for (const button of $("settings").querySelectorAll(".set button")) button.disabled = off;
+    $("keep-speech").setAttribute("aria-checked", String(!!settings?.keep_speech));
+    for (const button of $("keep-for").children) button.setAttribute("aria-checked", String(button.dataset.for === settings?.keep_speech_for));
+    const bytes = settings?.kept_speech_bytes, size = SIZES.find(([from]) => bytes >= from);
+    $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} on this Mac` : "Nothing kept yet";
+  }
+  const sure = (asking) => { $("forget-ask").hidden = asking; $("forget-sure").hidden = !asking; };
+  function openSettings() {
+    controls(false);
+    settings = null;
+    sure(false);
+    showSettings();
+    $("settings").showModal();
+    send({ type: "settings" });
+  }
+  function set(name, value) {
+    settings[name] = value;
+    showSettings();
+    send({ type: "set", name, value });
+  }
+  $("settings-toggle").addEventListener("click", openSettings);
+  $("more-settings").addEventListener("click", openSettings);
+  $("settings-close").addEventListener("click", () => $("settings").close());
+  $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) $("settings").close(); });
+  $("keep-speech").addEventListener("click", () => set("keep_speech", !settings.keep_speech));
+  for (const button of $("keep-for").children) button.addEventListener("click", () => set("keep_speech_for", button.dataset.for));
+  $("forget-speech").addEventListener("click", () => { sure(true); $("forget-no").focus(); });
+  $("forget-no").addEventListener("click", () => sure(false));
+  $("forget-yes").addEventListener("click", () => { sure(false); send({ type: "forget", what: "speech" }); });
+
+  // The developer drawer: what the System panel showed, for the owner. ⌥-click "Ukoo", or press `.
+  const devPanel = (open) => document.body.classList.toggle("dev-open", open);
+  $("title").addEventListener("click", (e) => { if (e.altKey) devPanel(!document.body.classList.contains("dev-open")); });
 
   // The field has five states: looking is busy like thinking, and calling waits for an answer like listening.
   const FIELD = { looking: "thinking", calling: "listening" };
@@ -349,15 +758,31 @@
     const shown = starting ? "asleep" : state;
     document.body.dataset.face = shown;
     $("field").dataset.state = FIELD[shown] ?? shown;
-    $("state").textContent = starting ? "Starting" : labels[state] ?? state;
     $("hint").textContent = starting ? `Ready in about ${Math.max(1, Math.round(starting.left_ms / 1000))} s · ${STEPS[starting.step] ?? "starting"}`
-      : (state === "idle" && !voiced) ? "Type below to talk to Fren." : hints[state] ?? "";
+      : offline ? OFFLINE : state === "looking" ? "The camera is on for a moment." : "";
     const speaking = state === "speaking";
-    $("talk").setAttribute("aria-label", speaking ? "Stop Fren talking" : "Talk to Fren");
-    $("talk").title = speaking ? "Stop (Esc)" : voiced ? "Talk (Space)" : "Voice is off: start Fren with ukoo talk";
-    $("talk").disabled = !!starting || (!speaking && !voiced);
+    $("talk").setAttribute("aria-label", muted ? "Unmute" : speaking ? "Stop Fren talking" : "Talk to Fren");
+    $("talk").title = muted ? "Unmute (⇧⌘M)" : speaking ? "Stop (Esc)" : voiced ? "Talk (Space)" : "Voice is off: start Fren with ukoo talk";
+    $("talk").disabled = !!starting || (!muted && !speaking && !voiced);
+    $("space-hint").hidden = !voiced;
+    $("space-hint").textContent = muted ? "⇧⌘M" : "Hold Space";
     if (state === "asleep") dim();
   }
+
+  // Muted, Fren neither speaks nor hears until Unmute, here or in the menu bar; the engine's status says which.
+  function showMuted(on) {
+    muted = on;
+    document.body.classList.toggle("muted", on);
+    $("mute").setAttribute("aria-pressed", String(on));
+    $("mute").setAttribute("aria-label", on ? "Unmute: Fren hears and speaks again, Shift-Command-M" : "Mute: Fren stops talking and hears nothing, Shift-Command-M");
+    $("mute").title = on ? "Unmute (⇧⌘M)" : "Mute (⇧⌘M)";
+    $("mute-word").textContent = on ? "Unmute" : "Mute";
+    $("said").placeholder = !on ? "Type, or say “Hey Fren”" : phone.matches ? "Muted. Type to Fren." : "Muted. Type to Fren, or press Unmute to talk.";
+    setState(face.state);
+  }
+  const phone = matchMedia("(max-width: 640px)");
+  phone.addEventListener("change", () => showMuted(muted));
+  const toggleMute = () => send({ type: muted ? "unmute" : "mute" });
 
   // The bar fills as the time so far over itself and the time left, easing to each new second.
   function showStarting(event) {
@@ -378,16 +803,17 @@
   function dim() { $("captions").classList.add("stale"); }
   function freshen() { clearTimeout(stale); $("captions").classList.remove("stale"); }
 
+  const clockTime = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   function addTurn(kind, text) {
     const log = $("log");
     log.querySelector(".empty")?.remove();
     const near = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
-    const row = document.createElement("div");
-    row.className = `turn ${kind}`;
-    const who = document.createElement("small");
-    who.textContent = kind === "you" ? "You" : "Fren";
-    const p = document.createElement("p");
-    p.textContent = text;
+    const row = Object.assign(document.createElement("div"), { className: `m ${kind}` });
+    const who = Object.assign(document.createElement("div"), { className: "who" });
+    const time = Object.assign(document.createElement("time"), { className: "mono", textContent: clockTime() });
+    if (kind === "fren") who.append($("giraffe").content.cloneNode(true), "Fren", time);
+    else who.append("You", time);
+    const p = Object.assign(document.createElement("p"), { textContent: text });
     row.append(who, p);
     log.appendChild(row);
     if (near || kind === "you") log.scrollTop = log.scrollHeight;
@@ -412,16 +838,20 @@
     $("card").hidden = true;
     camp = null;
     pressed(null);
-    document.querySelector(".stage").classList.remove("showing");
+    $("stage").classList.remove("showing", "showing-any", "showing-plan");
     if (tell) send({ type: "hide" });
   }
-  // `chip` is the transcript chip a sketch is opened again from; a new sketch gets one of its own.
+  // `chip` is the conversation's chip a sketch is opened again from; a new sketch gets one of its own.
   function showCard(event, chip) {
+    const sketch = event.kind === "sketch", plan = event.kind === "plan";
+    const lit = document.querySelector('.att[aria-pressed="true"]');
     $("card").hidden = false;
-    $("card").classList.toggle("wide", event.kind === "sketch");
+    $("card").classList.toggle("wide", sketch || plan);
     pressed(null);
-    document.querySelector(".stage").classList.add("showing");
-    $("card-title").textContent = event.title ?? "";
+    $("stage").classList.toggle("showing", sketch || plan);
+    $("stage").classList.toggle("showing-plan", plan);
+    $("stage").classList.add("showing-any");
+    $("card-title").textContent = (plan ? event.topic : event.title) ?? "";
     $("card-caption").textContent = event.caption ?? "";
     const source = $("card-source");
     source.replaceChildren();
@@ -433,20 +863,281 @@
     }
     const body = $("card-body");
     body.replaceChildren();
+    body.className = "card-body";
     camp = null;
     if (event.kind === "image" || event.kind === "camera") {
       body.append(Object.assign(new Image(), { className: "picture", alt: event.title ?? "", src: event.src }));
     } else if (event.kind === "map") {
-      body.append(tiles(event.lat, event.lon, event.zoom, body.clientWidth || 512));
+      body.append(tiles(event.lat, event.lon, event.zoom, body.clientWidth || 280));
     } else if (event.kind === "places") {
       camp = drawCamp(event);
       body.append(camp.svg);
-    } else if (event.kind === "sketch") {
+    } else if (sketch) {
       drawSketch(body, event, !chip);
       pressed(chip ?? keepSketch(event));
+    } else if (plan) {
+      drawPlan(body, event);
+      // Asked for again by this page, from the Docs list or a tick, it's an earlier plan: no chip goes on the latest line,
+      // and what was lit for it stays lit.
+      const again = asking === event.doc;
+      asking = null;
+      const same = lit?.dataset.doc === String(event.doc) ? lit : null;
+      pressed(chip ?? same ?? (again ? $("docs-list").querySelector(`[data-doc="${event.doc}"]`) : keepPlan(event)));
     }
   }
 
+  // A plan: how far along it is, its steps to tick off with the next one lit, the line Fren said after them, and its
+  // exports. A tick goes to the engine, which keeps it and sends the card again.
+  let asking = null;
+  // Opened steps, folded by hand or opened by default while not done, and those Fren is writing smaller steps for.
+  const opened = new Map(), writing = new Set();
+  let shownPlan = null;
+  function drawPlan(body, plan) {
+    shownPlan = plan;
+    body.classList.add("plan");
+    const done = plan.steps.filter((step) => step.done).length, next = plan.steps.findIndex((step) => !step.done);
+    const progress = Object.assign(document.createElement("div"), { className: "progress" });
+    const bar = Object.assign(document.createElement("span"), { className: "bar" });
+    bar.append(Object.assign(document.createElement("i"), { style: `width: ${(100 * done) / plan.steps.length}%` }));
+    progress.append(bar, Object.assign(document.createElement("span"), { className: "mono", textContent: `${done} of ${plan.steps.length} done` }));
+    const tickOf = (step, part, item) => {
+      const tick = Object.assign(document.createElement("button"), { type: "button", className: "tick" });
+      tick.setAttribute("aria-pressed", String(item.done));
+      tick.setAttribute("aria-label", `${item.done ? "Not done" : "Done"}: ${item.text}`);
+      tick.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+      tick.addEventListener("click", () => {
+        asking = plan.doc;
+        send({ type: item.done ? "undone" : "done", doc: plan.doc, step, ...(part ? { part } : {}) });
+      });
+      return tick;
+    };
+    const span = (className, textContent) => Object.assign(document.createElement("span"), { className, textContent });
+    const list = document.createElement("ol");
+    list.append(...plan.steps.map((step, i) => {
+      const key = `${plan.doc}:${i + 1}`, parts = step.parts ?? [];
+      if (parts.length) writing.delete(key);
+      const open = parts.length > 0 && (opened.get(key) ?? !step.done);
+      const item = Object.assign(document.createElement("li"), { className: `${step.done ? "done" : i === next ? "next" : ""}${open ? " open" : ""}` });
+      const row = Object.assign(document.createElement("div"), { className: "row" });
+      const what = Object.assign(document.createElement("button"), { type: "button", className: "what", textContent: step.text });
+      what.title = parts.length ? (open ? "Fold its smaller steps away" : "Show its smaller steps") : "Ask Fren for smaller steps";
+      what.addEventListener("click", () => {
+        if (parts.length) {
+          opened.set(key, !open);
+        } else if (!writing.has(key)) {
+          writing.add(key);
+          asking = plan.doc;
+          send({ type: "expand", doc: plan.doc, step: i + 1 });
+        }
+        redraw();
+      });
+      row.append(tickOf(i + 1, null, step), what);
+      if (i === next) row.append(span("now", "Next"));
+      if (step.when) row.append(span("when", step.when));
+      if (parts.length) {
+        const fold = span("fold", "");
+        fold.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+        row.append(fold);
+      }
+      item.append(row);
+      if (writing.has(key)) {
+        const note = span("writing", "");
+        note.append(document.createElement("i"), document.createElement("i"), document.createElement("i"), "Fren is writing this one");
+        item.append(note);
+      }
+      if (open) {
+        const now = i === next ? parts.findIndex((part) => !part.done) : -1;
+        const sub = Object.assign(document.createElement("ol"), { className: "parts" });
+        sub.append(...parts.map((part, j) => {
+          const li = Object.assign(document.createElement("li"), { className: part.done ? "done" : "" });
+          const line = Object.assign(document.createElement("div"), { className: "row" });
+          line.append(tickOf(i + 1, j + 1, part), span("what", part.text));
+          if (j === now) line.append(span("now", "Now"));
+          if (part.when) line.append(span("when", part.when));
+          li.append(line);
+          return li;
+        }));
+        item.append(sub);
+      }
+      return item;
+    }));
+    body.append(progress, list);
+    if (plan.after) body.append(Object.assign(document.createElement("p"), { className: "after", textContent: plan.after }));
+    const exports = Object.assign(document.createElement("div"), { className: "exports" });
+    const saved = Object.assign(document.createElement("span"), { className: "saved" });
+    saved.setAttribute("role", "status");
+    for (const [label, run] of [["PDF", printPlan], ["PNG", savePng], ["Markdown", saveMarkdown]]) {
+      const button = Object.assign(document.createElement("button"), { type: "button", className: "mono", textContent: label });
+      button.title = label === "PDF" ? "Print it, or save it as a PDF" : `Save it as ${label === "PNG" ? "a picture" : "a Markdown file"}`;
+      // The app saves straight to Downloads, so it says so; a browser shows its own download.
+      button.addEventListener("click", async () => { await run(plan); saved.textContent = app && label !== "PDF" ? "Saved to Downloads" : ""; });
+      exports.append(button);
+    }
+    exports.append(saved);
+    body.append(exports);
+  }
+  // The plan shown again as it is here: a step opened, folded, or being written for.
+  function redraw() {
+    if (!shownPlan || $("card").hidden) return;
+    const body = $("card-body"), top = body.scrollTop;
+    body.replaceChildren();
+    body.className = "card-body";
+    drawPlan(body, shownPlan);
+    body.scrollTop = top;
+  }
+
+  // A plan's chip, on Fren's line it came with or in the Docs list: a sheet, its name and what it is.
+  function docButton(topic, caption) {
+    const button = Object.assign(document.createElement("button"), { type: "button", className: "att" });
+    const what = Object.assign(document.createElement("span"), { className: "what" });
+    what.append(Object.assign(document.createElement("b"), { textContent: topic }), Object.assign(document.createElement("span"), { className: "mono", textContent: caption }));
+    button.append($("doc-sheet").content.cloneNode(true), what);
+    return button;
+  }
+  function keepPlan(plan) {
+    const turn = [...$("log").querySelectorAll(".m.fren")].at(-1);
+    if (!turn) return null;
+    const kept = $("log").querySelector(`[data-doc="${plan.doc}"]`);
+    if (kept) return kept;
+    const chip = docButton(plan.topic, `Plan · ${clockTime()} · ${plan.steps.length} steps`);
+    chip.dataset.doc = plan.doc;
+    chip.addEventListener("click", () => showCard(plan, chip));
+    turn.append(chip);
+    return chip;
+  }
+  function showDocs(docs) {
+    $("docs-count").textContent = docs.length ? `${docs.length} kept` : "";
+    if (!docs.length) {
+      $("docs-list").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "No plans yet. Ask Fren for one, and it keeps the plan it lays out." }));
+      return;
+    }
+    $("docs-list").replaceChildren(...docs.map((doc) => {
+      const row = docButton(doc.topic, `${doc.kind} · ${doc.caption}`);
+      row.dataset.doc = doc.doc;
+      row.addEventListener("click", () => {
+        asking = doc.doc;
+        send({ type: "open", doc: doc.doc });
+        if (!wide.matches) docsDrawer(false);
+      });
+      return row;
+    }));
+  }
+
+  // Exports. A file's name is the plan's, without the characters a Mac or Windows won't take in one.
+  const fileName = (plan, extension) => `${plan.topic.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Plan"}.${extension}`;
+  function download(blob, name) {
+    const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+  // Markdown as the engine wrote it, so `ukoo docs` and the page give the same file.
+  const saveMarkdown = (plan) => download(new Blob([plan.markdown], { type: "text/markdown" }), fileName(plan, "md"));
+  // The print dialog prints it on paper, or saves it as a PDF; the app's window passes it to macOS's.
+  function printPlan(plan) {
+    const add = (tag, attributes) => $("print").appendChild(Object.assign(document.createElement(tag), attributes));
+    $("print").replaceChildren();
+    add("h1", { textContent: plan.topic });
+    add("p", { className: "made", textContent: plan.caption });
+    const checklist = (items, className) => {
+      const list = Object.assign(document.createElement("ol"), { className });
+      list.append(...items.map((item) => {
+        const row = Object.assign(document.createElement("li"), { className: item.done ? "done" : "" });
+        const line = Object.assign(document.createElement("div"), { className: "line" });
+        line.append(Object.assign(document.createElement("span"), { className: "box" }), Object.assign(document.createElement("span"), { className: "what", textContent: item.text }));
+        if (item.when) line.append(Object.assign(document.createElement("span"), { className: "when", textContent: item.when }));
+        row.append(line);
+        if (item.parts?.length) row.append(checklist(item.parts, "parts"));
+        return row;
+      }));
+      return list;
+    };
+    $("print").append(checklist(plan.steps, ""));
+    if (plan.after) add("p", { className: "after", textContent: plan.after });
+    add("footer", { textContent: "UKOO" });
+    window.print();
+  }
+  // A picture of it on paper, drawn in the brand's type at twice its size so it stays sharp.
+  async function savePng(plan) {
+    const TITLE = "600 50px Archivo", BODY = "400 27px Archivo", SMALL = "400 23px Archivo", MONO = "500 16px 'Martian Mono'";
+    await Promise.all([TITLE, BODY, SMALL, MONO].map((font) => document.fonts.load(font).catch(() => null)));
+    const W = 1200, PAD = 88, NUMBER = 64, SCALE = 2;
+    const measure = document.createElement("canvas").getContext("2d");
+    const wrap = (text, font, max) => {
+      measure.font = font;
+      const lines = [];
+      for (const word of text.split(/\s+/)) {
+        const last = lines.at(-1);
+        if (last !== undefined && measure.measureText(`${last} ${word}`).width <= max) lines[lines.length - 1] = `${last} ${word}`;
+        else lines.push(word);
+      }
+      return lines;
+    };
+    const title = wrap(plan.topic, TITLE, W - 2 * PAD);
+    measure.font = MONO;
+    const WHEN = Math.max(0, ...plan.steps.map((step) => (step.when ? measure.measureText(step.when.toUpperCase()).width + 24 : 0)));
+    const steps = plan.steps.map((step) => wrap(step.text, BODY, W - 2 * PAD - NUMBER - WHEN));
+    const INDENT = 34;
+    const parts = plan.steps.map((step) => (step.parts ?? []).map((part) => wrap(part.text, SMALL, W - 2 * PAD - NUMBER - INDENT - WHEN)));
+    const partsHigh = parts.reduce((sum, step) => sum + step.reduce((high, lines) => high + lines.length * 33 + 8, 0), 0);
+    const after = plan.after ? wrap(plan.after, BODY, W - 2 * PAD) : [];
+    const H = PAD + title.length * 60 + 74 + steps.reduce((sum, lines) => sum + lines.length * 39 + 22, 0) + partsHigh + (after.length ? 16 + after.length * 39 : 0) + 70 + PAD;
+    const canvas = Object.assign(document.createElement("canvas"), { width: W * SCALE, height: H * SCALE });
+    const ctx = canvas.getContext("2d");
+    ctx.scale(SCALE, SCALE);
+    ctx.fillStyle = "#f3eee5";
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = "top";
+    let y = PAD;
+    const write = (lines, font, color, x, step) => {
+      ctx.font = font;
+      ctx.fillStyle = color;
+      for (const line of lines) { ctx.fillText(line, x, y); y += step; }
+    };
+    write(title, TITLE, "#12100d", PAD, 60);
+    y += 12;
+    write([plan.caption.toUpperCase()], MONO, "#6e675c", PAD, 62);
+    steps.forEach((lines, i) => {
+      const { done, when } = plan.steps[i];
+      ctx.beginPath();
+      ctx.arc(PAD + 13, y + 17, 12, 0, 2 * Math.PI);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#12100d";
+      ctx.fillStyle = "#12100d";
+      done ? ctx.fill() : ctx.stroke();
+      if (when) {
+        ctx.font = MONO;
+        ctx.fillStyle = "#6e675c";
+        ctx.textAlign = "right";
+        ctx.fillText(when.toUpperCase(), W - PAD, y + 8);
+        ctx.textAlign = "left";
+      }
+      const top = y;
+      write(lines, BODY, done ? "#8a8275" : "#12100d", PAD + NUMBER, 39);
+      if (done) {
+        ctx.fillStyle = "#8a8275";
+        lines.forEach((line, row) => { measure.font = BODY; ctx.fillRect(PAD + NUMBER, top + row * 39 + 17, measure.measureText(line).width, 2); });
+      }
+      (plan.steps[i].parts ?? []).forEach((part, j) => {
+        ctx.beginPath();
+        ctx.arc(PAD + NUMBER + 9, y + 15, 8, 0, 2 * Math.PI);
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = "#12100d";
+        ctx.fillStyle = "#12100d";
+        part.done ? ctx.fill() : ctx.stroke();
+        write(parts[i][j], SMALL, part.done ? "#8a8275" : "#3a352f", PAD + NUMBER + INDENT, 33);
+        y += 8;
+      });
+      y += 22;
+    });
+    if (after.length) { y += 16; write(after, BODY, "#4a443b", PAD, 39); }
+    ctx.font = MONO;
+    ctx.fillStyle = "#8a8275";
+    ctx.fillText("UKOO", PAD, H - PAD + 18);
+    const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+    if (blob) download(blob, fileName(plan, "png"));
+  }
   // A sketch: the Mind gave a topic and short ideas; the page lays them out and draws them by hand, the same each time.
   const SVG = "http://www.w3.org/2000/svg";
   const KALAM = "700 29px Kalam";
@@ -549,31 +1240,29 @@
 
   // The chip on Fren's latest line that opens this sketch again; none before Fren has said anything here.
   function keepSketch(sketch) {
-    const turn = [...$("log").querySelectorAll(".turn.ukoo")].at(-1);
+    const turn = [...$("log").querySelectorAll(".m.fren")].at(-1);
     if (!turn) return null;
-    const chip = Object.assign(document.createElement("button"), { type: "button", className: "kept" });
+    const chip = Object.assign(document.createElement("button"), { type: "button", className: "att" });
     const thumb = Object.assign(document.createElement("span"), { className: "thumb chalk" });
     if (window.rough) {
       const svg = thumb.appendChild(document.createElementNS(SVG, "svg"));
       document.fonts.load(KALAM).finally(() => drawBoard(svg, sketch));
     }
     const what = Object.assign(document.createElement("span"), { className: "what" });
-    const time = new Date().toTimeString().slice(0, 5);
-    for (const [tag, text] of [["small", `Sketch · ${time}`], ["b", sketch.topic], ["em", `${sketch.ideas.length} ideas`]]) {
-      what.append(Object.assign(document.createElement(tag), { textContent: text }));
-    }
+    what.append(Object.assign(document.createElement("b"), { textContent: sketch.topic }),
+      Object.assign(document.createElement("span"), { className: "mono", textContent: `Sketch · ${clockTime()} · ${sketch.ideas.length} ideas` }));
     chip.append(thumb, what);
     chip.addEventListener("click", () => showCard(sketch, chip));
     turn.append(chip);
     return chip;
   }
   function pressed(chip) {
-    for (const each of document.querySelectorAll(".kept")) each.setAttribute("aria-pressed", String(each === chip));
+    for (const each of document.querySelectorAll(".att")) each.setAttribute("aria-pressed", String(each === chip));
   }
   // OpenStreetMap's 256-pixel tiles around a point, with a pin on it.
   function tiles(lat, lon, zoom, width) {
     const box = Object.assign(document.createElement("div"), { className: "tiles" });
-    const n = 2 ** zoom, size = 256, height = Math.min(320, Math.round(innerHeight * .4)), rad = lat * Math.PI / 180;
+    const n = 2 ** zoom, size = 256, height = Math.min(200, Math.round(innerHeight * .3)), rad = lat * Math.PI / 180;
     box.style.height = `${height}px`;
     const x = (lon + 180) / 360 * n * size;
     const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n * size;
@@ -619,10 +1308,10 @@
   }
 
   const secs = (ms) => (ms == null ? "–" : `${(ms / 1000).toFixed(2)} s`);
-  // With other Minds installed, the Mind is a menu; the next status sets it again, switched or not.
+  const tagged = (name) => (name.includes(":") ? name : `${name}:latest`);
+  // For the developer: every installed Mind by its own name, as the System panel had it.
   function showMind(mind, minds) {
     if (minds.length < 2) { $("mind").textContent = mind; return; }
-    const tagged = (name) => (name.includes(":") ? name : `${name}:latest`);
     const names = minds.some((name) => tagged(name) === tagged(mind)) ? minds : [mind, ...minds];
     const menu = Object.assign(document.createElement("select"), { id: "minds", title: "Switches until Fren restarts" });
     menu.setAttribute("aria-label", "Mind");
@@ -630,60 +1319,117 @@
     menu.addEventListener("change", () => { menu.disabled = true; send({ type: "mind", name: menu.value }); });
     $("mind").replaceChildren(menu);
   }
+  // For everyone: Fren's own Mind and the larger one, never by their makers' names. Any other is the developer's.
+  const KNOWN = [
+    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
+  ];
+  const known = (name) => KNOWN.find((mind) => mind.is(name));
+  function showMindPick(mind, minds) {
+    const pick = $("mind-pick"), current = known(mind);
+    const offered = minds.filter(known);
+    if (!offered.some((name) => tagged(name) === tagged(mind))) offered.unshift(mind);
+    pick.replaceChildren(...offered.map((name) => new Option(known(name)?.name ?? "Another Mind", name, false, tagged(name) === tagged(mind))));
+    pick.disabled = offered.length < 2;
+    $("mind-name").textContent = current?.name ?? "Another Mind";
+    $("mind-badge").hidden = !current?.badge;
+    $("mind-note").textContent = current?.note ?? "Picked for trying out. Your memory stays the same.";
+  }
+  $("mind-pick").addEventListener("change", (e) => { e.target.disabled = true; send({ type: "mind", name: e.target.value }); });
+
+  // The voices, each saying a line when picked.
+  function showVoices(voices, speaksAs) {
+    const group = $("voice-pick");
+    if (group.children.length !== voices.length) {
+      group.replaceChildren(...voices.map((name) => {
+        const button = Object.assign(document.createElement("button"), { type: "button" });
+        button.dataset.voice = name;
+        button.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
+        button.append(name[0].toUpperCase() + name.slice(1));
+        button.addEventListener("click", () => send({ type: "voice", name }));
+        return button;
+      }));
+    }
+    for (const button of group.children) button.setAttribute("aria-pressed", String(button.dataset.voice === speaksAs));
+  }
   // Speed in steps from Fren's normal pace, and volume; each is sent when let go.
+  const SPEEDS = ["Slowest", "Slower", "A bit slower", "Normal", "A bit faster", "Faster", "Fastest"];
   const tunes = {
-    speed: (value) => value === 0 ? "normal" : `${value > 0 ? "+" : "−"}${Math.abs(value)}`,
+    speed: (value) => SPEEDS[value + 3] ?? String(value),
     volume: (value) => `${Math.round(value * 100)}%`,
   };
+  const fill = (input) => input.style.setProperty("--at", `${100 * (input.value - input.min) / (input.max - input.min)}%`);
   for (const [name, words] of Object.entries(tunes)) {
     const input = $(name);
-    input.addEventListener("input", () => { input.dataset.moving = "1"; $(`${name}-out`).textContent = words(Number(input.value)); });
+    input.addEventListener("input", () => { input.dataset.moving = "1"; $(`${name}-out`).textContent = words(Number(input.value)); fill(input); });
     input.addEventListener("change", () => { delete input.dataset.moving; send({ type: name, value: Number(input.value) }); });
   }
   // Shown only with a voice; a status leaves alone a slider that's being moved.
   function showTunes(event) {
     const on = event.speed != null && event.volume != null;
-    for (const row of document.querySelectorAll(".tune")) row.hidden = !on;
+    $("voice-controls").hidden = !on;
+    $("voice-off").hidden = on;
     if (!on) return;
     for (const [name, words] of Object.entries(tunes)) {
       const input = $(name);
       if (!input.dataset.moving) input.value = event[name];
       $(`${name}-out`).textContent = words(Number(input.value));
+      fill(input);
     }
   }
+
+  // A reply Fren starts on its own, with nothing new heard, takes the place of what was heard before.
+  let answered = false;
   function show(event) {
     switch (event.type) {
       case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
       case "state": setState(event.state); break;
       case "show": showCard(event); break;
+      case "docs": showDocs(event.docs); break;
+      case "phones": showPhones(event); break;
+      case "paired": remember("phone-token", event.token); break;
       case "hide": hideCard(false); break;
       case "pose": camp?.move(event); break;
       case "said":
         reply = null;
+        answered = false;
         addTurn("you", event.text);
         freshen();
         $("heard").textContent = event.text;
+        $("said-line").hidden = false;
         $("saying").textContent = "";
         break;
       case "reply":
-        if (!reply) { reply = addTurn("ukoo", ""); freshen(); $("saying").textContent = ""; }
+        if (!reply) {
+          reply = addTurn("fren", "");
+          freshen();
+          $("saying").textContent = "";
+          if (answered) $("said-line").hidden = true;
+        }
         reply.textContent += event.piece;
         $("saying").textContent += event.piece;
         $("log").scrollTop = $("log").scrollHeight;
         break;
-      case "reply_end": reply = null; clearTimeout(stale); stale = setTimeout(dim, 14000); break;
+      case "reply_end":
+        reply = null; answered = true; clearTimeout(stale); stale = setTimeout(dim, 14000);
+        if (writing.size) setTimeout(() => { if (writing.size) { writing.clear(); redraw(); } }, 3000);
+        break;
       case "note": addActivity(event.text); break;
       case "starting": showStarting(event); break;
       case "started": endStarting(); break;
       case "status":
         showMind(event.mind, event.minds ?? []);
+        showMindPick(event.mind, event.minds ?? []);
         $("memory").textContent = event.memory;
         $("body").textContent = event.body;
         $("voice").textContent = event.voice;
         showTunes(event);
+        if (event.speaks_as) showVoices(event.voices ?? [], event.speaks_as);
         voiced = !!event.voiced;
-        setState(face.state);
+        $("mute-group").hidden = !voiced;
+        showMuted(!!event.muted);
         break;
+      case "settings": settings = event; showSettings(); break;
       case "timing":
         $("recall").textContent = `${event.recall_ms} ms`;
         $("first-word").textContent = secs(event.first_word_ms);
@@ -694,21 +1440,33 @@
   }
 
   function connect() {
-    socket = new WebSocket(`ws://${location.host}/talk`);
+    const query = socketQuery();
+    if (query === null) return askCode("");
+    let opened = false;
+    socket = new WebSocket(`ws://${location.host}/talk${query}`);
     socket.onopen = () => {
+      opened = true;
+      pairCode = null;
+      $("pairing").hidden = true;
       send({ type: "hello", protocol: PROTOCOL });
+      if ($("settings").open) send({ type: "settings" });
+      offline = false;
       document.body.classList.remove("offline");
       $("link").textContent = "connected";
       $("log").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "Nothing said yet." }));
       $("activity").replaceChildren();
+      setState(face.state);
     };
     socket.onclose = () => {
+      offline = true;
       document.body.classList.add("offline");
       $("link").textContent = "offline";
       endStarting();
       setState("asleep");
-      $("hint").textContent = "Fren isn't running. Start it with ukoo talk.";
-      setTimeout(connect, 1500);
+      settings = null;
+      showSettings();
+      if (onPhone && !opened) refusedOrOffline();
+      else setTimeout(connect, 1500);
     };
     socket.onmessage = (e) => show(JSON.parse(e.data));
   }
@@ -730,24 +1488,28 @@
       send({ type: "typing" });
     }
   });
-  $("talk").addEventListener("click", () => send({ type: face.state === "speaking" ? "hush" : "wake" }));
+  const hush = () => send({ type: "hush" });
+  $("talk").addEventListener("click", () => (muted ? toggleMute() : send({ type: face.state === "speaking" ? "hush" : "wake" })));
+  $("mute").addEventListener("click", toggleMute);
   $("card-close").addEventListener("click", () => hideCard(true));
   document.addEventListener("keydown", (e) => {
-    // Esc stops Fren talking; when it isn't, it closes what's shown.
+    // Open, Settings take the keys: Esc closes them, and Space presses their buttons.
+    if ($("settings").open) return;
+    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+    // Esc closes the quick controls first; then it stops Fren talking, and when it isn't, closes what's shown.
     if (e.key === "Escape") {
-      if (face.state !== "speaking" && !$("card").hidden) hideCard(true);
-      else send({ type: "hush" });
+      if (!$("controls").hidden) controls(false);
+      else if (document.body.classList.contains("docs-open")) docsDrawer(false);
+      else if (face.state !== "speaking" && !$("card").hidden) hideCard(true);
+      else hush();
     }
-    const typing = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
-    if (e.key === " " && !typing && !e.repeat) { e.preventDefault(); send({ type: face.state === "speaking" ? "hush" : "wake" }); }
+    if (e.key === "." && (e.metaKey || e.ctrlKey)) { e.preventDefault(); hush(); }
+    if (e.key === " " && !typing && !e.repeat && !muted) { e.preventDefault(); send({ type: face.state === "speaking" ? "hush" : "wake" }); }
+    if (e.key.toLowerCase() === "m" && e.shiftKey && (e.metaKey || e.ctrlKey) && voiced) { e.preventDefault(); toggleMute(); }
     if (e.key === "/" && !typing) { e.preventDefault(); $("said").focus(); }
+    if (e.key === "`" && !typing) devPanel(!document.body.classList.contains("dev-open"));
   });
 
-  (function clock() {
-    const now = new Date();
-    $("time").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    setTimeout(clock, 60000 - now.getSeconds() * 1000 - now.getMilliseconds());
-  })();
   setState("asleep");
   connect();
 </script>

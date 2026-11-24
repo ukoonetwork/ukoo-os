@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
 
 use crate::audio::ears::RATE;
-use crate::memory::speech::Kept;
+use crate::memory::speech::{Judge, Kept};
 use crate::memory::store::CONVERSATION_GAP;
 
 /// NVIDIA's TitaNet small, through sherpa-onnx.
@@ -67,6 +67,14 @@ impl Speakers {
     }
 }
 
+/// A judge of whether a line is in the owner's voice, learned from `pieces` as at the start; none without the voice
+/// model or enough kept speech to know the voice.
+pub fn owners_lines(pieces: &[Kept]) -> Option<Judge> {
+    let speakers = Speakers::load(&crate::models_folder()).ok()?;
+    let (owner, _) = speakers.learn(pieces)?;
+    Some(Box::new(move |samples| speakers.voice(samples).is_some_and(|voice| likeness(&voice, &owner) >= LIKE)))
+}
+
 /// Which pieces to learn the owner's voice from, given newest first as their conversation and seconds: long enough to
 /// tell, at most FROM_EACH from one conversation and LEARN_FROM in all.
 pub(crate) fn chosen(pieces: &[(i64, f32)]) -> Vec<usize> {
@@ -100,7 +108,7 @@ fn mean<'a>(voices: impl IntoIterator<Item = &'a Vec<f32>>) -> Vec<f32> {
 }
 
 /// How alike two voices are: 1 the same, 0 unrelated.
-fn likeness(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn likeness(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
@@ -150,8 +158,8 @@ impl Voices {
         Voices { owner, ..Voices::default() }
     }
 
-    pub fn knows_owner(&self) -> bool {
-        self.owner.is_some()
+    pub fn owner(&self) -> Option<&[f32]> {
+        self.owner.as_deref()
     }
 
     /// How like the closest voice Fren knows `voice` is at `now`, in seconds; none before it knows its owner's.

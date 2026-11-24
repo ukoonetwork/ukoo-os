@@ -28,7 +28,7 @@ pub struct Client {
 #[derive(Default)]
 pub struct Script {
     pub replies: std::collections::VecDeque<String>,
-    /// Each request's messages, as (role, content).
+    /// Each request's messages, as (role, content); an unload is kept among them as ("unload", the Mind's name).
     pub sent: Vec<Vec<(&'static str, String)>>,
 }
 
@@ -146,6 +146,11 @@ impl Client {
 
     /// Has Ollama drop `model` from memory now.
     pub async fn unload(&self, model: &str) -> Result<()> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script.lock().unwrap().sent.push(vec![("unload", model.to_string())]);
+            return Ok(());
+        }
         let resp = self.http.post(self.url("/api/generate")).json(&json!({ "model": model, "keep_alive": 0 })).send().await?;
         if !resp.status().is_success() {
             let status = resp.status();

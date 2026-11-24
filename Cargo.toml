@@ -1,5 +1,8 @@
 [workspace]
-members = ["core", "engine", "protocol"]
+members = ["app", "core", "engine", "protocol"]
+# The app brings Tauri and builds only on the Mac for now, so plain cargo commands and the pod's check leave it out;
+# check.sh lints and tests it on the Mac.
+default-members = ["core", "engine", "protocol"]
 # A workspace with no package of its own has no edition to pick the resolver from.
 resolver = "3"
 

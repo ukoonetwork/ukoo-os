@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::contract::{NAME, REPLY_IN};
+use crate::lookup::Found;
 use crate::text::{self, cut};
 
 /// How often a topic is read: twice a day at most.
@@ -388,20 +389,28 @@ pub struct Reading {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raised {
     pub topic: String,
-    /// The story's own page, for "read me that".
-    pub link: String,
+    /// The story's own page; after a lookup, the first of what it found.
+    link: String,
+    /// What a lookup found, so "read me that" opens the one Fren told of.
+    found: Option<Found>,
     note: String,
     turns: u8,
 }
 
 impl Raised {
     pub fn new(reading: &Reading) -> Self {
-        Self { topic: reading.topic.clone(), link: reading.link.clone(), note: about(reading), turns: RIDES_FOR }
+        Self { topic: reading.topic.clone(), link: reading.link.clone(), found: None, note: about(reading), turns: RIDES_FOR }
     }
 
-    /// What a lookup found, kept the same way: `note` rides, and "read me that" reads `link`.
-    pub fn looked_up(query: &str, link: &str, note: String) -> Self {
-        Self { topic: query.to_string(), link: link.to_string(), note, turns: RIDES_FOR }
+    /// What a lookup found, kept the same way: `note` rides, and "read me that" opens what Fren told of it (`page`).
+    pub fn looked_up(query: &str, found: Found, note: String) -> Self {
+        Self { topic: query.to_string(), link: found.link().to_string(), found: Some(found), note, turns: RIDES_FOR }
+    }
+
+    /// The page "read me that" and "tell me more" open, given Fren's last words: a story's own; after a lookup, the
+    /// one of what it found that they told of (`Found::told`), else the first (`Found::link`).
+    pub fn page(&self, said_last: &str) -> &str {
+        self.found.as_ref().and_then(|found| found.told(&self.topic, said_last)).unwrap_or(&self.link)
     }
 
     /// The note for this turn, while it still rides.
@@ -713,6 +722,7 @@ mod tests {
     #[test]
     fn keeps_a_told_story_for_two_turns() {
         let mut raised = Raised::new(&reading());
+        assert_eq!(raised.page("A 12-storey vertical farm opened in Nairobi."), reading().link, "a story's own page");
         let note = raised.this_turn().unwrap();
         assert!(note.contains("12-storey") && note.contains("vertical farming"), "{note}");
         assert!(raised.this_turn().is_some());

@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Zoned;
+use ukoo_core::keeping::Keep;
 use ukoo_core::{contract, keeping};
 use zeroize::Zeroizing;
 
@@ -34,7 +35,7 @@ pub enum Command {
     /// What recall would bring back for a question, with the scores
     Search { question: String },
     /// Delete a conversation (c12) with the facts and plans from it, a fact (f3) with the versions it replaced, a plan
-    /// (p3), or everything, for good
+    /// (p3), a document (d1), or everything, for good
     Forget { what: Forgettable },
     /// What Fren holds you to: the plans it caught or was asked for, the latest first, and where each stands
     Plans {
@@ -48,8 +49,8 @@ pub enum Command {
     Name { name: Option<String> },
     /// What Fren keeps in mind about you in every conversation, written from its facts after each summary
     Profile,
-    /// Keeping what's said to Fren as sound, so it can learn your voice later: on, off, forget to delete it all, or copy
-    /// it unsealed into a folder; with nothing, how much is kept
+    /// Keeping what's said to Fren as sound, so it can learn your voice later: on, off, month or my-voice for what
+    /// stays after a month, forget to delete it all, or copy it unsealed into a folder; with nothing, how much is kept
     Speech {
         change: Option<SpeechChange>,
         /// The new folder `copy` writes to
@@ -70,6 +71,10 @@ pub enum Command {
 pub enum SpeechChange {
     On,
     Off,
+    /// A conversation's sound goes a month after it started
+    Month,
+    /// After a month only your own lines stay, to learn your voice from; everyone else's go
+    MyVoice,
     /// Delete all of it
     Forget,
     /// Write it unsealed into a new folder, each turn's words beside it, for training tools (learn/keywords.py); delete
@@ -82,6 +87,7 @@ pub enum SpeechChange {
 pub enum Forgettable {
     One(MemoryId),
     Plan(i64),
+    Doc(i64),
     Everything,
 }
 
@@ -95,7 +101,10 @@ impl FromStr for Forgettable {
         if let Some(Ok(plan)) = s.strip_prefix(['p', 'P']).map(str::parse) {
             return Ok(Forgettable::Plan(plan));
         }
-        s.parse().map(Forgettable::One).map_err(|_| anyhow!("expected an id like c12, f3 or p2, or everything, not {s}"))
+        if let Some(Ok(doc)) = s.strip_prefix(['d', 'D']).map(str::parse) {
+            return Ok(Forgettable::Doc(doc));
+        }
+        s.parse().map(Forgettable::One).map_err(|_| anyhow!("expected an id like c12, f3, p2 or d1, or everything, not {s}"))
     }
 }
 
@@ -110,6 +119,11 @@ pub async fn run(ollama: &Client, embedder: &str, db: &Path, command: Command) -
         Command::Forget { what: Forgettable::Plan(id) } => {
             ensure!(open()?.forget_plan(id)?, "there's no p{id}");
             println!("Forgot p{id}.");
+            Ok(())
+        }
+        Command::Forget { what: Forgettable::Doc(id) } => {
+            ensure!(open()?.forget_doc(id)?, "there's no d{id}");
+            println!("Forgot d{id}.");
             Ok(())
         }
         Command::Plans { limit } => plans(&open()?, limit),
@@ -135,10 +149,11 @@ fn keep_speech(store: &Store, change: Option<SpeechChange>, folder: Option<PathB
     match change {
         Some(SpeechChange::On) => {
             speech::switch(store, true)?;
-            println!("Each conversation's sound is kept {} days, or longer while Fren learns your voice from it.", keeping::KEEP_DAYS);
-            println!("Fren can't tell voices apart yet, so anyone talking to it is kept too.");
+            println!("Anyone talking to Fren is kept too; `month` or `my-voice` picks what stays after {} days.", keeping::KEEP_DAYS);
         }
         Some(SpeechChange::Off) => speech::switch(store, false)?,
+        Some(SpeechChange::Month) => speech::keep_for(store, Keep::Month)?,
+        Some(SpeechChange::MyVoice) => speech::keep_for(store, Keep::MyVoice)?,
         Some(SpeechChange::Forget) => {
             speech::forget_all(store)?;
             println!("Deleted.");
@@ -154,6 +169,11 @@ fn keep_speech(store: &Store, change: Option<SpeechChange>, folder: Option<PathB
     let (turns, labelled, seconds, bytes) = speech::kept(store)?;
     let state = if speech::is_on(store)? { "on" } else { "off" };
     let place = store.speech().map_or(String::new(), |dir| format!(", in {}", dir.display()));
+    let after = match speech::keeps(store)? {
+        Keep::Month => "it goes, unless Fren learns your voice from it",
+        Keep::MyVoice => "your own lines stay and everyone else's go, once Fren knows your voice",
+    };
+    println!("After {} days: {after}.", keeping::KEEP_DAYS);
     println!(
         "Keeping speech: {state}. {turns} turns ({labelled} labelled), {:.1} minutes, {:.1} MB{place}",
         seconds / 60.0,

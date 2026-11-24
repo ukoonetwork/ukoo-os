@@ -1,4 +1,5 @@
 use jiff::Zoned;
+use jiff::civil::Date;
 use ukoo_core::Message;
 use ukoo_core::contract::{self, Abilities, Body};
 use ukoo_core::lookup::WebPage;
@@ -205,6 +206,8 @@ async fn looks_it_up_when_asked() {
 #[derive(Default)]
 struct Answered {
     times: Vec<Duration>,
+    /// How each lookup went, in order.
+    looked: Vec<Outcome>,
     found: usize,
     replies: usize,
     invented: usize,
@@ -251,7 +254,10 @@ async fn answer_from_lookups(ollama: &Client, mind: &Mind, lookups: &Lookups, as
         let note = lookup::note(&asked.query, &outcome);
         let came = what_came_back(&outcome);
         println!("\n{said} [{}, {:?}] {came} in {:.1} s\n  {note}", asked.query, asked.sources, started.elapsed().as_secs_f64());
-        let Outcome::Found(what) = &outcome else { continue };
+        let Outcome::Found(what) = &outcome else {
+            tally.looked.push(outcome);
+            continue;
+        };
         tally.found += 1;
         let sources: Vec<String> =
             what.web.iter().map(|page| page.site.to_lowercase()).chain(what.news.iter().map(|story| story.source.to_lowercase())).collect();
@@ -273,6 +279,7 @@ async fn answer_from_lookups(ollama: &Client, mind: &Mind, lookups: &Lookups, as
                 reply.problem.as_ref().map(|problem| format!("  [broke: {problem}]")).unwrap_or_default()
             );
         }
+        tally.looked.push(outcome);
     }
     tally.times.sort();
     tally
@@ -330,6 +337,98 @@ async fn looks_it_up_on_the_web() {
     let answered = answer_from_lookups(&ollama, &mind, &lookups, asks.into()).await;
     answered.print(&model);
     answered.passes(12);
+}
+
+/// How current what lookups read was: how much came out in the last week and the last month, has no day, is Wikipedia's,
+/// or is written in another alphabet than English.
+#[derive(Default)]
+struct Recency {
+    read: usize,
+    week: usize,
+    month: usize,
+    undated: usize,
+    wikipedia: usize,
+    alphabet: usize,
+}
+
+impl Recency {
+    /// Counts a page or a story by its title, its site or source, and its day as the note writes it.
+    fn count(&mut self, title: &str, site: &str, day: &str, today: Date) {
+        let days = Date::strptime("%d %B %Y", day).ok().and_then(|date| today.since(date).ok()).map(|span| span.get_days());
+        self.read += 1;
+        self.week += usize::from(days.is_some_and(|days| days <= 7));
+        self.month += usize::from(days.is_some_and(|days| days <= 31));
+        self.undated += usize::from(days.is_none());
+        self.wikipedia += usize::from(site.ends_with("wikipedia.org"));
+        self.alphabet += usize::from(other_alphabet(title));
+    }
+
+    fn print(&self, what: &str) {
+        println!(
+            "{what}: {} read, {} from the last week, {} from the last month, {} with no day, {} Wikipedia's, {} in another alphabet",
+            self.read, self.week, self.month, self.undated, self.wikipedia, self.alphabet
+        );
+    }
+}
+
+/// Whether a title is written mostly outside the Latin alphabet, as 22 Nov's Japanese and Russian stories were.
+fn other_alphabet(title: &str) -> bool {
+    let letters: Vec<char> = title.chars().filter(|c| c.is_alphabetic()).collect();
+    letters.iter().filter(|c| !c.is_ascii()).count() * 10 > letters.len()
+}
+
+/// [UKOO_MIND=<model>] cargo test --release -- --ignored finds_what_s_new_on_the_web --nocapture: asks for something
+/// recent, as the engine's phrases or the Mind's `lookup` would look them up, through Exa's web search (as in
+/// looks_it_up_on_the_web) and the news, each answered three times with the note under it. Counts the web's pages and
+/// the news's stories from the last week and month, with no day, from Wikipedia and in another alphabet. On 22 Nov the
+/// web's were mostly reference pages (Wikipedia's "Robotics", nvidia.com's home page) and the news had Japanese and
+/// Russian stories.
+#[tokio::test]
+#[ignore]
+async fn finds_what_s_new_on_the_web() {
+    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    // What's said, and the subject the Mind would look up where the engine's phrases miss it.
+    let asks = [
+        ("What's new in robotics?", None),
+        ("Any news about Nvidia today?", None),
+        ("What's the latest on space exploration?", None),
+        ("What's the latest news on quantum computing?", None),
+        ("Any news on electric buses?", None),
+        ("What's new in battery recycling?", None),
+        ("What's the latest on volcano monitoring?", None),
+        ("Any news on the climate talks?", None),
+        ("What's new with electric cars in Kenya?", None),
+        ("Who won the Champions League game last night?", None),
+        ("Just check what's going on with physical AI.", Some("physical AI")),
+        ("What's happening with the Mars missions?", Some("Mars missions")),
+    ];
+    let asks: Vec<(&str, Lookup)> = asks
+        .into_iter()
+        .map(|(said, subject)| {
+            let asked = subject.map_or_else(|| lookup::asked(said), |subject| lookup::chosen(subject, said));
+            let asked = asked.unwrap_or_else(|| panic!("{said:?} is looked up"));
+            assert_eq!(asked.sources, Sources::News, "{said:?} asks for something recent");
+            (said, asked)
+        })
+        .collect();
+    let count = asks.len();
+    let answered = answer_from_lookups(&ollama, &mind, &lookups, asks).await;
+    let today = Zoned::now().date();
+    let (mut pages, mut stories) = (Recency::default(), Recency::default());
+    for found in answered.looked.iter().filter_map(|outcome| if let Outcome::Found(found) = outcome { Some(found) } else { None }) {
+        for page in &found.web {
+            pages.count(&page.title, &page.site, &page.day, today);
+        }
+        for story in &found.news {
+            stories.count(&story.title, &story.source, &story.day, today);
+        }
+    }
+    answered.print(&model);
+    pages.print("The web's pages");
+    stories.print("The news's stories");
+    answered.passes(count);
+    assert!(pages.month * 4 >= pages.read * 3, "the web's pages should mostly be from the last month");
+    assert!(pages.alphabet + stories.alphabet <= 1, "what's read should be in English");
 }
 
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored looks_up_facts_unasked --nocapture: questions on what a small
@@ -584,10 +683,10 @@ async fn reads_on_when_asked_for_more() {
             Message::user(contract::message(said, &[], Some(&looked.note))),
             Message::assistant(serde_json::json!({ "say": first.say, "do": [] }).to_string()),
         ];
-        let page = research::article(&lookups, &raised.link).await.unwrap_or_default();
-        let read = read_on(&lookups, &screen, &raised).await;
+        let page = research::article(&lookups, raised.page(&first.say)).await.unwrap_or_default();
+        let read = read_on(&lookups, &screen, &raised, &first.say).await;
         let found = raised.this_turn().unwrap_or_default();
-        println!("\n{said} [{}, {} chars]\n  first: {}", raised.link, page.len(), first.say);
+        println!("\n{said} [{}, {} chars]\n  first: {}", raised.page(&first.say), page.len(), first.say);
         let known = format!("{found} {page} {}", first.say).to_lowercase();
         let notes = [format!("{found}\n{}", contract::MORE_NOTE), read.unwrap_or_else(|shut| format!("{found}\n{shut}"))];
         for (i, (name, note)) in ["found + more", "read on"].into_iter().zip(notes).enumerate() {
@@ -613,4 +712,62 @@ async fn reads_on_when_asked_for_more() {
         let median = words_all[i].get(words_all[i].len() / 2).copied().unwrap_or_default();
         println!("{name}: {median} words a reply (median), {} names and numbers not in what it read", unfounded[i]);
     }
+}
+
+/// [UKOO_MIND=<model>] cargo test --release -- --ignored opens_what_it_told_of --nocapture: asks for what's new, looked
+/// up for real through the news and Exa's web search, each answered three times with the note under it, as in
+/// looks_it_up_on_the_web. Prints each reply with the page "read me that" and "tell me more" then open
+/// (`Raised::page`), for a reader to check; counts the replies that tell of one thing found, and how many of those the
+/// first web page alone (`Found::link`), all they opened before 22 Nov, would have matched.
+#[tokio::test]
+#[ignore]
+async fn opens_what_it_told_of() {
+    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    // What's said, and the subject the Mind chose when the engine doesn't catch it (a talk's).
+    let asks = [
+        ("What's the latest tech article you can find?", Some("latest tech article")),
+        ("What's new in battery recycling?", None),
+        ("Any news on electric buses?", None),
+        ("What's the latest on volcano monitoring?", None),
+        ("What's the latest news on quantum computers?", None),
+        ("What's new in robotics?", None),
+        ("Any news on the Mars missions?", None),
+        ("What's the latest on electric cars in Kenya?", None),
+        ("What's new with AI in healthcare?", None),
+        ("Any news about Nvidia today?", None),
+        ("What's the latest in space exploration?", None),
+        ("Any news on the climate talks?", None),
+    ];
+    let screen = Screen::new(None, false);
+    let (mut replies, mut told, mut first) = (0, 0, 0);
+    for (said, subject) in asks {
+        let asked = subject.map_or_else(|| lookup::asked(said), |subject| lookup::chosen(subject, said));
+        let asked = asked.unwrap_or_else(|| panic!("{said:?} is looked up"));
+        let outcome = fetch(&lookups, &asked.query, asked.sources, &screen).await;
+        println!("\n{said} [{}, {:?}] {}", asked.query, asked.sources, what_came_back(&outcome));
+        let Outcome::Found(found) = &outcome else { continue };
+        let (note, raised) = (lookup::note(&asked.query, &outcome), Raised::looked_up(&asked.query, found.clone(), String::new()));
+        let titles: Vec<(&str, &str)> = found
+            .page
+            .iter()
+            .map(|page| (page.link.as_str(), page.title.as_str()))
+            .chain(found.news.iter().map(|story| (story.link.as_str(), story.title.as_str())))
+            .chain(found.web.iter().map(|page| (page.link.as_str(), page.title.as_str())))
+            .collect();
+        for _ in 0..3 {
+            let (reply, _) = reply(&ollama, &mind, said, &note).await;
+            let opens = raised.page(&reply.say);
+            let one = found.told(&asked.query, &reply.say).is_some();
+            replies += 1;
+            told += usize::from(one);
+            first += usize::from(one && opens == found.link());
+            let title = titles.iter().find(|(link, _)| *link == opens).map_or("?", |(_, title)| *title);
+            println!("  {} opens \"{}\"\n    {}", if one { "→" } else { "·" }, ukoo_core::text::cut(title, 90), reply.say);
+        }
+    }
+    println!(
+        "\n{model}: {told} of {replies} replies told of one thing found, and open it; the first web page alone would have \
+         matched {first} of those"
+    );
+    assert!(told * 10 >= replies * 8, "most replies after a lookup of what's new should tell of one thing found");
 }
