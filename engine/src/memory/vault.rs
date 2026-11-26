@@ -22,7 +22,7 @@ use crate::talk::chat;
 /// The setting that says every file beside the memory is sealed; a migration cut short leaves it unset.
 const SEALED: &str = "files_sealed";
 /// What forgetting everything deletes beside the memory file. `evals/` is developer data and stays.
-const BESIDE: [&str; 3] = ["keywords", "speech", "sessions"];
+const BESIDE: [&str; 4] = ["keywords", "speech", "sessions", "library"];
 /// The suffix of what an import builds before swapping it in.
 pub const STAGING: &str = "importing";
 

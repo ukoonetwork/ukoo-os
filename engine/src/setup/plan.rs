@@ -1,8 +1,6 @@
 //! What `ukoo setup` downloads and decides, with no I/O: the manifest (INSTALL.md), what's still to get, what it takes,
 //! and whether this Mac can run Fren.
 
-use ukoo_core::contract;
-
 use crate::body::eyes;
 use crate::mind::ollama::same;
 
@@ -13,6 +11,8 @@ pub enum Part {
     Voice,
     /// Learning "Hey Fren" and "stop": Whisper tiny.en.
     Learning,
+    /// The Library's PDFs and scanned pages: PDFium and the text recognition models (LIBRARY.md).
+    Library,
     /// uv, only when the training tools are missing.
     Python,
     /// The Ollama app, only when the Mac has none.
@@ -154,6 +154,36 @@ pub const DOWNLOADS: &[Download] = &[
         inside: &[],
     },
     Download {
+        what: "PDFium chromium/8125, which reads the Library's PDFs",
+        part: Part::Library,
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-arm64.tgz",
+        bytes: 3_540_999,
+        sha256: "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
+        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
+        to: "models/pdfium/chromium-8125-mac-arm64",
+        inside: &[("lib/libpdfium.dylib", "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a")],
+    },
+    Download {
+        what: "PaddleOCR PP-OCRv3's line finder, for scanned pages",
+        part: Part::Library,
+        url: "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/en_PP-OCRv3_det_infer.onnx",
+        bytes: 2_423_224,
+        sha256: "f139598bc2af4e4b6fe98dec11574e30edfdd91fc94ac1425c18ace3bd5a866b",
+        licence: "Apache-2.0",
+        to: "models/ocr/en_PP-OCRv3/en_PP-OCRv3_det_infer.onnx",
+        inside: &[],
+    },
+    Download {
+        what: "PaddleOCR PP-OCRv3's English line reader",
+        part: Part::Library,
+        url: "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx",
+        bytes: 8_967_018,
+        sha256: "ef7abd8bd3629ae57ea2c28b425c1bd258a871b93fd2fe7c433946ade9b5d9ea",
+        licence: "Apache-2.0",
+        to: "models/ocr/en_PP-OCRv3/en_PP-OCRv3_rec_infer.onnx",
+        inside: &[],
+    },
+    Download {
         what: "Whisper tiny.en, which the keyword detector hears with",
         part: Part::Learning,
         url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/model.safetensors",
@@ -217,23 +247,39 @@ const PYTHON_TOOLS_ON_DISK: u64 = 900_000_000;
 /// A model Ollama pulls, with the digest Fren was tested on: `/api/tags` gives it, the fingerprint of its manifest.
 #[derive(Debug)]
 pub struct Mind {
+    /// The name Fren knows it by.
     pub name: &'static str,
+    /// What Ollama pulls: the same name for ollama.com's own models, `<account>/<name>` for one published under an
+    /// account there, which setup then names `name`.
+    pub from: &'static str,
     pub what: &'static str,
     pub digest: &'static str,
     pub bytes: u64,
     pub licence: &'static str,
 }
 
+impl Mind {
+    /// Where it comes from, as the list shows it: ollama.com, or the account there that published it.
+    pub fn host(&self) -> String {
+        match self.from.split_once('/') {
+            Some((account, _)) => format!("ollama.com/{account}"),
+            None => "ollama.com".to_string(),
+        }
+    }
+}
+
 pub const MINDS: &[Mind] = &[
     Mind {
-        name: contract::MODEL,
+        name: "ufren:0.1-4b",
+        from: "ukoo/ufren:0.1-4b",
         what: "the Mind",
-        digest: "bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8",
-        bytes: 9_276_198_565,
+        digest: "9ea2fc1d4ff64fa9a686b5197da6e63ccd6846c8eaa5ed3a3b6abdfc9ceebdd7",
+        bytes: 3_376_235_398,
         licence: "Apache-2.0",
     },
     Mind {
         name: crate::EMBEDDER,
+        from: crate::EMBEDDER,
         what: "memory search",
         digest: "85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1",
         bytes: 621_875_917,
@@ -241,6 +287,7 @@ pub const MINDS: &[Mind] = &[
     },
     Mind {
         name: eyes::MODEL,
+        from: eyes::MODEL,
         what: "sight",
         digest: "afc393e3572c07db0bc84aa460d928a16c75f3fbb9ca9e0dccc4fbd2dafb573e",
         bytes: 1_930_568_531,
@@ -313,7 +360,7 @@ pub struct Plan<'a> {
 /// tools are missing.
 pub fn plan<'a>(found: &[(&'a Download, Found)], minds: &[(&'a Mind, MindFound)], have: Have) -> Plan<'a> {
     let wanted = |download: &Download| match download.part {
-        Part::Voice | Part::Learning => true,
+        Part::Voice | Part::Learning | Part::Library => true,
         Part::Python => !have.python,
         Part::Ollama => !have.ollama,
         Part::Camera => !have.ffmpeg,
@@ -374,7 +421,7 @@ impl Plan<'_> {
             ));
         }
         for mind in &self.minds {
-            lines.push(format!("{:>9}  {}, {}, from ollama.com ({})", size(mind.bytes), mind.name, mind.what, mind.licence));
+            lines.push(format!("{:>9}  {}, {}, from {} ({})", size(mind.bytes), mind.name, mind.what, mind.host(), mind.licence));
         }
         if self.examples {
             lines.push("     made  Kokoro's examples of \"Hey Fren\" and \"stop\", on this Mac: about 9 minutes".to_string());
@@ -383,27 +430,26 @@ impl Plan<'_> {
     }
 }
 
-/// Why this Mac can't run Fren, or what to know first, from its chip, macOS version and memory.
-#[derive(Debug, Default, PartialEq)]
-pub struct MacCheck {
-    pub stops: Vec<String>,
-    pub warnings: Vec<String>,
-}
+/// The least memory Fren runs in: Apple's 16 GB, which macOS counts in gigabytes of 2^30 bytes.
+const LEAST_MEMORY: u64 = 16 << 30;
 
-pub fn check_mac(arch: &str, macos: &str, memory: u64) -> MacCheck {
-    let mut check = MacCheck::default();
+/// Why this Mac can't run Fren, from its chip, macOS version and memory: none when it can.
+pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
+    let mut stops = Vec::new();
     if arch != "aarch64" {
-        check.stops.push("Ukoo OS runs on Macs with Apple chips only.".to_string());
+        stops.push("Ukoo OS runs on Macs with Apple chips only.".to_string());
     }
     let major = macos.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
     if major < 14 {
-        check.stops.push(format!("Ukoo OS needs macOS 14 or later; this Mac has {macos}."));
+        stops.push(format!("Ukoo OS needs macOS 14 or later; this Mac has {macos}."));
     }
-    let gb = memory / 1_000_000_000;
-    if memory < 24_000_000_000 {
-        check.warnings.push(format!("Fren's Mind wants about 13 GB of memory; with {gb} GB, Fren will be slow, and the Mac with it."));
+    if memory < LEAST_MEMORY {
+        stops.push(format!(
+            "Ukoo OS needs 16 GB of memory or more: Fren uses about 7 GB as it talks, and this Mac has {} GB.",
+            memory >> 30
+        ));
     }
-    check
+    stops
 }
 
 /// Bytes in megabytes or gigabytes, the way the lists show them.
@@ -457,6 +503,11 @@ mod tests {
         for mind in MINDS {
             assert_eq!(mind.digest.len(), 64, "{}", mind.name);
         }
+    }
+
+    #[test]
+    fn setup_installs_the_mind_fren_starts_on() {
+        assert!(MINDS.iter().any(|mind| same(mind.name, crate::mind::pick::DEFAULT)));
     }
 
     #[test]
@@ -529,6 +580,18 @@ mod tests {
     }
 
     #[test]
+    fn a_new_mac_needs_10_gb_free_at_most() {
+        let found: Vec<_> = DOWNLOADS.iter().map(|d| (d, Found::Missing { have: 0 })).collect();
+        let minds: Vec<_> = MINDS.iter().map(|mind| (mind, MindFound::Missing)).collect();
+        let everything = plan(&found, &minds, Have::default());
+        assert!(
+            everything.disk_needed() <= 10_000_000_000,
+            "the site asks for 10 GB free, and this needs {}",
+            size(everything.disk_needed())
+        );
+    }
+
+    #[test]
     fn an_archive_needs_room_twice_while_it_unpacks() {
         let kokoro = &DOWNLOADS[0];
         assert!(kokoro.is_archive());
@@ -542,8 +605,9 @@ mod tests {
         let lines = plan.listing();
         assert_eq!(lines[0], " 652.3 MB  Parakeet TDT 0.6B v2, hearing, from huggingface.co/csukuangfj (CC-BY-4.0)");
         assert!(lines[1].contains("Python 3.14.7") && lines[1].contains("~200.0 MB"), "{}", lines[1]);
-        assert_eq!(lines[2], "  9.28 GB  qwen3:14b, the Mind, from ollama.com (Apache-2.0)");
+        assert_eq!(lines[2], "  3.38 GB  ufren:0.1-4b, the Mind, from ollama.com/ukoo (Apache-2.0)");
         assert!(lines[3].contains("about 9 minutes"));
+        assert_eq!(MINDS[1].host(), "ollama.com");
     }
 
     #[test]
@@ -557,12 +621,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_without_an_apple_chip_or_an_old_macos_stops() {
-        assert_eq!(check_mac("aarch64", "26.5", 24_000_000_000), MacCheck::default());
-        assert_eq!(check_mac("x86_64", "15.1", 32_000_000_000).stops.len(), 1);
-        assert_eq!(check_mac("aarch64", "13.6.1", 32_000_000_000).stops, ["Ukoo OS needs macOS 14 or later; this Mac has 13.6.1."]);
-        let small = check_mac("aarch64", "15.0", 17_179_869_184);
-        assert!(small.stops.is_empty());
-        assert!(small.warnings[0].contains("with 17 GB"), "{:?}", small.warnings);
+    fn a_mac_without_an_apple_chip_an_old_macos_or_16_gb_stops() {
+        assert!(check_mac("aarch64", "26.5", 24 << 30).is_empty());
+        assert!(check_mac("aarch64", "15.0", 17_179_869_184).is_empty(), "macOS's count for a 16 GB Mac");
+        assert_eq!(check_mac("x86_64", "15.1", 32 << 30).len(), 1);
+        assert_eq!(check_mac("aarch64", "13.6.1", 32 << 30), ["Ukoo OS needs macOS 14 or later; this Mac has 13.6.1."]);
+        assert_eq!(
+            check_mac("aarch64", "15.0", 8 << 30),
+            ["Ukoo OS needs 16 GB of memory or more: Fren uses about 7 GB as it talks, and this Mac has 8 GB."]
+        );
     }
 }

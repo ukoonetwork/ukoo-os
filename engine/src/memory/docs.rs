@@ -1,5 +1,6 @@
-//! The documents Fren makes and keeps: plans for now, reports later (REPORTS.md). One table, made on first use, so a
-//! memory without it opens in any build. A document goes when its conversation is forgotten, and with the export.
+//! The documents Fren makes and keeps: the plans it lays out and the reports it writes (REPORTS.md). One table, made on
+//! first use, so a memory without it opens in any build. A document goes when its conversation is forgotten, and with the
+//! export.
 
 use std::collections::BTreeMap;
 
@@ -8,12 +9,15 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
+use ukoo_core::report::Report;
 use ukoo_core::steps::LaidOut;
 
 use crate::memory::store::Store;
 
 /// What a kept plan is, as the list shows it.
 pub const PLAN: &str = "plan";
+/// What a kept report is.
+pub const REPORT: &str = "report";
 
 const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS docs (
@@ -25,7 +29,7 @@ CREATE TABLE IF NOT EXISTS docs (
     made_at INTEGER NOT NULL
 );";
 
-/// A kept document.
+/// A kept plan.
 #[derive(Debug, PartialEq)]
 pub struct Doc {
     pub id: i64,
@@ -45,11 +49,94 @@ pub struct Parts {
     pub done: Vec<usize>,
 }
 
+/// A kept report: what they asked for it on, in their words, and the report.
+#[derive(Debug, PartialEq)]
+pub struct ReportDoc {
+    pub id: i64,
+    pub topic: String,
+    pub made_at: i64,
+    pub report: Report,
+}
+
+impl ReportDoc {
+    pub fn made(&self, format: &str) -> String {
+        made(self.made_at, format)
+    }
+
+    /// How much is in it: "4 sources".
+    pub fn size(&self) -> String {
+        match self.report.sources.len() {
+            1 => "1 source".to_string(),
+            sources => format!("{sources} sources"),
+        }
+    }
+
+    pub fn markdown(&self) -> String {
+        self.report.markdown(&self.made("%-d %B %Y"))
+    }
+}
+
+/// A kept document of either kind.
+#[derive(Debug, PartialEq)]
+pub enum Kept {
+    Plan(Doc),
+    Report(ReportDoc),
+}
+
+impl Kept {
+    pub fn id(&self) -> i64 {
+        match self {
+            Kept::Plan(doc) => doc.id,
+            Kept::Report(doc) => doc.id,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Kept::Plan(_) => PLAN,
+            Kept::Report(_) => REPORT,
+        }
+    }
+
+    /// What it's on: a plan's name, or a report's title.
+    pub fn topic(&self) -> &str {
+        match self {
+            Kept::Plan(doc) => &doc.plan.topic,
+            Kept::Report(doc) => &doc.report.title,
+        }
+    }
+
+    pub fn made(&self, format: &str) -> String {
+        match self {
+            Kept::Plan(doc) => doc.made(format),
+            Kept::Report(doc) => doc.made(format),
+        }
+    }
+
+    pub fn size(&self) -> String {
+        match self {
+            Kept::Plan(doc) => doc.size(),
+            Kept::Report(doc) => doc.size(),
+        }
+    }
+
+    pub fn markdown(&self) -> String {
+        match self {
+            Kept::Plan(doc) => doc.markdown(),
+            Kept::Report(doc) => doc.markdown(),
+        }
+    }
+}
+
+/// When something was made, in `format` on this computer's clock.
+fn made(at: i64, format: &str) -> String {
+    Timestamp::from_second(at).map_or_else(|_| String::new(), |at| at.to_zoned(TimeZone::system()).strftime(format).to_string())
+}
+
 impl Doc {
     /// When it was made, in `format` on this computer's clock.
     pub fn made(&self, format: &str) -> String {
-        Timestamp::from_second(self.made_at)
-            .map_or_else(|_| String::new(), |at| at.to_zoned(TimeZone::system()).strftime(format).to_string())
+        made(self.made_at, format)
     }
 
     /// How far along it is: "6 steps", then "2 of 6 done" once any are ticked off.
@@ -115,16 +202,49 @@ impl Store {
         Ok(self.conn().last_insert_rowid())
     }
 
-    /// The documents kept, newest first.
-    pub fn docs(&self) -> Result<Vec<Doc>> {
-        let conn = self.docs_table()?;
-        let mut stmt = conn.prepare("SELECT id, kind, topic, body, made_at FROM docs ORDER BY made_at DESC, id DESC")?;
-        let rows = stmt.query_map([], doc_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    /// Keeps a report written in `conversation` on `topic`, as they asked for it; its number.
+    pub fn keep_report(&self, conversation: i64, topic: &str, report: &Report, at: i64) -> Result<i64> {
+        self.docs_table()?.execute(
+            "INSERT INTO docs (conversation_id, kind, topic, body, made_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![conversation, REPORT, topic, serde_json::to_string(report)?, at],
+        )?;
+        Ok(self.conn().last_insert_rowid())
     }
 
+    /// The documents kept, newest first. One whose body no longer reads is left out.
+    pub fn docs(&self) -> Result<Vec<Kept>> {
+        let conn = self.docs_table()?;
+        let mut stmt = conn.prepare("SELECT id, kind, topic, body, made_at FROM docs ORDER BY made_at DESC, id DESC")?;
+        let rows = stmt.query_map([], kept_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
+    }
+
+    /// A kept document of either kind.
+    pub fn kept(&self, id: i64) -> Result<Option<Kept>> {
+        let found = self.docs_table()?.query_row("SELECT id, kind, topic, body, made_at FROM docs WHERE id = ?1", [id], kept_row);
+        Ok(found.optional()?.flatten())
+    }
+
+    /// A kept plan; none when `id` is another kind.
     pub fn doc(&self, id: i64) -> Result<Option<Doc>> {
-        Ok(self.docs_table()?.query_row("SELECT id, kind, topic, body, made_at FROM docs WHERE id = ?1", [id], doc_row).optional()?)
+        let found = self.docs_table()?.query_row(
+            "SELECT id, kind, topic, body, made_at FROM docs WHERE id = ?1 AND kind = ?2",
+            params![id, PLAN],
+            doc_row,
+        );
+        Ok(found.optional()?)
+    }
+
+    /// The reports kept, newest first.
+    pub fn reports(&self) -> Result<Vec<ReportDoc>> {
+        Ok(self
+            .docs()?
+            .into_iter()
+            .filter_map(|kept| match kept {
+                Kept::Report(doc) => Some(doc),
+                Kept::Plan(_) => None,
+            })
+            .collect())
     }
 
     /// Ticks step `step` (from 1) of a plan off, or back on when not `done`, or its smaller step `part`; the plan as it is
@@ -189,18 +309,27 @@ pub fn command(store: &Store, doc: Option<String>) -> Result<()> {
     let Some(doc) = doc else {
         let docs = store.docs()?;
         if docs.is_empty() {
-            println!("No documents yet. Ask Fren for a plan, and it keeps the one it lays out.");
+            println!("No documents yet. Ask Fren for a plan or a report, and it keeps what it writes.");
         }
         for doc in docs {
-            println!("  d{:<4} {}  {}  {} · {}", doc.id, doc.made("%-d %b %H:%M"), doc.kind, doc.plan.topic, doc.size());
+            println!("  d{:<4} {}  {:<6} {} · {}", doc.id(), doc.made("%-d %b %H:%M"), doc.kind(), doc.topic(), doc.size());
         }
         return Ok(());
     };
     let id: i64 = doc.strip_prefix(['d', 'D']).unwrap_or(&doc).parse().with_context(|| format!("expected an id like d3, not {doc}"))?;
-    let kept = store.doc(id)?;
+    let kept = store.kept(id)?;
     ensure!(kept.is_some(), "there's no d{id}");
     print!("{}", kept.map(|doc| doc.markdown()).unwrap_or_default());
     Ok(())
+}
+
+/// A kept document from its row; none when a report's body doesn't read as one.
+fn kept_row(row: &Row) -> rusqlite::Result<Option<Kept>> {
+    if row.get::<_, String>(1)? != REPORT {
+        return doc_row(row).map(|doc| Some(Kept::Plan(doc)));
+    }
+    let Ok(report) = serde_json::from_str(&row.get::<_, String>(3)?) else { return Ok(None) };
+    Ok(Some(Kept::Report(ReportDoc { id: row.get(0)?, topic: row.get(2)?, made_at: row.get(4)?, report })))
 }
 
 fn doc_row(row: &Row) -> rusqlite::Result<Doc> {
@@ -242,7 +371,7 @@ mod tests {
         let talk = store.start_conversation(100).unwrap();
         let first = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
         let second = store.keep_plan(talk, &plan("Half marathon"), 300).unwrap();
-        assert_eq!(store.docs().unwrap().iter().map(|doc| doc.id).collect::<Vec<_>>(), [second, first]);
+        assert_eq!(store.docs().unwrap().iter().map(|doc| doc.id()).collect::<Vec<_>>(), [second, first]);
         assert_eq!(store.doc(first).unwrap().unwrap().plan, plan("Your bakery"));
         assert!(store.forget_doc(first).unwrap());
         assert!(!store.forget_doc(first).unwrap(), "gone already");
@@ -305,5 +434,39 @@ mod tests {
     #[test]
     fn a_memory_without_plans_lists_none() {
         assert!(Store::in_memory().unwrap().docs().unwrap().is_empty());
+    }
+
+    fn report(title: &str) -> Report {
+        use ukoo_protocol::{ReportPoint, ReportSection, ReportSource};
+        Report {
+            title: title.into(),
+            sections: vec![ReportSection {
+                heading: "Hive".into(),
+                lead: String::new(),
+                points: vec![ReportPoint { text: "A hive holds one queen.".into(), source: 1 }],
+            }],
+            sources: vec![ReportSource { title: "Hive".into(), site: "example.org".into(), link: "https://example.org/hive".into() }],
+            looked_up: "bees".into(),
+            read: 5,
+        }
+    }
+
+    #[test]
+    fn a_report_is_kept_beside_the_plans_and_forgotten_with_its_conversation() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let plan = store.keep_plan(talk, &plan("Your bakery"), 200).unwrap();
+        let kept = store.keep_report(talk, "how bees make honey", &report("How Bees Make Honey"), 300).unwrap();
+        let docs = store.docs().unwrap();
+        assert_eq!(docs.iter().map(|doc| (doc.id(), doc.kind())).collect::<Vec<_>>(), [(kept, REPORT), (plan, PLAN)]);
+        assert_eq!((docs[0].topic(), docs[0].size()), ("How Bees Make Honey", "1 source".to_string()));
+        let Some(Kept::Report(doc)) = store.kept(kept).unwrap() else { panic!("a report") };
+        assert_eq!((doc.topic.as_str(), &doc.report), ("how bees make honey", &report("How Bees Make Honey")));
+        assert!(doc.markdown().starts_with("# How Bees Make Honey\n\n## Hive\n\nA hive holds one queen [1]."));
+        assert_eq!(store.doc(kept).unwrap(), None, "not a plan");
+        assert!(store.tick(kept, 1, None, true).unwrap().is_none(), "nothing to tick");
+        assert_eq!(store.reports().unwrap().len(), 1);
+        store.forget(MemoryId::Conversation(talk)).unwrap();
+        assert!(store.docs().unwrap().is_empty());
     }
 }

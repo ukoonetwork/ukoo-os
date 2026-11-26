@@ -1,18 +1,16 @@
 //! Fren's face in the browser: one page, and a WebSocket that carries the conversation both ways.
 
 use std::mem::discriminant;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc};
-use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
@@ -20,8 +18,8 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use ukoo_protocol::{Face, Forgets, FromClient, Setting, Shows, ToClient, VERSION};
 
-use crate::body::phones::{self, Entry, Fresh, Kept, Phones};
 use crate::body::rover::Brake;
+use crate::memory::library::MOST_UPLOAD;
 use crate::memory::vault;
 
 /// Where `ukoo chat` and `ukoo talk` serve the page; `ukoo serve` takes any free port.
@@ -33,6 +31,12 @@ const PAGE: &str = include_str!("page.html");
 const OTHER_PROTOCOL: u16 = 4000;
 /// Longer than a page left open takes to connect again: it tries every 1.5 s.
 const RECONNECTS: Duration = Duration::from_secs(2);
+/// The most of a request's head read before an answer: a browser's is well under that.
+const HEAD_MOST: usize = 16 * 1024;
+/// How long a browser has to send a request's head.
+const HEAD_WAIT: Duration = Duration::from_secs(5);
+/// How long a file sent to the Library has to arrive, once its head has: 200 MB takes a few seconds on this computer.
+const UPLOAD_WAIT: Duration = Duration::from_secs(120);
 
 /// What the page sends: words typed into it, that someone is typing, a press of its wake or stop button, a Mind picked,
 /// the voice picked or its speed or volume set, or a document asked for; the app's Go to sleep; or its Settings asked
@@ -55,6 +59,8 @@ pub enum FromPage {
         halted: bool,
     },
     Unmute,
+    /// Chatty mode switched on, or off.
+    Chatty(bool),
     /// The documents Fren keeps, for the page's list.
     Docs,
     /// One of them shown again.
@@ -74,8 +80,17 @@ pub enum FromPage {
     Settings,
     Set(Setting),
     ForgetSpeech,
-    /// What's kept of phones changed, as JSON for the memory's settings.
-    KeepPhones(String),
+    /// The words Fren was taught, for Settings' list.
+    Words,
+    /// One of them forgotten.
+    ForgetWord(String),
+    /// Anything asked of the Library: its shelf, a file added, a document opened, read, marked, filed or studied.
+    Library(FromClient),
+    /// A file sent for the Library from the page's Add a file, under its own name.
+    Upload {
+        name: String,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Clone)]
@@ -86,19 +101,6 @@ pub struct Page {
     /// Stop brakes here, as it's pressed: the chat loop reads the page only between replies.
     brake: Arc<OnceLock<Brake>>,
     door: Arc<Door>,
-    /// What only the Mac's own pages hear: the phones and the pair code.
-    mac: broadcast::Sender<String>,
-    phones: Arc<Mutex<Phones>>,
-    /// Where phones reach the page while they may: the Mac's Wi-Fi address, and what accepts them there.
-    lan: Arc<Mutex<Option<Lan>>>,
-    /// A phone's id to disconnect it, or None for every phone.
-    kicked: broadcast::Sender<Option<String>>,
-    to_chat: mpsc::UnboundedSender<FromPage>,
-}
-
-struct Lan {
-    origin: String,
-    accepting: JoinHandle<()>,
 }
 
 /// Who may open the page's socket. Any website open in a browser can reach 127.0.0.1, so only the page's own origin
@@ -117,8 +119,13 @@ impl Door {
     fn lets_in(&self, origin: &str, query: Option<&str>) -> bool {
         let given = query.and_then(|query| query.strip_prefix("token="));
         self.origins.iter().any(|own| own == origin)
-            && self.token.as_deref().is_none_or(|token| given.is_some_and(|given| phones::same(given.as_bytes(), token.as_bytes())))
+            && self.token.as_deref().is_none_or(|token| given.is_some_and(|given| same(given.as_bytes(), token.as_bytes())))
     }
+}
+
+/// Equal, compared in the same time whichever byte differs, so timing the refusals can't find the token a byte at a time.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |differ, (x, y)| differ | (x ^ y)) == 0
 }
 
 /// A token for `ukoo serve`'s page: 128 random bits, new at each start.
@@ -155,12 +162,21 @@ impl Replay {
                 _ => self.log.push(event.clone()),
             },
             ToClient::Started { .. } => self.latest.retain(|kept| !matches!(kept, ToClient::Starting { .. })),
-            ToClient::Said { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
-            // The list of documents and the settings answer one page's ask; a page opened later asks for its own, so
-            // the kept speech's size is never an old one.
-            ToClient::Hello { .. } | ToClient::Pose(_) | ToClient::Docs { .. } | ToClient::Settings { .. } => {}
-            // Only the Mac's pages hear of phones, as they change, and a token goes to its phone alone.
-            ToClient::Phones { .. } | ToClient::Paired { .. } => {}
+            ToClient::Said { .. } | ToClient::Meant { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
+            // The documents, the settings and the taught words answer one page's ask; a page opened later asks for its
+            // own, so the kept speech's size is never an old one.
+            ToClient::Hello { .. }
+            | ToClient::Pose(_)
+            | ToClient::Docs { .. }
+            | ToClient::Settings { .. }
+            | ToClient::Words { .. }
+            | ToClient::Library { .. }
+            | ToClient::Book { .. }
+            | ToClient::Page { .. }
+            | ToClient::FromPage { .. }
+            | ToClient::Found { .. } => {}
+            // Live words and read-along only make sense as they happen.
+            ToClient::Hearing { .. } | ToClient::Saying { .. } | ToClient::At { .. } => {}
         }
         if self.log.len() > REPLAYED {
             self.log.drain(..self.log.len() - REPLAYED);
@@ -173,125 +189,23 @@ impl Replay {
 }
 
 impl Page {
-    /// Serves the page on 127.0.0.1 at `port`, or any free port at 0; with a token, a socket gets in only with it. Phones
-    /// reach it on the Wi-Fi at PORT while `kept` lets them. What people type into the page comes out of the receiver.
-    pub async fn serve(port: u16, token: Option<String>, kept: Kept) -> Result<(Page, mpsc::UnboundedReceiver<FromPage>)> {
+    /// Serves the page on 127.0.0.1 at `port`, or any free port at 0; with a token, a socket gets in only with it. What
+    /// people type into the page comes out of the receiver.
+    pub async fn serve(port: u16, token: Option<String>) -> Result<(Page, mpsc::UnboundedReceiver<FromPage>)> {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("can't serve the page on 127.0.0.1:{port}"))?;
         let port = listener.local_addr()?.port();
         let (events, _) = broadcast::channel(512);
-        let (mac, _) = broadcast::channel(16);
-        let (kicked, _) = broadcast::channel(16);
         let (to_chat, from_page) = mpsc::unbounded_channel();
         let replay = Arc::new(Mutex::new(Replay::default()));
-        let on = kept.on;
-        let page = Page {
-            events,
-            replay,
-            brake: Arc::default(),
-            door: Arc::new(Door::new(port, token)),
-            mac,
-            phones: Arc::new(Mutex::new(Phones::new(kept))),
-            lan: Arc::default(),
-            kicked,
-            to_chat,
-        };
+        let page = Page { events, replay, brake: Arc::default(), door: Arc::new(Door::new(port, token)) };
         page.send(ToClient::State { state: Face::Idle });
-        if on {
-            page.open_lan();
-        }
         let serving = page.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(visit(stream, serving.clone(), false));
+                tokio::spawn(visit(stream, serving.clone(), to_chat.clone()));
             }
         });
         Ok((page, from_page))
-    }
-
-    /// Starts taking phones on the Wi-Fi, unless it already does or the Mac has no Wi-Fi address.
-    // Not async: a socket's future would then hold the futures of the sockets it accepts, and couldn't be sent.
-    fn open_lan(&self) {
-        if self.lan.lock().unwrap().is_some() {
-            return;
-        }
-        let Some(ip) = wifi_address() else { return };
-        let bound = std::net::TcpListener::bind((ip, PORT)).and_then(|listener| {
-            listener.set_nonblocking(true)?;
-            TcpListener::from_std(listener)
-        });
-        let listener = match bound {
-            Ok(listener) => listener,
-            Err(e) => {
-                self.send(ToClient::Note { text: format!("Phones can't reach Fren: {ip}:{PORT} is taken ({e}).") });
-                return;
-            }
-        };
-        let serving = self.clone();
-        let accepting = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(visit(stream, serving.clone(), true));
-            }
-        });
-        let origin = format!("http://{ip}:{PORT}");
-        let mut lan = self.lan.lock().unwrap();
-        match lan.as_ref() {
-            // Another page turned phones on meanwhile.
-            Some(_) => accepting.abort(),
-            None => *lan = Some(Lan { origin, accepting }),
-        }
-    }
-
-    fn close_lan(&self) {
-        if let Some(lan) = self.lan.lock().unwrap().take() {
-            lan.accepting.abort();
-        }
-        self.kicked.send(None).ok();
-    }
-
-    fn lan_origin(&self) -> Option<String> {
-        self.lan.lock().unwrap().as_ref().map(|lan| lan.origin.clone())
-    }
-
-    fn phones_listed(&self) -> String {
-        let address = self.lan_origin();
-        json(&self.phones.lock().unwrap().listed(address, Instant::now()))
-    }
-
-    /// Tells the Mac's pages what changed, and the memory what to keep.
-    fn phones_changed(&self) {
-        self.mac.send(self.phones_listed()).ok();
-        let kept = serde_json::to_string(self.phones.lock().unwrap().kept()).expect("what's kept of phones has a JSON form");
-        self.to_chat.send(FromPage::KeepPhones(kept)).ok();
-    }
-
-    /// A pairing message from one of the Mac's own pages.
-    fn pairing(&self, message: FromClient) {
-        let now = Instant::now();
-        match message {
-            FromClient::Phones { on } => {
-                self.phones.lock().unwrap().turn(on, Fresh::new(), now);
-                if on {
-                    self.open_lan();
-                } else {
-                    self.close_lan();
-                }
-                self.phones_changed();
-            }
-            FromClient::PairCode => {
-                let on = self.phones.lock().unwrap().on();
-                if on {
-                    // The Wi-Fi may have come back since phones were turned on.
-                    self.open_lan();
-                }
-                self.phones.lock().unwrap().new_code(Fresh::new(), now);
-                self.mac.send(self.phones_listed()).ok();
-            }
-            FromClient::Unpair { id } if self.phones.lock().unwrap().unpair(&id) => {
-                self.kicked.send(Some(id)).ok();
-                self.phones_changed();
-            }
-            _ => {}
-        }
     }
 
     /// Where the page is, without its token, so it can go in a note.
@@ -345,26 +259,112 @@ impl Page {
     }
 }
 
-/// The Mac's address on its network: the one it would send from, found without sending anything.
-fn wifi_address() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    // TEST-NET-1: never answers, and a UDP connect only picks the route.
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
-        _ => None,
+/// Reads a request's head to the blank line that ends it, given HEAD_WAIT and at most HEAD_MOST bytes: the head, and what
+/// of the body came with it.
+async fn read_head(stream: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let reading = async {
+        let (mut head, mut piece) = (Vec::new(), [0u8; 2048]);
+        loop {
+            if let Some(end) = head.windows(4).position(|four| four == b"\r\n\r\n") {
+                let body = head.split_off(end + 4);
+                return Ok((head, body));
+            }
+            let n = stream.read(&mut piece).await?;
+            if n == 0 || head.len() + n > HEAD_MOST {
+                return Err(std::io::Error::other("no whole request head"));
+            }
+            head.extend_from_slice(&piece[..n]);
+        }
+    };
+    tokio::time::timeout(HEAD_WAIT, reading).await.map_err(|_| std::io::Error::other("no request head in time"))?
+}
+
+/// A request's path and query, and a header's value, from its head.
+struct Head {
+    target: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn parse(head: &[u8]) -> Option<Head> {
+        let head = std::str::from_utf8(head).ok()?;
+        let mut lines = head.split("\r\n");
+        let target = lines.next()?.split(' ').nth(1)?.to_string();
+        let headers = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+            .collect();
+        Some(Head { target, headers })
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(own, _)| own == name).map(|(_, value)| value.as_str())
     }
 }
 
-/// Now in RFC 3339, to the second.
-fn now_at() -> String {
-    jiff::Timestamp::from_second(jiff::Timestamp::now().as_second()).expect("now is a time").to_string()
+/// `%`-escapes undone, as the page's encodeURIComponent wrote them; none if they don't make UTF-8.
+fn unescaped(text: &str) -> Option<String> {
+    let (bytes, mut out, mut i) = (text.as_bytes(), Vec::new(), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            out.push(u8::from_str_radix(text.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
-/// Who a socket is: one of the Mac's own pages, or a phone by its id.
-enum Visitor {
-    Mac,
-    Phone { id: String, token: Option<String> },
+/// What an upload to the Library is answered with, before its file is added: the file, or the status to refuse it with.
+fn upload_allowed(door: &Door, head: &Head) -> Result<(String, usize), &'static str> {
+    let query = head.target.split_once('?').map(|(_, query)| query);
+    if !door.lets_in(head.header("origin").unwrap_or(""), query) {
+        return Err("403 Forbidden");
+    }
+    let name = head.header("x-ukoo-name").and_then(unescaped).filter(|name| !name.trim().is_empty()).ok_or("400 Bad Request")?;
+    let length: usize = head.header("content-length").and_then(|length| length.parse().ok()).ok_or("400 Bad Request")?;
+    if length > MOST_UPLOAD {
+        return Err("413 Content Too Large");
+    }
+    let kind = std::path::Path::new(&name).extension().and_then(|kind| kind.to_str()).unwrap_or_default().to_lowercase();
+    if !["pdf", "docx"].contains(&kind.as_str()) {
+        return Err("415 Unsupported Media Type");
+    }
+    Ok((name, length))
+}
+
+/// A file sent to the Library from the page: answered 202 once it's all here, and handed to the chat to add.
+async fn upload(mut stream: TcpStream, door: &Door, to_chat: mpsc::UnboundedSender<FromPage>) {
+    let Ok((head, mut body)) = read_head(&mut stream).await else { return };
+    let allowed = Head::parse(&head).ok_or("400 Bad Request").and_then(|head| upload_allowed(door, &head));
+    let status = match allowed {
+        Ok((name, length)) => {
+            let reading = async {
+                let mut piece = vec![0u8; 64 * 1024];
+                while body.len() < length {
+                    let n = stream.read(&mut piece).await?;
+                    if n == 0 {
+                        return Err(std::io::Error::other("the file stopped short"));
+                    }
+                    body.extend_from_slice(&piece[..n.min(length - body.len())]);
+                }
+                Ok(())
+            };
+            match tokio::time::timeout(UPLOAD_WAIT, reading).await {
+                Ok(Ok(())) => {
+                    body.truncate(length);
+                    to_chat.send(FromPage::Upload { name, bytes: body }).ok();
+                    "202 Accepted"
+                }
+                _ => "400 Bad Request",
+            }
+        }
+        Err(status) => status,
+    };
+    stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.ok();
+    stream.shutdown().await.ok();
 }
 
 fn json(event: &ToClient) -> String {
@@ -372,11 +372,13 @@ fn json(event: &ToClient) -> String {
 }
 
 /// One connection from the browser: the page itself, or the WebSocket the page opens back.
-/// `from_wifi`: it came to the Wi-Fi address, so it's a phone whatever it says it is.
-async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
+async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender<FromPage>) {
     let mut start = [0u8; 16];
     let Ok(n) = stream.peek(&mut start).await else { return };
     let start = &start[..n];
+    if start.starts_with(b"POST /library") {
+        return upload(stream, &page.door, to_chat).await;
+    }
     if !start.starts_with(b"GET /talk") {
         let reply = if start.starts_with(b"GET / ") {
             format!(
@@ -386,27 +388,18 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
         } else {
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
         };
-        stream.write_all(reply.as_bytes()).await.ok();
+        // Closed with its request unread, the socket is reset, which drops what of the page hasn't been sent yet.
+        if read_head(&mut stream).await.is_ok() {
+            stream.write_all(reply.as_bytes()).await.ok();
+            stream.shutdown().await.ok();
+        }
         return;
     }
-    let agent = |request: &Request| request.headers().get("user-agent").and_then(|a| a.to_str().ok()).unwrap_or("").to_string();
-    let origin = |request: &Request| request.headers().get("origin").and_then(|o| o.to_str().ok()).unwrap_or("").to_string();
-    let mut visitor = None;
+    let door = page.door.clone();
     #[allow(clippy::result_large_err)] // tungstenite's handshake callback fixes the error type.
-    let at_the_door = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
-        visitor = if !from_wifi {
-            page.door.lets_in(&origin(request), request.uri().query()).then_some(Visitor::Mac)
-        } else if page.lan_origin().is_some_and(|own| own == origin(request)) {
-            let entry = page.phones.lock().unwrap().enter(request.uri().query(), &agent(request), &now_at(), Fresh::new(), Instant::now());
-            match entry {
-                Entry::Known(id) => Some(Visitor::Phone { id, token: None }),
-                Entry::Paired { id, token } => Some(Visitor::Phone { id, token: Some(token) }),
-                Entry::Refused => None,
-            }
-        } else {
-            None
-        };
-        if visitor.is_some() {
+    let own_page = move |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        let origin = request.headers().get("origin").and_then(|o| o.to_str().ok()).unwrap_or("");
+        if door.lets_in(origin, request.uri().query()) {
             Ok(response)
         } else {
             let mut refused = ErrorResponse::new(Some("only Fren's own page can connect".into()));
@@ -414,36 +407,15 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
             Err(refused)
         }
     };
-    let accepted = tokio_tungstenite::accept_hdr_async(stream, at_the_door).await;
-    // A wrong code may have replaced the one the Mac shows.
-    if from_wifi && visitor.is_none() {
-        page.mac.send(page.phones_listed()).ok();
-    }
-    let (Ok(socket), Some(visitor)) = (accepted, visitor) else { return };
+    let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, own_page).await else { return };
     let (mut sink, mut source) = socket.split();
     let mut events = page.events.subscribe();
-    let mut mac = page.mac.subscribe();
-    let mut kicked = page.kicked.subscribe();
-    let mut hello = vec![json(&ToClient::Hello { protocol: VERSION })];
-    match &visitor {
-        Visitor::Phone { token: Some(token), .. } => hello.push(json(&ToClient::Paired { token: token.clone() })),
-        Visitor::Phone { .. } => {}
-        Visitor::Mac => hello.push(page.phones_listed()),
-    }
-    if matches!(visitor, Visitor::Phone { .. }) {
-        // Paired, or seen again.
-        page.phones_changed();
-    }
     let replay = page.replay.lock().unwrap().all();
-    for event in hello.into_iter().chain(replay) {
+    for event in std::iter::once(json(&ToClient::Hello { protocol: VERSION })).chain(replay) {
         if sink.send(Frame::Text(event.into())).await.is_err() {
             return;
         }
     }
-    let phone = match &visitor {
-        Visitor::Phone { id, .. } => Some(id.clone()),
-        Visitor::Mac => None,
-    };
     loop {
         tokio::select! {
             event = events.recv() => match event {
@@ -453,21 +425,6 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            },
-            event = mac.recv(), if phone.is_none() => match event {
-                Ok(event) => {
-                    if sink.send(Frame::Text(event.into())).await.is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            },
-            gone = kicked.recv(), if phone.is_some() => match gone {
-                Ok(None) => break,
-                Ok(Some(id)) if phone.as_ref() == Some(&id) => break,
-                Ok(Some(_)) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             },
             frame = source.next() => match frame {
@@ -480,13 +437,6 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
                             break;
                         }
                         FromClient::Hello { .. } => continue,
-                        // Only the Mac's own pages let phones in.
-                        FromClient::Phones { .. } | FromClient::PairCode | FromClient::Unpair { .. } => {
-                            if phone.is_none() {
-                                page.pairing(message);
-                            }
-                            continue;
-                        }
                         FromClient::Say { text } => FromPage::Said(text),
                         FromClient::Typing => FromPage::Typing,
                         FromClient::Wake => FromPage::Wake,
@@ -498,6 +448,7 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
                         FromClient::Sleep => FromPage::Sleep,
                         FromClient::Mute => FromPage::Mute { halted: page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) },
                         FromClient::Unmute => FromPage::Unmute,
+                        FromClient::Chatty { on } => FromPage::Chatty(on),
                         FromClient::Docs => FromPage::Docs,
                         FromClient::Open { doc } => FromPage::Open(doc),
                         FromClient::Done { doc, step, part } => FromPage::Tick { doc, step, part, done: true },
@@ -506,30 +457,199 @@ async fn visit(mut stream: TcpStream, page: Page, from_wifi: bool) {
                         FromClient::Settings => FromPage::Settings,
                         FromClient::Set(setting) => FromPage::Set(setting),
                         FromClient::Forget { what: Forgets::Speech } => FromPage::ForgetSpeech,
+                        FromClient::Words => FromPage::Words,
+                        FromClient::ForgetWord { word } => FromPage::ForgetWord(word),
+                        FromClient::Library
+                        | FromClient::Add { .. }
+                        | FromClient::OpenBook { .. }
+                        | FromClient::Read { .. }
+                        | FromClient::Mark { .. }
+                        | FromClient::Unmark { .. }
+                        | FromClient::File { .. }
+                        | FromClient::RemoveBook { .. }
+                        | FromClient::Study { .. }
+                        | FromClient::Answer { .. }
+                        | FromClient::Find { .. }
+                        | FromClient::CloseBook { .. }
+                        | FromClient::Hear { .. } => FromPage::Library(message),
                         // Closed on one page, it closes on all of them; the chat needn't know.
                         FromClient::Hide => {
                             page.send(ToClient::Hide);
                             continue;
                         }
                     };
-                    page.to_chat.send(from).ok();
+                    to_chat.send(from).ok();
                 }
                 Some(Ok(_)) => {}
                 _ => break,
             },
         }
     }
-    sink.close().await.ok();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ukoo_protocol::{Card, Pose, Step};
+    use ukoo_protocol::{Card, KeepFor, Pose, Step};
+
+    #[tokio::test]
+    async fn a_browser_gets_the_whole_page_and_a_clean_close() {
+        let (page, _typed) = Page::serve(0, None).await.unwrap();
+        let mut stream = TcpStream::connect(page.origin().trim_start_matches("http://")).await.unwrap();
+        let request = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/html\r\n\r\n";
+        stream.write_all(request).await.unwrap();
+        let mut reply = Vec::new();
+        // A request left unread made the close a reset: an error here, and on a slower link a page cut short.
+        stream.read_to_end(&mut reply).await.expect("the connection ends cleanly");
+        assert!(reply.ends_with(PAGE.as_bytes()), "the whole page arrives");
+    }
+
+    /// Sends `head` and `body` to the page's server: the status it answers with, and what reached the chat.
+    async fn sent(token: Option<&str>, head: &str, body: &[u8]) -> (String, Option<FromPage>) {
+        let (page, mut from_page) = Page::serve(0, token.map(String::from)).await.unwrap();
+        let mut stream = TcpStream::connect(page.origin().trim_start_matches("http://")).await.unwrap();
+        let mut request = head.replace("{origin}", page.origin()).into_bytes();
+        request.extend_from_slice(body);
+        stream.write_all(&request).await.unwrap();
+        let mut reply = Vec::new();
+        // A refused file is left unread, so the close may come as a reset once the answer is in.
+        stream.read_to_end(&mut reply).await.ok();
+        let status = String::from_utf8_lossy(&reply).lines().next().unwrap_or_default().to_string();
+        (status, from_page.try_recv().ok())
+    }
+
+    #[tokio::test]
+    async fn a_file_sent_from_the_page_reaches_the_chat_whole() {
+        let file = vec![7u8; 100_000];
+        let head = format!(
+            "POST /library?token=4f2a HTTP/1.1\r\nOrigin: {{origin}}\r\nX-Ukoo-Name: lecture%204.pdf\r\nContent-Length: {}\r\n\r\n",
+            file.len()
+        );
+        let (status, chat) = sent(Some("4f2a"), &head, &file).await;
+        assert_eq!(status, "HTTP/1.1 202 Accepted");
+        match chat {
+            Some(FromPage::Upload { name, bytes }) => assert_eq!((name.as_str(), bytes.len()), ("lecture 4.pdf", file.len())),
+            _ => panic!("no file reached the chat"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_refused_from_another_site_without_the_token_too_big_or_not_a_document() {
+        let ask = |origin: &str, token: &str, name: &str, length: usize| {
+            format!("POST /library?token={token} HTTP/1.1\r\nOrigin: {origin}\r\nX-Ukoo-Name: {name}\r\nContent-Length: {length}\r\n\r\n")
+        };
+        for (head, refused) in [
+            (ask("https://example.com", "4f2a", "notes.pdf", 3), "403"),
+            (ask("{origin}", "4f2b", "notes.pdf", 3), "403"),
+            (ask("{origin}", "4f2a", "notes.pdf", MOST_UPLOAD + 1), "413"),
+            (ask("{origin}", "4f2a", "budget.xlsx", 3), "415"),
+        ] {
+            let (status, chat) = sent(Some("4f2a"), &head, b"abc").await;
+            assert!(status.starts_with(&format!("HTTP/1.1 {refused}")), "{head}: {status}");
+            assert!(chat.is_none(), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_name_sent_escaped_is_read_back() {
+        assert_eq!(unescaped("lecture%204%20%E2%80%93%20elasticity.pdf").as_deref(), Some("lecture 4 \u{2013} elasticity.pdf"));
+        assert_eq!(unescaped("bad%zz.pdf"), None);
+    }
 
     #[test]
     fn the_page_speaks_the_engines_protocol() {
         assert!(PAGE.contains(&format!("const PROTOCOL = {VERSION};")), "page.html and protocol::VERSION differ");
+    }
+
+    /// How the page knows each message; one added to the protocol doesn't compile here until it's named.
+    fn kind(event: &ToClient) -> &'static str {
+        match event {
+            ToClient::Hello { .. } => "hello",
+            ToClient::State { .. } => "state",
+            ToClient::Said { .. } => "said",
+            ToClient::Hearing { .. } => "hearing",
+            ToClient::Meant { .. } => "meant",
+            ToClient::Reply { .. } => "reply",
+            ToClient::Saying { .. } => "saying",
+            ToClient::ReplyEnd => "reply_end",
+            ToClient::Note { .. } => "note",
+            ToClient::Status { .. } => "status",
+            ToClient::Timing { .. } => "timing",
+            ToClient::Starting { .. } => "starting",
+            ToClient::Started { .. } => "started",
+            ToClient::Show(_) => "show",
+            ToClient::Pose(_) => "pose",
+            ToClient::Hide => "hide",
+            ToClient::Docs { .. } => "docs",
+            ToClient::Settings { .. } => "settings",
+            ToClient::Words { .. } => "words",
+            ToClient::Library { .. } => "library",
+            ToClient::Book { .. } => "book",
+            ToClient::Page { .. } => "page",
+            ToClient::At { .. } => "at",
+            ToClient::FromPage { .. } => "from_page",
+            ToClient::Found { .. } => "found",
+        }
+    }
+
+    #[test]
+    fn the_page_handles_every_message_the_engine_sends() {
+        let card =
+            Card { shows: Shows::Image { src: String::new() }, title: String::new(), caption: String::new(), source: None, link: None };
+        let status = ToClient::Status {
+            mind: String::new(),
+            memory: String::new(),
+            body: String::new(),
+            voice: String::new(),
+            voiced: false,
+            minds: Vec::new(),
+            speed: None,
+            volume: None,
+            voices: Vec::new(),
+            speaks_as: None,
+            muted: false,
+            chatty: false,
+        };
+        let every = [
+            ToClient::Hello { protocol: VERSION },
+            ToClient::State { state: Face::Idle },
+            ToClient::Said { text: String::new() },
+            ToClient::Hearing { text: String::new() },
+            ToClient::Meant { text: String::new(), heard: Vec::new() },
+            ToClient::Reply { piece: String::new() },
+            ToClient::Saying { upto: 0, ms: 0 },
+            ToClient::ReplyEnd,
+            ToClient::Note { text: String::new() },
+            status,
+            ToClient::Timing { recall_ms: 0, first_word_ms: None, first_sound_ms: None, done_ms: 0 },
+            ToClient::Starting { step: Step::Mind, took_ms: 0, left_ms: 0 },
+            ToClient::Started { took_ms: 0 },
+            ToClient::Show(card),
+            ToClient::Pose(Pose { x: 0.0, y: 0.0, yaw: 0.0 }),
+            ToClient::Hide,
+            ToClient::Docs { docs: Vec::new() },
+            ToClient::Settings { keep_speech: true, keep_speech_for: KeepFor::Month, kept_speech_bytes: 0 },
+            ToClient::Words { words: Vec::new() },
+            ToClient::Library { books: Vec::new(), folders: Vec::new(), tags: Vec::new() },
+            ToClient::Book {
+                book: 0,
+                title: String::new(),
+                format: String::new(),
+                pages: 0,
+                page: 0,
+                contents: Vec::new(),
+                marks: Vec::new(),
+            },
+            ToClient::Page { book: 0, page: 0, heading: String::new(), picture: None, parts: Vec::new(), marks: Vec::new() },
+            ToClient::At { book: 0, page: 0, part: 0, mode: ukoo_protocol::Mode::Read, upto: None, ms: None },
+            ToClient::FromPage { book: 0, cites: Vec::new() },
+            ToClient::Found { text: String::new(), hits: Vec::new() },
+        ];
+        for event in &every {
+            let kind = kind(event);
+            assert_eq!(serde_json::to_value(event).unwrap()["type"], kind);
+            assert!(PAGE.contains(&format!("case \"{kind}\"")), "page.html doesn't handle {kind}");
+        }
     }
 
     #[test]
@@ -590,6 +710,21 @@ mod tests {
             r#"{"type":"state","state":"idle"}"#,
         ];
         assert_eq!(replay.all(), expected, "the reply in one piece, the latest state, nothing closed or moving");
+    }
+
+    #[test]
+    fn a_page_opened_late_gets_no_live_words_or_read_along() {
+        let mut replay = Replay::default();
+        for event in [
+            ToClient::Hearing { text: "What's the weather".into() },
+            ToClient::Said { text: "What's the weather?".into() },
+            ToClient::Reply { piece: "Hot and dry.".into() },
+            ToClient::Saying { upto: 12, ms: 900 },
+        ] {
+            replay.keep(&event);
+        }
+        let expected = [r#"{"type":"said","text":"What's the weather?"}"#, r#"{"type":"reply","piece":"Hot and dry."}"#];
+        assert_eq!(replay.all(), expected, "what was said, shown whole");
     }
 
     #[test]

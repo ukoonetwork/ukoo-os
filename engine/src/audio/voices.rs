@@ -1,6 +1,7 @@
 //! Fren's own voice, picked with `ukoo voice`: the robot voice, or one of Kokoro's natural voices. The voices of the
 //! people Fren hears are `speakers`.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -85,6 +86,14 @@ pub(crate) fn onset(samples: &[f32]) -> usize {
     samples.iter().position(|sample| sample.abs() >= loudest * QUIET).unwrap_or(samples.len())
 }
 
+/// Where the voice is in a clause's sound: from its first loud sample to just after its last.
+pub(crate) fn voiced(samples: &[f32]) -> Range<usize> {
+    let loudest = samples.iter().fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+    let start = onset(samples);
+    let end = samples.iter().rposition(|sample| sample.abs() >= loudest * QUIET).map_or(start, |last| last + 1);
+    start..end.max(start)
+}
+
 /// Where a clause's sound (at `rate`) starts playing when nothing else is: just before its voice, since the silence
 /// Kokoro puts in front of it would only delay the first sound.
 pub(crate) fn starts_at(samples: &[f32], rate: u32) -> usize {
@@ -129,7 +138,7 @@ mod tests {
 
     use super::*;
     use crate::audio::clauses::{Clauses, at_dashes, for_kokoro};
-    use crate::audio::mouth::{STEPS, THREADS, kokoro, speed_at};
+    use crate::audio::mouth::{KOKORO, STEPS, THREADS, kokoro, speed_at};
     use crate::audio::sounds::dash;
 
     #[test]
@@ -192,6 +201,15 @@ mod tests {
         assert_eq!(starts_at(&sound[2_641..], rate), 0, "a clause that starts loud plays as made");
         assert_eq!(starts_at(&[0.0; 100], rate), 0, "nothing in it is louder than the rest");
         assert_eq!(starts_at(&[], rate), 0);
+    }
+
+    #[test]
+    fn the_voice_is_between_its_first_and_last_loud_sample() {
+        let mut sound = vec![0.0; 100];
+        sound.extend(vec![0.5; 300]);
+        sound.extend(vec![0.001; 50]);
+        assert_eq!(voiced(&sound), 100..400, "the silence before and the breath after aren't voice");
+        assert_eq!(voiced(&[]), 0..0);
     }
 
     #[test]
@@ -392,5 +410,50 @@ mod tests {
                 assert!(shorter >= 0.08, "{}: {pace} to {} is only {:.0}% shorter", voice.name(), pace + 1, shorter * 100.0);
             }
         }
+    }
+
+    /// cargo test --release -- --ignored spells_so_its_heard --nocapture: the robot voice spells words, and Fren's own
+    /// hearing writes down the letters: run together as Kokoro said them before, and one at a time with a pair as
+    /// "double", as Fren says them now. A word counts when every letter is heard as a letter.
+    #[test]
+    #[ignore]
+    fn spells_so_its_heard() {
+        const WORDS: [&str; 10] = ["jumbo", "Zuri", "Amara", "Ukoo", "Nairobi", "bookkeeper", "Imani", "giraffe", "RunPod", "Wanjiru"];
+        let models = crate::models_folder();
+        let kokoro = kokoro(&models.join(KOKORO), "model.onnx", THREADS).unwrap();
+        let parakeet = crate::audio::parakeet::Parakeet::load(&models).unwrap();
+        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
+        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: speed_at(0), ..Default::default() };
+        let mut caught = [0, 0];
+        for word in WORDS {
+            let clause = format!("{}.", ukoo_core::spelling::spelled(word));
+            for (way, said) in [clause.clone(), for_kokoro(&clause)].iter().enumerate() {
+                let audio = kokoro.generate_with_config(said, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
+                let sound = resampler.resample(&Voice::Robot.says(audio.samples(), kokoro.sample_rate() as u32, said), true);
+                resampler.reset();
+                let heard = parakeet.hear(&sound).unwrap().text;
+                let right = letters_of(&heard).eq_ignore_ascii_case(&word.chars().filter(|c| c.is_alphabetic()).collect::<String>());
+                caught[way] += usize::from(right);
+                println!("{word:<11} {:<9} heard {heard:?}{}", ["together", "apart"][way], if right { "" } else { "  missed" });
+            }
+        }
+        println!("every letter caught: {} of {} run together, {} of {} one at a time", caught[0], WORDS.len(), caught[1], WORDS.len());
+        assert!(caught[1] > caught[0], "said one at a time, no more words were caught");
+    }
+
+    /// The letters heard as letters, "double" before one read as two; a word heard whole adds none.
+    fn letters_of(heard: &str) -> String {
+        let (mut letters, mut double) = (String::new(), false);
+        for word in heard.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()) {
+            if word.eq_ignore_ascii_case("double") {
+                double = true;
+                continue;
+            }
+            if word.chars().count() == 1 {
+                letters.push_str(&word.repeat(if double { 2 } else { 1 }));
+            }
+            double = false;
+        }
+        letters
     }
 }

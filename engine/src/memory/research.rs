@@ -8,14 +8,14 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 use ukoo_core::Message;
-use ukoo_core::contract::{self, Abilities, Body};
+use ukoo_core::contract::{Abilities, Body};
 use ukoo_core::research::{self, Asked, Raised, Reading, Story};
 use ukoo_core::skills;
 
 use crate::body::show::Lookups;
 use crate::memory::store::Store;
-use crate::mind::Mind;
 use crate::mind::ollama::Client;
+use crate::mind::{Mind, pick};
 
 // Bing's filter for the last day ("7"), then the last week ("8") for a quiet topic. Its terms allow personal,
 // non-commercial use in a feed reader, so a shipped Ukoo OS needs another source (UKOO-LATER.md, licences).
@@ -343,7 +343,11 @@ pub async fn command(store: &Store, ollama: &Client, change: Option<Command>) ->
             Ok(())
         }
         Some(Command::Now) => {
-            let mind = Mind::new(ollama, contract::MODEL, Body::Nothing, Abilities::default()).await?;
+            let (model, fallback) = pick::starting(pick::DEFAULT, &ollama.installed().await?);
+            if let Some(why) = fallback {
+                println!("{why}");
+            }
+            let mind = Mind::new(ollama, &model, Body::Nothing, Abilities::default()).await?;
             for line in read(store, ollama, &mind, &Lookups::new()?, &store.followed()?).await? {
                 println!("{line}");
             }
@@ -375,6 +379,7 @@ mod tests {
     use std::time::Instant;
 
     use jiff::Zoned;
+    use ukoo_core::contract;
 
     use super::*;
     use crate::memory::store::{MemoryId, Speaker};

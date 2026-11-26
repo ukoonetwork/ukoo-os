@@ -20,23 +20,28 @@ use ukoo_core::research::promises_news;
 use ukoo_core::skills::{
     ShowKind, Skill, Switch, THE_CAMP, asks_a_question, asks_for_a_drawing, asks_for_a_sketch, moves, nowhere, tidy_sketch,
 };
+use ukoo_core::spelling;
 use ukoo_core::steps::{self, Gist, ON_SCREEN};
+use ukoo_core::words::{self, Forget, How, Of};
 use ukoo_protocol::{Card, Shows, ToClient};
 
-use crate::audio::clauses::Clauses;
+use crate::audio::clauses::{Clauses, OnPage};
 use crate::audio::mouth::Mouth;
 use crate::body::guardian::{self, Claim, Misstated};
 use crate::memory::speech;
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Ruled};
+use crate::memory::words as taught_words;
 use crate::mind::Reply;
 use crate::talk::act::{self, Effects};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, profile, remembered};
 use crate::talk::chatty::{self, OWNER_NAME};
 use crate::talk::docs;
-use crate::talk::lookup::{Looked, answer_note, look_up, promises_a_lookup};
+use crate::talk::library;
+use crate::talk::lookup::{Looked, answer_note, look_up, promises_a_lookup, put_right};
 use crate::talk::notes::{Under, Words, under_their_words};
 use crate::talk::screen::{Screen, clock, paced};
+use crate::talk::settings;
 
 // What Fren says when it said it would do something and, asked again, still wouldn't.
 const NOT_DOING: &str = "Actually, I'm not doing that.";
@@ -47,6 +52,18 @@ const CANT_DRAW: &str = "Actually, I can't draw pictures, only sketch what we've
 pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, line: Option<Started>, chatty: bool) -> Result<Chose> {
     let Parts { store, ollama, mind, rover, eyes, lookups, mouth, embedder, screen, trace, .. } = parts;
     let (start, sound, unsure, by, said) = (said.start, said.sound.as_deref(), &said.unsure, said.by.clone(), said.text.trim());
+    // Words they taught go back where Fren's hearing wrote them otherwise ("Surrey" for Zuri); typed words stay as typed.
+    let taught = taught_words::taught(store)?;
+    let heard_right = sound.is_some().then(|| words::put_back(said, &taught, &taught_words::everyday));
+    let as_heard = said;
+    let said = heard_right.as_deref().unwrap_or(said);
+    // A taught word needs no checking: Fren knows how it's spelled.
+    let still_unsure: Vec<String> = unsure
+        .iter()
+        .filter(|word| said.contains(word.as_str()) && !taught.iter().any(|known| known.word.eq_ignore_ascii_case(word)))
+        .cloned()
+        .collect();
+    let unsure = &still_unsure;
     let nudged = line.as_ref().and_then(|line| line.plan);
     let now = Zoned::now();
     let at = now.timestamp().as_second();
@@ -62,10 +79,20 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     };
     // After a restart the history is rebuilt from memory: a reread once, then reused again.
     if seen.conversation != Some(conversation) {
-        // A paused reading isn't the conversation's: "read" with a link starts none, so its first question often does.
-        let aloud = seen.aloud.take();
+        // A paused reading isn't the conversation's: "read" with a link starts none, so its first question often does. Nor
+        // is a report still being written, or a line about one held for a wake. A document stays open across the break
+        // only while the face page shows it; one opened by voice closes with its talk.
+        let desk = match seen.desk.take() {
+            Some(desk) if desk.on_page => Some(desk),
+            Some(mut desk) => {
+                desk.stop_ahead();
+                None
+            }
+            None => None,
+        };
+        let (aloud, reports) = (seen.aloud.take(), std::mem::take(&mut seen.reports));
         *seen = remembered(store, conversation, screen)?;
-        seen.aloud = aloud;
+        (seen.aloud, seen.reports, seen.desk) = (aloud, reports, desk);
     }
     // Turns carried over from a talk under 2 hours ago mean it's still going: only a real break gets an opening.
     let opens = opens && seen.messages.is_empty();
@@ -87,6 +114,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         seen.messages.push(Message::assistant(json!({ "say": line.text, "do": [] }).to_string()));
     }
     let turn = store.add_turn(conversation, at, Speaker::Person, said, None)?;
+    let spoken = sound.is_some().then_some(said);
     if let Some(sound) = sound
         && let Err(e) = speech::keep(store, conversation, turn, sound)
     {
@@ -98,12 +126,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         && chatty::asks_to_repeat(said)
         && let Some(last) = last_said(&seen.messages)
     {
-        say_line(parts, &last, false);
-        store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &last, None)?;
-        seen.messages.push(Message::user(contract::message(said, &[], None)));
-        seen.messages.push(Message::assistant(json!({ "say": last, "do": [] }).to_string()));
-        read_ahead(parts, seen, &now)?;
-        return Ok(Chose { asked: last.trim_end().ends_with('?'), ..Chose::default() });
+        return said_for_them(parts, seen, said, &last, conversation, &now);
     }
     // An introduction, or a guest asking what Fren knows of them, gets the engine's answer, not the Mind's guesses.
     if let Some(who) = &by
@@ -118,6 +141,95 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         read_ahead(parts, seen, &now)?;
         return Ok(Chose { asked: true, ..Chose::default() });
     }
+    // Asked to say or spell something, it does just that: left to the Mind, "Say A" got a lesson on the alphabet.
+    if earlier.is_none()
+        && let Some(asked) = spelling::asked(said)
+    {
+        return said_for_them(parts, seen, said, &spelling::reply(&asked), conversation, &now);
+    }
+    // Asked to forget a word it was taught, it does; asked to forget a word it wasn't, it says so.
+    if earlier.is_none()
+        && let Some(forget) = words::forgets(said)
+    {
+        let named = match &forget {
+            Forget::Word(word) | Forget::Name(word) => Some(word.clone()),
+            Forget::Last => words::newest(&taught, at - words::LATELY).map(|known| known.word.clone()),
+        };
+        let gone = match &named {
+            Some(word) => taught_words::forget(store, word)?,
+            None => None,
+        };
+        let line = match (gone, forget) {
+            (Some(gone), _) => {
+                screen.note(&format!("Forgot the word {}.", gone.word));
+                settings::words_changed(store, mouth, screen)?;
+                Some(words::forgot(&gone.word))
+            }
+            (None, Forget::Word(word)) => Some(words::never_taught(&word)),
+            (None, _) => None,
+        };
+        if let Some(line) = line {
+            return said_for_them(parts, seen, said, &line, conversation, &now);
+        }
+    }
+    // Taught how a word is said, its voice says it so from then on, and Fren says it back to check. Read as heard: put
+    // back, "zoo-ree" sounds enough like Zuri to become it; the word they name is put back alone.
+    if earlier.is_none()
+        && let Some(mut lesson) = words::say_like(as_heard)
+    {
+        if sound.is_some()
+            && let Of::Word(word) = &lesson.of
+        {
+            lesson.of = Of::Word(words::put_back(word, &taught, &taught_words::everyday));
+        }
+        let about = words::lately(&taught, at, last_said(&seen.messages).as_deref(), &taught_words::everyday);
+        let just = words::newest(&taught, at - words::JUST_TAUGHT).map(|known| known.word.as_str());
+        let owner = store.setting(OWNER_NAME)?;
+        if let Some(word) = words::said_of(&lesson, owner.as_deref(), &about, just) {
+            // Typed, the word they named is spelled as they mean it.
+            if sound.is_none() && matches!(lesson.of, Of::Word(_)) {
+                taught_words::learn(store, &word, How::Typed, None, at, &taught_words::everyday)?;
+            }
+            taught_words::learn_said(store, &word, &lesson.like, at)?;
+            screen.note(&format!("Learned how to say {word}: {}.", lesson.like));
+            settings::words_changed(store, mouth, screen)?;
+            return said_for_them(parts, seen, said, &words::said_back(&word), conversation, &now);
+        }
+    }
+    // A word typed, spelled or corrected is learned at once, with how Fren heard it before: their accent, a word at a time.
+    let lessons = words::taught_in(said, sound.is_none(), &taught_words::everyday);
+    if !lessons.is_empty() {
+        let turns = store.turns(conversation)?;
+        let before: Vec<&str> = turns.iter().rev().skip(1).take(4).map(|turn| turn.text.as_str()).collect();
+        for (word, how) in &lessons {
+            let heard = words::heard_as(word, &before, &taught_words::everyday);
+            screen.note(&format!(
+                "Learned the word {word}{}.",
+                heard.as_deref().map_or(String::new(), |heard| format!(", heard before as {heard}"))
+            ));
+            taught_words::learn(store, word, *how, heard, at, &taught_words::everyday)?;
+        }
+        settings::words_changed(store, mouth, screen)?;
+        // Spelled with little else, it's a lesson, and Fren says the spelling back the way a person would.
+        if let Some(spelled) = spelling::heard(said).filter(|spelled| spelled.besides <= 2) {
+            let line = words::got_it(&spelled.word, taught_words::taught(store)?.len());
+            return said_for_them(parts, seen, said, &line, conversation, &now);
+        }
+    }
+    // What they ask of the Library is the engine's to do: a note, a quiz answered, a document opened by name.
+    if earlier.is_none()
+        && let Some(answered) = library::asked(parts, seen, said).await?
+    {
+        if answered.read.is_none() {
+            return said_for_them(parts, seen, said, &answered.line, conversation, &now);
+        }
+        // The reading says its own first words, so the line goes on the screen only.
+        screen.note(&answered.line);
+        store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &answered.line, None)?;
+        seen.messages.push(Message::user(contract::message(said, &[], None)));
+        seen.messages.push(Message::assistant(json!({ "say": answered.line, "do": [] }).to_string()));
+        return Ok(Chose { read: answered.read, ..Chose::default() });
+    }
     let whole = earlier.map(|earlier| format!("{earlier} {said}"));
     let said = whole.as_deref().unwrap_or(said);
     // Told what they meant, the Mind reads their ask and the correction as one turn, without its reply to the misheard
@@ -130,7 +242,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
 
     // The engine's own checks go by the correction alone, so a lookup of the misheard words isn't run again.
     let words = Words { said, unsure, now: &now, conversation, opens, nudged, chatty, in_company: by.is_some() };
-    let Under { recall, mut notes, follows, offered, looked_up, planned, smaller } = under_their_words(parts, seen, words).await?;
+    let Under { recall, mut notes, follows, offered, looked_up, found, planned, smaller } = under_their_words(parts, seen, words).await?;
+    if let (Some(spoken), Some(found)) = (spoken, &found) {
+        put_right(store, screen, turn, spoken, found)?;
+    }
     let said = redone.as_deref().unwrap_or(said);
     let owner = store.setting(OWNER_NAME)?;
     let remembered = &recall.lines;
@@ -250,6 +365,9 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         };
         let found = answer_note(&reply.say, &fetched);
         if let Some(riding) = fetched.riding {
+            if let (Some(spoken), Some(found)) = (spoken, riding.found()) {
+                put_right(store, screen, turn, spoken, found)?;
+            }
             seen.reading = Some(riding);
         }
         match found {
@@ -329,8 +447,12 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     };
     let actions = (!reply.actions.is_empty()).then(|| serde_json::to_string(&reply.actions)).transpose()?;
     store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &reply.say, actions.as_deref())?;
-    // Laid out as asked, the plan is kept and put on the page, where a chip on this line opens it again.
-    if let Some(plan) = steps::laid_out(&reply.say).filter(|_| planned) {
+    if let Err(e) = library::answered(parts, seen, conversation, said, &reply.say) {
+        screen.note(&format!("Couldn't keep the talk in the Library: {e:#}"));
+    }
+    // Laid out as asked, the plan is titled, kept and put on the page, where a chip on this line opens it again.
+    if let Some(mut plan) = steps::laid_out(&reply.say).filter(|_| planned) {
+        plan.topic = docs::title(parts, &seen.messages, said, &reply.say).await;
         seen.plan = Some(docs::keep(store, screen, conversation, plan, Timestamp::now().as_second())?);
     }
     if let (Some((plan, step)), Some(parts)) = (smaller, steps::laid_out(&reply.say)) {
@@ -426,7 +548,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         }
     }
     read_ahead(parts, seen, &now)?;
-    Ok(Chose { sleep, chatty, asked: question, offered })
+    Ok(Chose { sleep, chatty, asked: question, offered, read: None })
 }
 
 /// Streams a reply to the screen and the voice as it's written; none when someone talks over it. A laugh or a sigh it
@@ -441,7 +563,7 @@ async fn speak(
     flourishes: &mut Flourishes,
 ) -> Result<Option<(Reply, Option<Flourish>)>> {
     let Parts { ollama, mind, mouth, screen, .. } = parts;
-    let (mut clauses, mut directions, mut played) = (Clauses::default(), Directions::default(), None);
+    let (mut spoken, mut directions, mut played) = (Spoken::default(), Directions::default(), None);
     // Asked for a plan or a step's smaller steps with the page open, the voice says them up to the second and the page shows
     // the rest.
     let mut gist = (screen.watched() && messages.last().is_some_and(|m| steps::lays_out(&m.content))).then(Gist::default);
@@ -456,7 +578,7 @@ async fn speak(
             }
             plays
         });
-        deliver(&repeating.push(&numbers.push(&asking.push(&echo.push(&words)))), screen, mouth, &mut clauses, gist.as_mut());
+        deliver(&repeating.push(&numbers.push(&asking.push(&echo.push(&words)))), screen, mouth, &mut spoken, gist.as_mut());
     });
     // Talked over mid-reply, the Mind stops writing: dropping the stream ends the request.
     let mut reply = match mouth {
@@ -479,20 +601,21 @@ async fn speak(
     if not_given {
         rest.push_str(numbers::NOT_GIVEN);
     }
-    deliver(&rest, screen, mouth, &mut clauses, gist.as_mut());
+    deliver(&rest, screen, mouth, &mut spoken, gist.as_mut());
     let left = match (gist.as_mut(), mouth) {
         (Some(gist), Some(mouth)) => {
             let (rest, left) = gist.finish();
-            clauses.push(&rest).iter().for_each(|clause| mouth.say(clause));
+            spoken.say(&rest, screen, mouth);
             left
         }
         _ => false,
     };
-    if let (Some(mouth), Some(rest)) = (mouth, clauses.finish()) {
-        mouth.say(&rest);
+    if let Some(mouth) = mouth {
+        spoken.finish(screen, mouth);
     }
+    // The rest of the plan lights as Fren says it's on the screen.
     if let Some(mouth) = mouth.filter(|_| left) {
-        mouth.say(ON_SCREEN);
+        mouth.say_shown(ON_SCREEN, screen.shown(spoken.page.all()), false);
     }
     // Memory and the history keep what was said, so a made-up number, or their words said back, isn't seen and copied.
     if numbers.changed || echo.dropped {
@@ -507,27 +630,52 @@ async fn speak(
     Ok(Some((reply, played)))
 }
 
+/// A reply on its way to the voice: cut into clauses, each lit on the page as it's said.
+#[derive(Default)]
+struct Spoken {
+    clauses: Clauses,
+    page: OnPage,
+}
+
+impl Spoken {
+    /// Hands the voice the clauses `words` finishes.
+    fn say(&mut self, words: &str, screen: &Screen, mouth: &Mouth) {
+        for clause in self.clauses.clauses(words) {
+            mouth.say_shown(&clause.words, screen.shown(self.page.at(clause.end)), false);
+        }
+    }
+
+    /// Hands it the clause under way, finished or not.
+    fn finish(&mut self, screen: &Screen, mouth: &Mouth) {
+        if let Some(rest) = self.clauses.rest() {
+            mouth.say_shown(&rest.words, screen.shown(self.page.at(rest.end)), false);
+        }
+    }
+}
+
 /// Words on their way to the screen and the voice, which says only a plan's `gist` when it has one. A laugh's or a sigh's
 /// mark plays its sound there, after the words written before it, even mid-clause.
-fn deliver(out: &str, screen: &Screen, mouth: Option<&Mouth>, clauses: &mut Clauses, mut gist: Option<&mut Gist>) {
+fn deliver(out: &str, screen: &Screen, mouth: Option<&Mouth>, spoken: &mut Spoken, mut gist: Option<&mut Gist>) {
     let mut rest = out;
     while !rest.is_empty() {
         let next = rest.char_indices().find_map(|(at, c)| Flourish::of_mark(c).map(|flourish| (at, c.len_utf8(), flourish)));
         let words = next.map_or(rest, |(at, _, _)| &rest[..at]);
         if !words.is_empty() {
             screen.piece(words);
+            spoken.page.words(words);
             if let Some(mouth) = mouth {
-                let spoken = gist.as_deref_mut().map_or_else(|| words.to_string(), |gist| gist.push(words));
-                clauses.push(&spoken).iter().for_each(|clause| mouth.say(clause));
+                let words = gist.as_deref_mut().map_or_else(|| words.to_string(), |gist| gist.push(words));
+                spoken.say(&words, screen, mouth);
             }
         }
         let Some((at, len, flourish)) = next else { break };
         screen.piece(flourish.shown());
         if let Some(mouth) = mouth {
-            if let Some(before) = clauses.finish() {
-                mouth.say(&before);
-            }
-            mouth.flourish(flourish);
+            spoken.finish(screen, mouth);
+        }
+        let upto = spoken.page.unsaid(flourish.shown());
+        if let Some(mouth) = mouth {
+            mouth.flourish(flourish, Some(screen.shown(upto)));
         }
         rest = &rest[at + len..];
     }
@@ -727,7 +875,7 @@ fn say_after(parts: Parts<'_>, text: &str) {
     screen.piece(text);
     screen.end_reply();
     if let Some(mouth) = mouth {
-        mouth.say(text);
+        mouth.say_shown(text, screen.shown(text.chars().count()), false);
     }
 }
 
@@ -760,14 +908,20 @@ pub(super) fn talked_over(parts: Parts<'_>, seen: &mut Seen, conversation: i64, 
     Ok(Chose::default())
 }
 
+/// Fren says `line` itself, without the Mind, and memory and the history keep it as its reply to `said`.
+fn said_for_them(parts: Parts<'_>, seen: &mut Seen, said: &str, line: &str, conversation: i64, now: &Zoned) -> Result<Chose> {
+    say_line(parts, line, false);
+    parts.store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, line, None)?;
+    seen.messages.push(Message::user(contract::message(said, &[], None)));
+    seen.messages.push(Message::assistant(json!({ "say": line, "do": [] }).to_string()));
+    read_ahead(parts, seen, now)?;
+    Ok(Chose { asked: line.trim_end().ends_with('?'), ..Chose::default() })
+}
+
 /// Says a line Fren started itself, on the screen and aloud.
 pub(super) fn say_line(parts: Parts<'_>, text: &str, loud: bool) {
     if let Some(mouth) = start_line(parts, text) {
-        if loud {
-            mouth.say_loud(text);
-        } else {
-            mouth.say(text);
-        }
+        mouth.say_shown(text, parts.screen.shown(text.chars().count()), loud);
     }
 }
 
@@ -775,7 +929,7 @@ pub(super) fn say_line(parts: Parts<'_>, text: &str, loud: bool) {
 pub(super) fn say_reminder(parts: Parts<'_>, text: &str) {
     if let Some(mouth) = start_line(parts, text) {
         mouth.alarm();
-        mouth.say(text);
+        mouth.say_shown(text, parts.screen.shown(text.chars().count()), false);
     }
 }
 

@@ -23,6 +23,11 @@ libc = "0.2.191"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "native-tls"] }
 # SQLCipher in place of SQLite, so the memory file is encrypted; on macOS it uses Apple's CommonCrypto.
 rusqlite = { version = "0.40.2", features = ["bundled-sqlcipher"] }
+# Page pictures for the Library, as PNG; already built for the app.
+png = "0.18.1"
+# Reads PDFs for the Library (LIBRARY.md) through PDFium, loaded from the models folder when a PDF is opened. No page
+# pictures yet, so none of its image crates.
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
 # Its C interface too: only the C result carries Parakeet's chance for each token.
@@ -37,5 +42,7 @@ tokio-tungstenite = "0.30"
 sonora = "0.2.0"
 # Wipes the memory's key from RAM when it's dropped; already in the build through chacha20poly1305.
 zeroize = "1.9.1"
+# Opens Word files for the Library (LIBRARY.md): a .docx is a zip of XML. Already built for sherpa-onnx-sys.
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 ukoo-core = { path = "../core" }
 ukoo-protocol = { path = "../protocol" }

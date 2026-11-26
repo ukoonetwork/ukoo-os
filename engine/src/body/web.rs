@@ -24,7 +24,7 @@ const BRAVE: &str = "https://api.search.brave.com/res/v1/web/search";
 const BRAVE_NEWS: &str = "https://api.search.brave.com/res/v1/news/search";
 // Exa's cheaper search found the same pages as its default on 16 Nov, in less than half the time.
 const EXA_KIND: &str = "lite";
-// As many as the news gives: enough to answer from, in a few hundred of the Mind's tokens.
+// As many as the news gives: enough to answer from, in a few hundred of the Mind's tokens. A report asks for more.
 const MOST_PAGES: usize = 3;
 // How far back something recent is looked for: a month let explainers back in.
 const RECENT_DAYS: i64 = 7;
@@ -134,9 +134,14 @@ impl Web {
     /// first service that answers. One that turns the lookup down at once (a spent credit, a refused key) passes it to the
     /// next; one slower than a lookup's time leaves no time for the next.
     pub async fn search(&self, query: &str, sources: Sources) -> Result<Vec<WebPage>> {
+        self.search_for(query, sources, MOST_PAGES).await
+    }
+
+    /// The same, up to `most` pages: a report reads more than a lookup.
+    pub async fn search_for(&self, query: &str, sources: Sources, most: usize) -> Result<Vec<WebPage>> {
         let mut failed = Vec::new();
         for search in &self.searches {
-            match search.run(query, sources).await {
+            match search.run(query, sources, most).await {
                 Ok(pages) => return Ok(pages),
                 Err(e) => failed.push(format!("{e:#}")),
             }
@@ -168,11 +173,11 @@ impl Search {
         Ok(Search { service, http })
     }
 
-    async fn run(&self, query: &str, sources: Sources) -> Result<Vec<WebPage>> {
+    async fn run(&self, query: &str, sources: Sources, most: usize) -> Result<Vec<WebPage>> {
         let asking = match self.service {
-            Service::Exa => self.http.post(EXA).json(&exa_asked(query, sources, Timestamp::now())),
+            Service::Exa => self.http.post(EXA).json(&exa_asked(query, sources, most, Timestamp::now())),
             Service::Brave => {
-                let (address, asked) = brave_asked(query, sources);
+                let (address, asked) = brave_asked(query, sources, most);
                 self.http.get(address).query(&asked)
             }
         };
@@ -182,19 +187,19 @@ impl Search {
         }
         let found: Value = answer.error_for_status()?.json().await?;
         Ok(match self.service {
-            Service::Exa => exa_pages(&found),
-            Service::Brave => brave_pages(&found),
+            Service::Exa => exa_pages(&found, most),
+            Service::Brave => brave_pages(&found, most),
         })
     }
 }
 
 /// What Exa is asked for `query`: its top pages, or for something recent, the news published in the RECENT_DAYS before
 /// `now`.
-fn exa_asked(query: &str, sources: Sources, now: Timestamp) -> Value {
+fn exa_asked(query: &str, sources: Sources, most: usize, now: Timestamp) -> Value {
     let mut asked = json!({
         "query": query,
         "type": EXA_KIND,
-        "numResults": MOST_PAGES,
+        "numResults": most,
         "contents": { "highlights": { "maxCharacters": WEB_CHARS } }
     });
     if sources == Sources::News {
@@ -208,10 +213,10 @@ fn exa_asked(query: &str, sources: Sources, now: Timestamp) -> Value {
 
 /// Where Brave is asked for `query`, and with what: its web search, or for something recent, its news search over the
 /// last week.
-fn brave_asked(query: &str, sources: Sources) -> (&'static str, Vec<(&'static str, String)>) {
+fn brave_asked(query: &str, sources: Sources, most: usize) -> (&'static str, Vec<(&'static str, String)>) {
     let mut asked = vec![
         ("q", query.to_string()),
-        ("count", MOST_PAGES.to_string()),
+        ("count", most.to_string()),
         ("extra_snippets", "true".to_string()),
         ("text_decorations", "false".to_string()),
     ];
@@ -235,27 +240,27 @@ fn refused(status: u16) -> Option<&'static str> {
 }
 
 /// The pages in Exa's answer, its highlights saying what each says about the query. Its text is plain already.
-fn exa_pages(found: &Value) -> Vec<WebPage> {
+fn exa_pages(found: &Value, most: usize) -> Vec<WebPage> {
     let results = found["results"].as_array().into_iter().flatten();
     let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     results
         .filter_map(|result| {
             page(result, spaced, joined(result["highlights"].as_array().into_iter().flatten(), spaced), &result["publishedDate"])
         })
-        .take(MOST_PAGES)
+        .take(most)
         .collect()
 }
 
 /// The pages in Brave's answer from its web search or its news search, its description and extra snippets saying what
 /// each says about the query. They can hold a page's markup.
-fn brave_pages(found: &Value) -> Vec<WebPage> {
+fn brave_pages(found: &Value, most: usize) -> Vec<WebPage> {
     let results = found["web"]["results"].as_array().or_else(|| found["results"].as_array()).into_iter().flatten();
     results
         .filter_map(|result| {
             let parts = std::iter::once(&result["description"]).chain(result["extra_snippets"].as_array().into_iter().flatten());
             page(result, research::plain, joined(parts, research::plain), &result["page_age"])
         })
-        .take(MOST_PAGES)
+        .take(most)
         .collect()
 }
 
@@ -315,7 +320,7 @@ mod tests {
             ],
             "costDollars": { "total": 0.004 }
         });
-        let read = exa_pages(&found);
+        let read = exa_pages(&found, MOST_PAGES);
         assert_eq!(
             read[0],
             WebPage {
@@ -329,7 +334,7 @@ mod tests {
         );
         assert_eq!((read[1].title.as_str(), read[1].day.as_str(), read[1].excerpt.as_str()), ("Honey", "", ""));
         assert_eq!(read.len(), MOST_PAGES, "the fourth is left out");
-        assert!(exa_pages(&json!({ "error": "x" })).is_empty());
+        assert!(exa_pages(&json!({ "error": "x" }), MOST_PAGES).is_empty());
     }
 
     #[test]
@@ -348,7 +353,7 @@ mod tests {
                 { "title": "Undated", "url": "https://example.com/u" }
             ]}
         });
-        let read = brave_pages(&found);
+        let read = brave_pages(&found, MOST_PAGES);
         assert_eq!(
             read[0],
             WebPage {
@@ -360,7 +365,7 @@ mod tests {
             }
         );
         assert_eq!((read.len(), read[1].day.as_str(), read[1].excerpt.as_str()), (2, "", ""));
-        assert!(brave_pages(&json!({ "type": "search" })).is_empty());
+        assert!(brave_pages(&json!({ "type": "search" }), MOST_PAGES).is_empty());
         let news = json!({
             "type": "news",
             "results": [{
@@ -370,7 +375,7 @@ mod tests {
                 "page_age": "2026-11-20T15:52:03"
             }]
         });
-        let read = brave_pages(&news);
+        let read = brave_pages(&news, MOST_PAGES);
         assert_eq!((read[0].site.as_str(), read[0].day.as_str()), ("example.org", "20 November 2026"), "its news search, read the same");
         assert_eq!(read[0].excerpt, "A lab's robot folds shirts.");
     }
@@ -384,14 +389,14 @@ mod tests {
             "numResults": MOST_PAGES,
             "contents": { "highlights": { "maxCharacters": WEB_CHARS } }
         });
-        assert_eq!(exa_asked("bees", Sources::General, now), pages, "the top pages, as before");
-        let news = exa_asked("robotics", Sources::News, now);
+        assert_eq!(exa_asked("bees", Sources::General, MOST_PAGES, now), pages, "the top pages, as before");
+        let news = exa_asked("robotics", Sources::News, MOST_PAGES, now);
         assert_eq!((news["category"].as_str(), news["startPublishedDate"].as_str()), (Some("news"), Some("2026-11-16T10:30:00Z")));
         assert_eq!((news["query"].as_str(), news["type"].as_str()), (Some("robotics"), Some(EXA_KIND)));
         let freshness = |asked: &[(&str, String)]| asked.iter().find(|(name, _)| *name == "freshness").map(|(_, value)| value.clone());
-        let (address, asked) = brave_asked("robotics", Sources::News);
+        let (address, asked) = brave_asked("robotics", Sources::News, MOST_PAGES);
         assert_eq!((address, freshness(&asked).as_deref()), (BRAVE_NEWS, Some("pw")));
-        let (address, asked) = brave_asked("bees", Sources::General);
+        let (address, asked) = brave_asked("bees", Sources::General, MOST_PAGES);
         assert_eq!((address, freshness(&asked)), (BRAVE, None));
         assert!(asked.contains(&("q", "bees".to_string())) && asked.contains(&("count", MOST_PAGES.to_string())));
     }

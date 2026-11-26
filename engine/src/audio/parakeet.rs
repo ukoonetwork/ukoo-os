@@ -111,4 +111,58 @@ mod tests {
         assert!(sure.unsure.is_empty());
         assert_eq!(transcript(r#"{"text": ""}"#).unwrap().text, "");
     }
+
+    /// UKOO_DB=<a copy of a memory, its speech folder beside it> cargo test --release -- --ignored unsure_names
+    /// --nocapture: each kept line heard again, and the words Parakeet was unsure of that look like names: how often
+    /// Fren would ask for a spelling if it asked about each, and how many its facts and profile already hold.
+    #[test]
+    #[ignore]
+    fn unsure_names() {
+        use crate::memory::store::Store;
+        use crate::memory::{speech, upkeep, words::everyday};
+
+        let parakeet = Parakeet::load(&crate::models_folder()).unwrap();
+        let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let mut held: Vec<String> = upkeep::profile(&store).unwrap();
+        for kind in ["fact", "preference"] {
+            held.extend(store.current_facts(kind, now).unwrap().into_iter().map(|(_, text, ..)| text));
+        }
+        let held = held.join(" ").to_lowercase();
+        let (mut lines, mut seconds, mut any_unsure, mut asks, mut new_asks) = (0, 0.0, 0, 0, 0);
+        let mut names: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for piece in speech::newest_first(&store).unwrap() {
+            let samples = piece.sound().unwrap();
+            let heard = parakeet.hear(&samples).unwrap();
+            (lines, seconds) = (lines + 1, seconds + samples.len() as f64 / RATE as f64);
+            any_unsure += usize::from(!heard.unsure.is_empty());
+            let first = heard.text.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric());
+            let named: Vec<&String> = heard
+                .unsure
+                .iter()
+                .filter(|word| !everyday(&word.to_lowercase()) || (word.chars().next().is_some_and(char::is_uppercase) && *word != first))
+                .collect();
+            if named.is_empty() {
+                continue;
+            }
+            asks += 1;
+            let new: Vec<&&String> = named.iter().filter(|word| !held.contains(&word.to_lowercase())).collect();
+            new_asks += usize::from(!new.is_empty());
+            for word in &named {
+                *names.entry(word.to_string()).or_default() += 1;
+            }
+            println!("c{} t{}: {:?} unsure {:?}, new to memory {:?}", piece.conversation, piece.turn, heard.text, heard.unsure, new);
+        }
+        let hours = seconds / 3600.0;
+        println!(
+            "{lines} lines, {:.0} min: {any_unsure} with an unsure word, {asks} with an unsure name ({:.1} an hour), {new_asks} with one \
+             its memory doesn't hold ({:.1} an hour)",
+            seconds / 60.0,
+            asks as f64 / hours,
+            new_asks as f64 / hours
+        );
+        let mut counted: Vec<_> = names.into_iter().collect();
+        counted.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+        println!("names: {counted:?}");
+    }
 }

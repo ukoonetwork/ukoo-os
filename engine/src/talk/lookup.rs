@@ -2,19 +2,23 @@
 //! it's about something recent the web's news of the last week and the top stories in the news; without one, the
 //! opening of the best Wikipedia page and the news. Asked at once and each given IN_TIME, with the face looking
 //! meanwhile. Only the words looked up leave the computer. What the words ask, where they're read and what the Mind
-//! reads of the answer are `ukoo-core`'s (`lookup`).
+//! reads of the answer are `ukoo-core`'s (`lookup`). Asked for a website by its address, it opens that page instead.
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use ukoo_core::lookup::{self, Earlier, Found, Headline, Lookup, Outcome, Sources};
+use ukoo_core::advice;
+use ukoo_core::lookup::{self, Earlier, Found, Headline, Lookup, Outcome, Site, Sources};
 use ukoo_core::research::{Raised, Story};
+use ukoo_core::words;
+use ukoo_protocol::ToClient;
 
 use crate::body::guardian::{self, Claim};
 use crate::body::show::Lookups;
 use crate::body::web::{self, Service, Web};
 use crate::memory::research;
 use crate::memory::store::{Speaker, Store};
+use crate::memory::words as taught_words;
 use crate::talk::screen::Screen;
 
 // Long enough for Wikipedia, Bing and the web search, which answered within 2 s on 14 and 16 Nov; short enough not to
@@ -50,13 +54,40 @@ pub(super) fn lookups(store: &Store, screen: &Screen) -> Result<Lookups> {
 }
 
 /// Looks up what they asked for. "Look it up" looks up what the turns before it named last; with nothing named, the note
-/// asks what.
+/// asks what. A website's address is opened, its name spelled as they taught it.
 pub(super) async fn look_up(store: &Store, lookups: &Lookups, screen: &Screen, asked: Lookup, conversation: i64) -> Result<Looked> {
     let back = if asked.query.is_empty() { pointed_back(store, conversation)? } else { None };
     let Some((query, sources)) = lookup::what_to_look_up(asked, back) else {
         return Ok(Looked::not(lookup::nothing_to_look_up()));
     };
-    Ok(find(lookups, screen, &query, sources).await)
+    let taught = taught_words::taught(store)?;
+    match lookup::site(&query, &|name| words::put_back(name, &taught, &taught_words::everyday)) {
+        Some(site) => Ok(open(lookups, screen, &site, sources).await),
+        None => Ok(find(lookups, screen, &query, sources).await),
+    }
+}
+
+/// What the site's own page says, with the face looking meanwhile. One that won't open or holds no words to read is
+/// looked up by its address instead.
+async fn open(lookups: &Lookups, screen: &Screen, site: &Site, sources: Sources) -> Looked {
+    screen.note(&format!("Opening {}…", site.address));
+    screen.looking(true);
+    let started = Instant::now();
+    let page = in_time(lookups.page(&site.link)).await.map(|html| lookup::visited(site, &html));
+    let outcome = match page {
+        Ok(Some(page)) => Outcome::Found(Found { web: vec![page], ..Found::default() }),
+        Ok(None) => {
+            screen.note("Its page holds no words to read: looking it up instead.");
+            fetch(lookups, &site.address, sources, screen).await
+        }
+        Err(e) => {
+            screen.note(&format!("It wouldn't open ({e:#}): looking it up instead."));
+            fetch(lookups, &site.address, sources, screen).await
+        }
+    };
+    screen.looking(false);
+    screen.note(&format!("{} in {:.1} s.", what_came_back(&outcome), started.elapsed().as_secs_f64()));
+    looked(&site.address, &outcome)
 }
 
 /// What `query` finds, with the face looking meanwhile; the weather isn't looked up, since the news has no forecast for
@@ -66,13 +97,34 @@ pub(super) async fn find(lookups: &Lookups, screen: &Screen, query: &str, source
         screen.note(&format!("Not looking up \"{query}\": a lookup doesn't know where you are."));
         return Looked::not(lookup::no_forecast());
     }
+    looked(query, &shown(lookups, screen, query, sources).await)
+}
+
+/// What the search behind an ask for advice finds, with the note to advise from it; none when nothing came back, and
+/// Fren answers as it would have.
+pub(super) async fn for_advice(lookups: &Lookups, screen: &Screen, query: &str) -> Option<Looked> {
+    let outcome = shown(lookups, screen, query, Sources::General).await;
+    let note = advice::note(query, &outcome)?;
+    Some(Looked { note, ..looked(query, &outcome) })
+}
+
+/// What a lookup Fren starts itself finds, to bring up in a quiet spell; none when nothing came back.
+pub(super) async fn found(lookups: &Lookups, screen: &Screen, query: &str, sources: Sources) -> Option<Found> {
+    match shown(lookups, screen, query, sources).await {
+        Outcome::Found(found) => Some(found),
+        Outcome::Nothing | Outcome::Failed => None,
+    }
+}
+
+/// Fetches with the face looking meanwhile, and says on the screen what came back.
+async fn shown(lookups: &Lookups, screen: &Screen, query: &str, sources: Sources) -> Outcome {
     screen.note(&format!("Looking up \"{query}\"…"));
     screen.looking(true);
     let started = Instant::now();
     let outcome = fetch(lookups, query, sources, screen).await;
     screen.looking(false);
     screen.note(&format!("{} in {:.1} s.", what_came_back(&outcome), started.elapsed().as_secs_f64()));
-    looked(query, &outcome)
+    outcome
 }
 
 /// The note for "tell me more" just after a lookup or a story Fren told: more of the page it came from, the one Fren's
@@ -102,6 +154,20 @@ fn looked(query: &str, outcome: &Outcome) -> Looked {
         Outcome::Nothing | Outcome::Failed => (None, None),
     };
     Looked { note: lookup::note(query, outcome), riding, adding }
+}
+
+/// Puts right, in memory's turn `turn`, a name in the line they spoke that what was found shows Fren misheard
+/// (`lookup::meant`), and says so on the screen. The Mind's history keeps the line as heard: it answered from the note.
+pub(super) fn put_right(store: &Store, screen: &Screen, turn: i64, spoken: &str, found: &Found) -> Result<()> {
+    if let Some(meant) = lookup::meant(spoken, found, &taught_words::everyday) {
+        store.set_turn_text(turn, &meant.line)?;
+        for (heard, name) in &meant.names {
+            screen.note(&format!("Heard \"{heard}\": took it as {name}, from what the lookup found."));
+        }
+        let heard = meant.names.into_iter().map(|(heard, _)| heard).collect();
+        screen.to_page(ToClient::Meant { text: meant.line, heard });
+    }
+    Ok(())
 }
 
 /// Whether a reply says it's about to look something up: "Let me look that up", "Let me try looking that up again".
@@ -153,7 +219,7 @@ fn headline(story: &Story) -> Headline {
 }
 
 /// What "look it up" points back at in the turns before their line being answered: what they said and what Fren chose.
-fn pointed_back(store: &Store, conversation: i64) -> Result<Option<String>> {
+pub(super) fn pointed_back(store: &Store, conversation: i64) -> Result<Option<String>> {
     let turns = store.turns(conversation)?;
     let before = turns.iter().rev().skip_while(|turn| turn.speaker != Speaker::Person).skip(1).map(|turn| match turn.speaker {
         Speaker::Person => Earlier::Said(&turn.text),

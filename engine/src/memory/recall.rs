@@ -269,7 +269,7 @@ pub fn as_document(model: &str, text: &str) -> String {
     if model.starts_with("embeddinggemma") { format!("title: none | text: {text}") } else { text.to_string() }
 }
 
-fn as_query(model: &str, text: &str) -> String {
+pub fn as_query(model: &str, text: &str) -> String {
     if model.starts_with("embeddinggemma") {
         format!("task: search result | query: {text}")
     } else if model.starts_with("qwen3-embedding") {

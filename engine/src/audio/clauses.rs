@@ -1,5 +1,7 @@
 //! How a reply is cut into clauses for Fren's voice, and its words made ready for Kokoro: text only, no sound.
 
+use ukoo_core::spelling;
+
 /// The words without the marks Markdown adds, which Kokoro would otherwise read out.
 pub(crate) fn speakable(clause: &str) -> String {
     let words: String = clause.chars().map(|c| if matches!(c, '*' | '#' | '`' | '_' | '|' | '>' | '[' | ']') { ' ' } else { c }).collect();
@@ -8,13 +10,42 @@ pub(crate) fn speakable(clause: &str) -> String {
 }
 
 /// Kokoro reads English through espeak-ng, which says "Ukoo" as YOO-koo; "Oo-koh" is the nearest it gets to oo-KOH.
+/// Spelled letters go one at a time (ukoo_core::spelling).
 pub(crate) fn for_kokoro(clause: &str) -> String {
-    clause.replace("Ukoo", "Oo-koh")
+    spelling::for_voice(clause).replace("Ukoo", "Oo-koh")
 }
 
 /// The words on either side of each em dash, said with a bip between them: Kokoro stumbles on the dash itself.
 pub(crate) fn at_dashes(clause: &str) -> Vec<&str> {
     clause.split('\u{2014}').map(str::trim).filter(|words| !words.is_empty()).collect()
+}
+
+/// The words on either side of each em dash, as `at_dashes(&speakable(clause))` gives them, each with where it ends on
+/// the page for a clause that ends at `end`: at its own dash. All end at `end` when the written clause parts another way.
+pub(crate) fn dash_ends(clause: &str, end: usize) -> Vec<usize> {
+    let spoken = at_dashes(&speakable(clause)).len();
+    let mut at = end.saturating_sub(clause.chars().count());
+    let mut ends = Vec::new();
+    for part in clause.split('\u{2014}') {
+        if !speakable(part).is_empty() {
+            ends.push((at + part.trim_end().chars().count()).min(end));
+        }
+        at += part.chars().count() + 1;
+    }
+    if ends.len() != spoken {
+        return vec![end; spoken];
+    }
+    if let Some(last) = ends.last_mut() {
+        *last = end;
+    }
+    ends
+}
+
+/// A clause for the voice, and where it ends in the words it was cut from, in characters (Unicode code points).
+#[derive(Debug, PartialEq)]
+pub struct Clause {
+    pub words: String,
+    pub end: usize,
 }
 
 /// Cuts a streamed reply into clauses for the voice, so speech starts before the whole reply is written.
@@ -23,17 +54,26 @@ pub struct Clauses {
     text: String,
     /// Whether the first clause has gone. Until it has, a clause can end sooner, so the first sound comes sooner.
     started: bool,
+    /// Characters taken out of `text` so far, so each clause knows where it ends.
+    taken: usize,
 }
 
 impl Clauses {
     /// Adds a piece of the reply and returns the clauses it finished.
     pub fn push(&mut self, piece: &str) -> Vec<String> {
+        self.clauses(piece).into_iter().map(|clause| clause.words).collect()
+    }
+
+    /// The same, with where each ends.
+    pub fn clauses(&mut self, piece: &str) -> Vec<Clause> {
         self.text.push_str(piece);
         let mut done = Vec::new();
         while let Some(end) = clause_end(&self.text, !self.started) {
             let clause: String = self.text.drain(..end).collect();
+            let end = self.taken + clause.trim_end().chars().count();
+            self.taken += clause.chars().count();
             if !clause.trim().is_empty() {
-                done.push(clause.trim().to_string());
+                done.push(Clause { words: clause.trim().to_string(), end });
                 self.started = true;
             }
         }
@@ -42,18 +82,60 @@ impl Clauses {
 
     /// Whatever is left once the reply is complete.
     pub fn finish(&mut self) -> Option<String> {
+        self.rest().map(|clause| clause.words)
+    }
+
+    /// The same, with where it ends.
+    pub fn rest(&mut self) -> Option<Clause> {
         let rest = std::mem::take(&mut self.text);
+        let end = self.taken + rest.trim_end().chars().count();
+        self.taken += rest.chars().count();
         let rest = rest.trim();
-        (!rest.is_empty()).then(|| rest.to_string())
+        (!rest.is_empty()).then(|| Clause { words: rest.to_string(), end })
     }
 }
 
-// Words the first clause can end before, the way a person pauses: "I can't see my surroundings | because…", "Rice and
-// beef | is a solid combo.". Fren speaks once the first clause is voiced, so a long one keeps it waiting.
-const BREAKS: &[&str] = &[
-    "and", "but", "because", "so", "which", "when", "while", "if", "since", "though", "although", "or", "who", "who's", "whose", "with",
-    "for", "about", "to", "that", "like", "is", "are", "was", "were", "of", "in", "on", "at",
-];
+/// Where a reply's words sit on the face page, in characters: the voice gets its words only, while the page also shows a
+/// laugh's "(laughs)" or a sigh's "(sighs)" among them.
+#[derive(Default)]
+pub struct OnPage {
+    words: usize,
+    shown: usize,
+    /// Text shown and not said as words: how many words came before it, and how long it is.
+    unsaid: Vec<(usize, usize)>,
+}
+
+impl OnPage {
+    /// Words shown on the page and given to the voice.
+    pub fn words(&mut self, words: &str) {
+        let length = words.chars().count();
+        self.words += length;
+        self.shown += length;
+    }
+
+    /// Text shown on the page that the voice doesn't say as words; returns where it ends there.
+    pub fn unsaid(&mut self, text: &str) -> usize {
+        let length = text.chars().count();
+        self.unsaid.push((self.words, length));
+        self.shown += length;
+        self.shown
+    }
+
+    /// Where the words up to `end`, counted among the words alone, end on the page.
+    pub fn at(&self, end: usize) -> usize {
+        end + self.unsaid.iter().filter(|(before, _)| *before < end).map(|(_, length)| length).sum::<usize>()
+    }
+
+    /// Everything shown so far.
+    pub fn all(&self) -> usize {
+        self.shown
+    }
+}
+
+// Words the first clause can end before, the way a person pauses: "I can't see my surroundings | because…". Fren
+// speaks once the first clause is voiced, so a long one keeps it waiting; but Kokoro ends each clause as a sentence,
+// so a cut before "of", "to" or "and" sounded like a stop ("A is the first letter | of the alphabet.").
+const BREAKS: &[&str] = &["but", "because", "although", "though", "while", "since", "unless", "whereas"];
 // Fewer words before a break and the first clause is barely a phrase.
 const BEFORE_A_BREAK: usize = 3;
 
@@ -115,30 +197,71 @@ mod tests {
         assert!(clauses.push("I can't see my surroundings bec").is_empty(), "\"bec\" might not be \"because\"");
         assert_eq!(clauses.push("ause I don't have a camera. And so"), ["I can't see my surroundings", "because I don't have a camera.",]);
         let mut clauses = Clauses::default();
-        assert_eq!(clauses.push("I will go to the red tent and wait. "), ["I will go", "to the red tent and wait."]);
-        let mut clauses = Clauses::default();
         assert_eq!(clauses.push("Sure, I can do that. "), ["Sure,", "I can do that."]);
         let mut clauses = Clauses::default();
         assert_eq!(clauses.push("1. Boil the water. "), ["1. Boil the water."], "a list's number isn't a sentence");
-        let mut clauses = Clauses::default();
-        assert_eq!(
-            clauses.push("That's the sign of someone who's doing something hard. "),
-            ["That's the sign", "of someone who's doing something hard.",]
-        );
     }
 
     #[test]
     fn a_long_first_sentence_breaks_where_a_person_would_pause() {
         let first = |reply: &str| Clauses::default().push(reply).first().cloned().unwrap_or_default();
-        assert_eq!(first("Rice and beef is a solid combo. "), "Rice and beef");
-        assert_eq!(first("Massage therapy is a great way to help people relax. "), "Massage therapy is a great way");
-        assert_eq!(first("Uku Network sounds like it's aiming high. "), "Uku Network sounds");
-        assert_eq!(first("The mind of the machine is just the start. "), "The mind of the machine", "two words is too few");
-        assert_eq!(first("That's just how it is. Nothing to do. "), "That's just how it is.", "the sentence's own end stays");
-        assert_eq!(first("Visa responses can be a rollercoaster. "), "Visa responses can be a rollercoaster.");
+        assert_eq!(first("Quantum computers are still young though the progress is real. "), "Quantum computers are still young");
+        assert_eq!(first("It works but not always. "), "It works but not always.", "two words is too few");
+        assert_eq!(first("That's just how it is while it lasts. "), "That's just how it is");
         let mut clauses = Clauses::default();
-        assert!(clauses.push("Taxing big corporations i").is_empty(), "\"i\" might not be \"is\"");
-        assert_eq!(clauses.push("s a solid move, "), ["Taxing big corporations"]);
+        assert!(clauses.push("The plan sounds good bu").is_empty(), "\"bu\" might not be \"but\"");
+        assert_eq!(clauses.push("t slow, "), ["The plan sounds good"]);
+    }
+
+    #[test]
+    fn keeps_a_sentence_whole_at_its_small_words() {
+        let first = |reply: &str| Clauses::default().push(reply).first().cloned().unwrap_or_default();
+        for reply in [
+            "A is the first letter of the alphabet. ",
+            "Let me look that up. ",
+            "A local model means the AI runs on your device. ",
+            "A dog's loyalty and need for attention can mirror it. ",
+            "Creating a report on nuclear fission is a great idea. ",
+        ] {
+            assert_eq!(first(reply), reply.trim());
+        }
+    }
+
+    #[test]
+    fn each_clause_knows_where_it_ends() {
+        let mut clauses = Clauses::default();
+        let ends = |clauses: Vec<Clause>| clauses.into_iter().map(|clause| (clause.words, clause.end)).collect::<Vec<_>>();
+        assert_eq!(ends(clauses.clauses("Hi! I'm Fr")), [("Hi!".to_string(), 3)]);
+        assert_eq!(
+            ends(clauses.clauses("en. Café first,\nthen")),
+            [("I'm Fren.".to_string(), 13), ("Café first,".to_string(), 25)],
+            "\"é\" is one character"
+        );
+        assert!(clauses.clauses(" tea  ").is_empty());
+        assert_eq!(clauses.rest(), Some(Clause { words: "then tea".into(), end: 34 }), "the spaces after it aren't its");
+        let reply = "Hi! I'm Fren. Café first,\nthen tea  ";
+        assert_eq!(reply.chars().take(34).collect::<String>(), "Hi! I'm Fren. Café first,\nthen tea");
+    }
+
+    #[test]
+    fn a_laugh_shown_among_the_words_moves_the_rest_along() {
+        let mut page = OnPage::default();
+        page.words("Ha ");
+        assert_eq!(page.unsaid("(laughs)"), 11, "it lights as the laugh plays");
+        page.words(" that's good.");
+        assert_eq!(page.at(2), 2, "\"Ha\" ends before it");
+        assert_eq!(page.at(16), 24, "\"that's good.\" ends after it");
+        assert_eq!(page.all(), 24);
+    }
+
+    #[test]
+    fn each_part_between_dashes_ends_at_its_dash() {
+        let clause = "with 'The Feynman Lectures'\u{2014}it's dense.";
+        assert_eq!(dash_ends(clause, 60), [48, 60], "the clause starts at 21");
+        assert_eq!(dash_ends("Physics \u{2014} or ML \u{2014} first?", 24), [7, 15, 24]);
+        assert_eq!(dash_ends("I was going to\u{2014}", 15), [15], "nothing after it");
+        assert_eq!(dash_ends("**\u{2014}** and so on", 15), [15]);
+        assert_eq!(dash_ends("No dash here.", 13), [13]);
     }
 
     #[test]
@@ -150,6 +273,11 @@ mod tests {
     #[test]
     fn says_ukoo_as_oo_koh() {
         assert_eq!(for_kokoro("I run on Ukoo OS. Ukoo's robots."), "I run on Oo-koh OS. Oo-koh's robots.");
+    }
+
+    #[test]
+    fn says_spelled_letters_one_at_a_time() {
+        assert_eq!(for_kokoro("It's spelled U-K-O-O."), "It's spelled U. K. double O.");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The conversation: the chat loop, chatty mode, the beat after a quiet spell, the coach, reading aloud, looking things
-//! up and the first meeting. How a reply's words come out, laughs and sighs among them, is `ukoo-core`'s.
+//! up, plans and reports, and the first meeting. How a reply's words come out, laughs and sighs among them, is `ukoo-core`'s.
 
 mod act;
+mod advice;
 pub mod aloud;
 pub mod beat;
 pub mod chat;
@@ -11,6 +12,7 @@ mod company;
 #[cfg(test)]
 mod corrected;
 mod docs;
+pub(crate) mod library;
 mod lookup;
 pub mod meeting;
 mod notes;
@@ -18,6 +20,7 @@ pub mod onboarding;
 mod people;
 pub mod quiet;
 pub mod reply;
+mod report;
 pub mod screen;
 #[cfg(test)]
 mod scripted;
@@ -26,5 +29,6 @@ mod settings;
 mod staged;
 mod start;
 pub use start::How;
+mod topics;
 pub mod trace;
 mod turns;

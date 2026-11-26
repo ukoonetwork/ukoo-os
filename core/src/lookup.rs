@@ -7,11 +7,15 @@ use crate::skills::Skill;
 use crate::text;
 
 mod found;
+mod meant;
+mod site;
 
 pub use found::{
-    Found, Headline, Outcome, Page, WEB_CHARS, WebPage, adding, answers, kept_home, looked_already, no_forecast, note, nothing_to_look_up,
-    outcome, read_on, read_on_failed, riding,
+    Found, Headline, Outcome, Page, WEB_CHARS, WebPage, adding, answers, did_you_know, kept_home, looked_already, no_forecast, note,
+    nothing_to_look_up, offered, outcome, read_on, read_on_failed, riding,
 };
+pub use meant::{Meant, meant};
+pub use site::{Site, site, visited};
 
 /// What kind of lookup it is, which says where it's read (`reads`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,10 +222,8 @@ pub fn asked(said: &str) -> Option<Lookup> {
     let topic = |phrases: &[&str]| text::after(&words, phrases, ENDS, MOST_WORDS).map(|topic| tidy(&topic));
     let sources = if text::holds_any(&words, RECENT) { Sources::News } else { Sources::General };
     let wide = |query: String| Lookup { query, sources };
-    topic(NEWS)
-        .filter(|topic| !topic.is_empty())
-        .and_then(query)
-        .map(|query| Lookup { query, sources: Sources::News })
+    site::visit(said)
+        .or_else(|| topic(NEWS).filter(|topic| !topic.is_empty()).and_then(query).map(|query| Lookup { query, sources: Sources::News }))
         .or_else(|| text::holds_any(&words, BACK).then(|| wide(String::new())))
         .or_else(|| topic(ONLINE).and_then(query).map(wide))
         .or_else(|| topic(READ_UP).and_then(query).map(wide))

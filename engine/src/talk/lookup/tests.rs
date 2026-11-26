@@ -56,6 +56,16 @@ fn says_on_the_screen_what_came_back() {
 }
 
 #[tokio::test]
+async fn a_site_that_won_t_open_is_looked_up_by_its_address() {
+    let lookups = Lookups::unreachable().unwrap();
+    let screen = Screen::new(None, false);
+    let site = lookup::site("zuri.io", &|name| name.to_string()).unwrap();
+    let looked = open(&lookups, &screen, &site, Sources::General).await;
+    assert!(looked.note.contains("tried to look \"zuri.io\" up online just now and couldn't get through"), "{}", looked.note);
+    assert!(looked.riding.is_none());
+}
+
+#[tokio::test]
 async fn a_web_search_that_fails_is_a_lookup_that_couldn_t_get_through() {
     let lookups = Lookups::unreachable().unwrap().with_web(Some(Web::unreachable().unwrap()));
     assert_eq!(fetch(&lookups, "bees", Sources::General, &Screen::new(None, false)).await, Outcome::Failed);
@@ -770,4 +780,21 @@ async fn opens_what_it_told_of() {
          matched {first} of those"
     );
     assert!(told * 10 >= replies * 8, "most replies after a lookup of what's new should tell of one thing found");
+}
+
+#[test]
+fn a_name_the_lookup_shows_was_misheard_is_put_right_in_memory() {
+    let store = Store::in_memory().unwrap();
+    let conversation = store.start_conversation(1).unwrap();
+    let turn = store.add_turn(conversation, 1, Speaker::Person, "What's new with Elon Mox?", None).unwrap();
+    let story = |title: &str| Headline {
+        title: title.into(),
+        source: String::new(),
+        day: String::new(),
+        summary: String::new(),
+        link: String::new(),
+    };
+    let found = Found { page: None, news: vec![story("Elon Musk faces a lawsuit"), story("Elon Musk's day in court")], web: Vec::new() };
+    put_right(&store, &Screen::new(None, false), turn, "What's new with Elon Mox?", &found).unwrap();
+    assert_eq!(store.turns(conversation).unwrap()[0].text, "What's new with Elon Musk?");
 }

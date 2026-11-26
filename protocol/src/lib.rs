@@ -19,9 +19,26 @@ pub enum ToClient {
     Said {
         text: String,
     },
+    /// Fren's guess so far at the line someone is saying, at each short pause while they talk. `said` replaces it, and an
+    /// empty one clears it when the line turns out not to be for Fren.
+    Hearing {
+        text: String,
+    },
+    /// The latest `said` line with the names Fren misheard put right, once a lookup showed them: `text` replaces that
+    /// line's, and `heard` has each name as it was heard.
+    Meant {
+        text: String,
+        heard: Vec<String>,
+    },
     /// The next piece of Fren's reply, as it's written.
     Reply {
         piece: String,
+    },
+    /// Fren has started saying its current reply up to character `upto`, counted in Unicode code points of the reply as
+    /// its `reply` pieces gave it, and will take `ms` to say it.
+    Saying {
+        upto: usize,
+        ms: u64,
     },
     ReplyEnd,
     Note {
@@ -51,6 +68,9 @@ pub enum ToClient {
         /// Muted: Fren neither speaks nor hears until unmuted; left out when it isn't.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         muted: bool,
+        /// Chatty mode is on: Fren keeps the conversation going; left out when it isn't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chatty: bool,
     },
     Timing {
         recall_ms: u64,
@@ -83,39 +103,158 @@ pub enum ToClient {
         /// The kept sound's size on disk.
         kept_speech_bytes: u64,
     },
-    /// Phones on the Wi-Fi, for the Mac's own pages only: whether they may come in, the address they open, the pair code
-    /// while one shows, and the phones paired.
-    Phones {
-        on: bool,
-        /// Left out when the Mac has no Wi-Fi address.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        address: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code_left_s: Option<u64>,
-        phones: Vec<Phone>,
+    /// The words Fren was taught, newest first: the answer to the client's `words`, and sent again when one is learned
+    /// or forgotten.
+    Words {
+        words: Vec<TaughtWord>,
     },
-    /// To the phone that just typed the right code: what it connects with from now on.
-    Paired {
-        token: String,
+    /// The Library's shelf, newest first: the answer to the client's `library`, and sent again when it changes.
+    Library {
+        books: Vec<Shelved>,
+        folders: Vec<Folder>,
+        tags: Vec<String>,
+    },
+    /// One document: its contents and everything left in it, for the reader and the notebook.
+    Book {
+        book: i64,
+        title: String,
+        format: String,
+        pages: usize,
+        /// Where it was left, from 1.
+        page: usize,
+        contents: Vec<Heading>,
+        marks: Vec<Mark>,
+    },
+    /// A page of a document, cut into the parts Fren reads or teaches, with what's left on it.
+    Page {
+        book: i64,
+        page: usize,
+        /// The heading its first words come under; empty when none.
+        heading: String,
+        /// The page as a picture; left out for a Word file, which has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<String>,
+        parts: Vec<Part>,
+        marks: Vec<Mark>,
+    },
+    /// Where Fren is in a document. Reading, the part's words up to character `upto` are being said and take `ms`;
+    /// teaching, both are left out and the part is the one explained.
+    At {
+        book: i64,
+        page: usize,
+        part: usize,
+        mode: Mode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upto: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u64>,
+    },
+    /// The parts of a document Fren's last answer came from; none when it didn't come from the document.
+    FromPage {
+        book: i64,
+        cites: Vec<Cite>,
+    },
+    /// What a search found.
+    Found {
+        text: String,
+        hits: Vec<Hit>,
     },
 }
 
-/// A paired phone, as the Mac's list shows it; the times are RFC 3339, in UTC.
+/// A document on the Library's shelf. `read_pages` is under `pages` while a scan is still being read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Phone {
-    pub id: String,
+pub struct Shelved {
+    pub book: i64,
+    pub title: String,
+    pub format: String,
+    pub pages: usize,
+    pub page: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub tags: Vec<String>,
+    pub notes: usize,
+    pub talks: usize,
+    pub caption: String,
+    pub read_pages: usize,
+}
+
+/// A folder and its colour, one of five the page knows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
     pub name: String,
-    pub paired_at: String,
-    pub seen_at: String,
+    pub colour: u8,
+}
+
+/// A heading in a document's contents, 1 the highest level.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heading {
+    pub title: String,
+    pub page: usize,
+    pub level: u8,
+}
+
+/// Something left in a document: a note, a highlight or a talk with Fren. `page` is left out in a page's own list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub mark: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<usize>,
+    pub kind: String,
+    pub text: String,
+    pub caption: String,
+}
+
+/// A part of a page. `box` is where it sits on the page's picture: left, top, width and height as shares of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub part: usize,
+    pub kind: String,
+    pub text: String,
+    #[serde(rename = "box", default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[f32; 4]>,
+    pub unsure: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Read,
+    Teach,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cite {
+    pub page: usize,
+    pub part: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hit {
+    pub book: i64,
+    pub page: usize,
+    pub part: usize,
+    pub words: String,
+}
+
+/// A word Fren was taught, as its list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaughtWord {
+    pub word: String,
+    /// How Fren heard it before it was taught; left out when it never misheard it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard: Vec<String>,
+    /// How Fren says it, once taught that; left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// A document Fren keeps, as its list shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     pub doc: i64,
-    /// What it is: "plan" for now.
+    /// What it is: "plan" or "report".
     pub kind: String,
     pub topic: String,
     pub caption: String,
@@ -156,6 +295,10 @@ pub enum FromClient {
     /// Fren stops what it's saying and neither speaks nor hears, its name included, until `unmute`.
     Mute,
     Unmute,
+    /// Chatty mode switched on or off, as if asked for: `status` says which it is.
+    Chatty {
+        on: bool,
+    },
     /// The documents Fren keeps, for a list: the engine answers with `docs`.
     Docs,
     /// One of them shown again: the engine answers with its card.
@@ -189,15 +332,88 @@ pub enum FromClient {
     Forget {
         what: Forgets,
     },
-    /// From the Mac's own pages only: phones on the Wi-Fi let in, with a pair code shown, or shut out.
-    Phones {
-        on: bool,
+    /// The words Fren was taught, for a list: the engine answers with `words`.
+    Words,
+    /// One of them forgotten, by the word as `words` gives it: the engine answers with `words`.
+    ForgetWord {
+        word: String,
     },
-    /// A new pair code, from the Mac's own pages only.
-    PairCode,
-    /// A phone forgotten and disconnected, from the Mac's own pages only.
-    Unpair {
-        id: String,
+    /// The Library's shelf: the engine answers with `library`.
+    Library,
+    /// A file added to the Library, by its path on this computer: `library` answers once it's on the shelf.
+    Add {
+        path: String,
+    },
+    /// A document opened at `page`, or where it was left: the engine answers with `book` and `page`.
+    OpenBook {
+        book: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<usize>,
+    },
+    /// Fren reads or teaches a document, from `page` and `part` or where it was left.
+    Read {
+        book: i64,
+        mode: Mode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<usize>,
+    },
+    /// A note or a highlight left on a page: a highlight from character `from` to `to` of the part, a note its `text`.
+    Mark {
+        book: i64,
+        page: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<usize>,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    Unmark {
+        mark: i64,
+    },
+    /// A document put in a folder, or none, with its tags.
+    File {
+        book: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        tags: Vec<String>,
+    },
+    /// A document taken off the shelf, with everything left in it.
+    RemoveBook {
+        book: i64,
+    },
+    /// A quiz or cards from a document's pages `from` to `to`, or the pages gone through.
+    Study {
+        book: i64,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<usize>,
+    },
+    /// A quiz question answered with option `choice`, from 0; a card with 1 for "Got it" and 0 for "Again".
+    Answer {
+        item: i64,
+        choice: usize,
+    },
+    /// A search of every page, or of one document's.
+    Find {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book: Option<i64>,
+    },
+    /// They left the document: the reader went back to the shelf, or the Library view closed.
+    CloseBook {
+        book: i64,
+    },
+    /// A talk's answer, said again.
+    Hear {
+        mark: i64,
     },
 }
 
@@ -300,6 +516,64 @@ pub enum Shows {
         after: String,
         markdown: String,
     },
+    /// A question of a quiz on a document, `n` of `of`; once answered, which option was right and the part it rests on.
+    Quiz {
+        book: i64,
+        item: i64,
+        question: String,
+        options: Vec<String>,
+        n: usize,
+        of: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        right: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<usize>,
+    },
+    /// A card for a term in a document, `n` of `of`, with the page it's on.
+    Flashcard {
+        book: i64,
+        item: i64,
+        front: String,
+        back: String,
+        n: usize,
+        of: usize,
+        page: usize,
+    },
+    /// A report Fren wrote from pages it read and keeps as `doc`, its title the card's: its sections, the pages each point
+    /// came from, the words that were searched for, and the whole as Markdown for a file of its own.
+    Report {
+        doc: i64,
+        sections: Vec<ReportSection>,
+        sources: Vec<ReportSource>,
+        looked_up: String,
+        markdown: String,
+    },
+}
+
+/// A section of a report: its heading, the sentence that says what it's about (empty when a check took it out), and its
+/// points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportSection {
+    pub heading: String,
+    pub lead: String,
+    pub points: Vec<ReportPoint>,
+}
+
+/// One sentence of a report and the page it came from, counted from 1 into the report's `sources`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportPoint {
+    pub text: String,
+    pub source: usize,
+}
+
+/// A page a report was written from: its title, the site it's on, and its address.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportSource {
+    pub title: String,
+    pub site: String,
+    pub link: String,
 }
 
 /// A step of a plan: what to do, when as the plan said it (empty when it said none), whether it's been ticked off, and the
@@ -356,7 +630,17 @@ mod tests {
             (ToClient::Hello { protocol: 1 }, r#"{"type":"hello","protocol":1}"#),
             (ToClient::State { state: Face::Listening }, r#"{"type":"state","state":"listening"}"#),
             (ToClient::Said { text: "Go to the tent.".into() }, r#"{"type":"said","text":"Go to the tent."}"#),
+            (
+                ToClient::Hearing { text: "what's the weather in lamu in".into() },
+                r#"{"type":"hearing","text":"what's the weather in lamu in"}"#,
+            ),
+            (ToClient::Hearing { text: String::new() }, r#"{"type":"hearing","text":""}"#),
+            (
+                ToClient::Meant { text: "What's new with Elon Musk?".into(), heard: vec!["Elon Mox".into()] },
+                r#"{"type":"meant","text":"What's new with Elon Musk?","heard":["Elon Mox"]}"#,
+            ),
             (ToClient::Reply { piece: "On my ".into() }, r#"{"type":"reply","piece":"On my "}"#),
+            (ToClient::Saying { upto: 52, ms: 2100 }, r#"{"type":"saying","upto":52,"ms":2100}"#),
             (ToClient::ReplyEnd, r#"{"type":"reply_end"}"#),
             (ToClient::Note { text: "Sight: off.".into() }, r#"{"type":"note","text":"Sight: off."}"#),
             (
@@ -372,6 +656,7 @@ mod tests {
                     voices: Vec::new(),
                     speaks_as: None,
                     muted: false,
+                    chatty: false,
                 },
                 r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false}"#,
             ),
@@ -388,8 +673,9 @@ mod tests {
                     voices: vec!["robot".into(), "man".into()],
                     speaks_as: Some("man".into()),
                     muted: true,
+                    chatty: true,
                 },
-                r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"on","voiced":true,"minds":["qwen3:14b","qwen3:8b"],"speed":-1,"volume":0.5,"voices":["robot","man"],"speaks_as":"man","muted":true}"#,
+                r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"on","voiced":true,"minds":["qwen3:14b","qwen3:8b"],"speed":-1,"volume":0.5,"voices":["robot","man"],"speaks_as":"man","muted":true,"chatty":true}"#,
             ),
             (
                 ToClient::Timing { recall_ms: 41, first_word_ms: Some(820), first_sound_ms: None, done_ms: 2400 },
@@ -480,6 +766,40 @@ mod tests {
                 r##"{"type":"show","kind":"plan","doc":7,"topic":"Your bakery","steps":[{"text":"Define your concept and menu","when":"This week","done":true},{"text":"Find a stall or a small shop","when":"","done":false,"parts":[{"text":"Walk the market on Saturday","when":"","done":false}]}],"after":"I'm guessing you'll start at a market stall.","markdown":"# Your bakery\n\n1. [x] …","title":"Plan","caption":"24 Nov, 14:20 · 1 of 2 done"}"##,
             ),
             (
+                card(
+                    Shows::Report {
+                        doc: 8,
+                        sections: vec![ReportSection {
+                            heading: "What a home system is".into(),
+                            lead: "A home system turns sunlight into the current a house uses.".into(),
+                            points: vec![
+                                ReportPoint { text: "A rooftop system has panels, an inverter and mounting.".into(), source: 1 },
+                                ReportPoint { text: "The inverter turns direct current into alternating current.".into(), source: 2 },
+                            ],
+                        }],
+                        sources: vec![
+                            ReportSource {
+                                title: "Rooftop solar power".into(),
+                                site: "en.wikipedia.org".into(),
+                                link: "https://en.wikipedia.org/wiki/Rooftop_solar_power".into(),
+                            },
+                            ReportSource {
+                                title: "Solar inverter".into(),
+                                site: "en.wikipedia.org".into(),
+                                link: "https://en.wikipedia.org/wiki/Solar_inverter".into(),
+                            },
+                        ],
+                        looked_up: "solar power for a home".into(),
+                        markdown: "# Solar power for a home\n\n…".into(),
+                    },
+                    "Solar power for a home",
+                    "Written 22 Nov, 14:05 · 5 pages read",
+                    None,
+                    None,
+                ),
+                r##"{"type":"show","kind":"report","doc":8,"sections":[{"heading":"What a home system is","lead":"A home system turns sunlight into the current a house uses.","points":[{"text":"A rooftop system has panels, an inverter and mounting.","source":1},{"text":"The inverter turns direct current into alternating current.","source":2}]}],"sources":[{"title":"Rooftop solar power","site":"en.wikipedia.org","link":"https://en.wikipedia.org/wiki/Rooftop_solar_power"},{"title":"Solar inverter","site":"en.wikipedia.org","link":"https://en.wikipedia.org/wiki/Solar_inverter"}],"looked_up":"solar power for a home","markdown":"# Solar power for a home\n\n…","title":"Solar power for a home","caption":"Written 22 Nov, 14:05 · 5 pages read"}"##,
+            ),
+            (
                 ToClient::Docs {
                     docs: vec![Listed { doc: 7, kind: "plan".into(), topic: "Your bakery".into(), caption: "24 Nov · 6 steps".into() }],
                 },
@@ -490,25 +810,134 @@ mod tests {
                 r#"{"type":"settings","keep_speech":true,"keep_speech_for":"month","kept_speech_bytes":133169152}"#,
             ),
             (
-                ToClient::Phones {
-                    on: true,
-                    address: Some("http://192.168.1.20:7700".into()),
-                    code: Some("482913".into()),
-                    code_left_s: Some(104),
-                    phones: vec![Phone {
-                        id: "a1b2c3".into(),
-                        name: "iPhone".into(),
-                        paired_at: "2026-11-24T10:02:00Z".into(),
-                        seen_at: "2026-11-24T10:40:12Z".into(),
-                    }],
+                ToClient::Words {
+                    words: vec![
+                        TaughtWord { word: "Zuri".into(), heard: vec!["Surrey".into()], said: Some("Zoo-ree".into()) },
+                        TaughtWord { word: "Imani".into(), heard: Vec::new(), said: None },
+                    ],
                 },
-                r#"{"type":"phones","on":true,"address":"http://192.168.1.20:7700","code":"482913","code_left_s":104,"phones":[{"id":"a1b2c3","name":"iPhone","paired_at":"2026-11-24T10:02:00Z","seen_at":"2026-11-24T10:40:12Z"}]}"#,
+                r#"{"type":"words","words":[{"word":"Zuri","heard":["Surrey"],"said":"Zoo-ree"},{"word":"Imani"}]}"#,
             ),
             (
-                ToClient::Phones { on: false, address: None, code: None, code_left_s: None, phones: Vec::new() },
-                r#"{"type":"phones","on":false,"phones":[]}"#,
+                ToClient::Library {
+                    books: vec![Shelved {
+                        book: 3,
+                        title: "Demand and supply, lecture 4".into(),
+                        format: "pdf".into(),
+                        pages: 48,
+                        page: 12,
+                        folder: Some("Microeconomics".into()),
+                        tags: vec!["exam in June".into()],
+                        notes: 8,
+                        talks: 6,
+                        caption: "Page 12 of 48".into(),
+                        read_pages: 48,
+                    }],
+                    folders: vec![Folder { name: "Microeconomics".into(), colour: 1 }],
+                    tags: vec!["exam in June".into(), "week 4".into()],
+                },
+                r#"{"type":"library","books":[{"book":3,"title":"Demand and supply, lecture 4","format":"pdf","pages":48,"page":12,"folder":"Microeconomics","tags":["exam in June"],"notes":8,"talks":6,"caption":"Page 12 of 48","read_pages":48}],"folders":[{"name":"Microeconomics","colour":1}],"tags":["exam in June","week 4"]}"#,
             ),
-            (ToClient::Paired { token: "9f3e".into() }, r#"{"type":"paired","token":"9f3e"}"#),
+            (
+                ToClient::Book {
+                    book: 3,
+                    title: "Demand and supply, lecture 4".into(),
+                    format: "pdf".into(),
+                    pages: 48,
+                    page: 12,
+                    contents: vec![Heading { title: "4 Elasticity".into(), page: 11, level: 1 }],
+                    marks: vec![Mark {
+                        mark: 21,
+                        page: Some(12),
+                        part: Some(2),
+                        kind: "note".into(),
+                        text: "% change in quantity ÷ % change in price".into(),
+                        caption: "24 Nov".into(),
+                    }],
+                },
+                r#"{"type":"book","book":3,"title":"Demand and supply, lecture 4","format":"pdf","pages":48,"page":12,"contents":[{"title":"4 Elasticity","page":11,"level":1}],"marks":[{"mark":21,"page":12,"part":2,"kind":"note","text":"% change in quantity ÷ % change in price","caption":"24 Nov"}]}"#,
+            ),
+            (
+                ToClient::Page {
+                    book: 3,
+                    page: 12,
+                    heading: "Price elasticity of demand".into(),
+                    picture: Some("data:image/png;base64,AA==".into()),
+                    parts: vec![Part {
+                        part: 1,
+                        kind: "text".into(),
+                        text: "When the price of a good rises…".into(),
+                        place: Some([0.09, 0.14, 0.82, 0.11]),
+                        unsure: false,
+                    }],
+                    marks: vec![Mark {
+                        mark: 21,
+                        page: None,
+                        part: Some(2),
+                        kind: "note".into(),
+                        text: "…".into(),
+                        caption: "24 Nov".into(),
+                    }],
+                },
+                r#"{"type":"page","book":3,"page":12,"heading":"Price elasticity of demand","picture":"data:image/png;base64,AA==","parts":[{"part":1,"kind":"text","text":"When the price of a good rises…","box":[0.09,0.14,0.82,0.11],"unsure":false}],"marks":[{"mark":21,"part":2,"kind":"note","text":"…","caption":"24 Nov"}]}"#,
+            ),
+            (
+                ToClient::At { book: 3, page: 12, part: 2, mode: Mode::Read, upto: Some(61), ms: Some(2400) },
+                r#"{"type":"at","book":3,"page":12,"part":2,"mode":"read","upto":61,"ms":2400}"#,
+            ),
+            (
+                ToClient::At { book: 3, page: 14, part: 2, mode: Mode::Teach, upto: None, ms: None },
+                r#"{"type":"at","book":3,"page":14,"part":2,"mode":"teach"}"#,
+            ),
+            (
+                ToClient::FromPage { book: 3, cites: vec![Cite { page: 14, part: 2 }] },
+                r#"{"type":"from_page","book":3,"cites":[{"page":14,"part":2}]}"#,
+            ),
+            (
+                ToClient::Found {
+                    text: "elasticity".into(),
+                    hits: vec![Hit { book: 3, page: 12, part: 2, words: "…the measure of that response…".into() }],
+                },
+                r#"{"type":"found","text":"elasticity","hits":[{"book":3,"page":12,"part":2,"words":"…the measure of that response…"}]}"#,
+            ),
+            (
+                card(
+                    Shows::Quiz {
+                        book: 3,
+                        item: 40,
+                        question: "A 10% price rise cuts sales by 5%. What is the elasticity?".into(),
+                        options: vec!["2".into(), "0.5".into(), "5".into()],
+                        n: 3,
+                        of: 5,
+                        right: Some(1),
+                        page: Some(12),
+                        part: Some(3),
+                    },
+                    "Quiz",
+                    "Pages 9 to 14",
+                    None,
+                    None,
+                ),
+                r#"{"type":"show","kind":"quiz","book":3,"item":40,"question":"A 10% price rise cuts sales by 5%. What is the elasticity?","options":["2","0.5","5"],"n":3,"of":5,"right":1,"page":12,"part":3,"title":"Quiz","caption":"Pages 9 to 14"}"#,
+            ),
+            (
+                card(
+                    Shows::Flashcard {
+                        book: 3,
+                        item: 41,
+                        front: "Inelastic demand".into(),
+                        back: "Buyers hardly respond to a change in price.".into(),
+                        n: 4,
+                        of: 18,
+                        page: 12,
+                    },
+                    "Cards",
+                    "",
+                    None,
+                    None,
+                ),
+                r#"{"type":"show","kind":"flashcard","book":3,"item":41,"front":"Inelastic demand","back":"Buyers hardly respond to a change in price.","n":4,"of":18,"page":12,"title":"Cards","caption":""}"#,
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
@@ -539,13 +968,52 @@ mod tests {
             (r#"{"type":"sleep"}"#, FromClient::Sleep),
             (r#"{"type":"mute"}"#, FromClient::Mute),
             (r#"{"type":"unmute"}"#, FromClient::Unmute),
+            (r#"{"type":"chatty","on":true}"#, FromClient::Chatty { on: true }),
+            (r#"{"type":"chatty","on":false}"#, FromClient::Chatty { on: false }),
             (r#"{"type":"settings"}"#, FromClient::Settings),
             (r#"{"type":"set","name":"keep_speech","value":false}"#, FromClient::Set(Setting::KeepSpeech(false))),
             (r#"{"type":"set","name":"keep_speech_for","value":"my_voice"}"#, FromClient::Set(Setting::KeepSpeechFor(KeepFor::MyVoice))),
             (r#"{"type":"forget","what":"speech"}"#, FromClient::Forget { what: Forgets::Speech }),
-            (r#"{"type":"phones","on":true}"#, FromClient::Phones { on: true }),
-            (r#"{"type":"pair_code"}"#, FromClient::PairCode),
-            (r#"{"type":"unpair","id":"a1b2c3"}"#, FromClient::Unpair { id: "a1b2c3".into() }),
+            (r#"{"type":"words"}"#, FromClient::Words),
+            (r#"{"type":"forget_word","word":"Zuri"}"#, FromClient::ForgetWord { word: "Zuri".into() }),
+            (r#"{"type":"library"}"#, FromClient::Library),
+            (r#"{"type":"add","path":"/Users/a/lecture4.pdf"}"#, FromClient::Add { path: "/Users/a/lecture4.pdf".into() }),
+            (r#"{"type":"open_book","book":3,"page":12}"#, FromClient::OpenBook { book: 3, page: Some(12) }),
+            (r#"{"type":"open_book","book":3}"#, FromClient::OpenBook { book: 3, page: None }),
+            (
+                r#"{"type":"read","book":3,"mode":"teach","page":14,"part":2}"#,
+                FromClient::Read { book: 3, mode: Mode::Teach, page: Some(14), part: Some(2) },
+            ),
+            (
+                r#"{"type":"mark","book":3,"page":12,"part":2,"kind":"highlight","from":0,"to":74}"#,
+                FromClient::Mark { book: 3, page: 12, part: Some(2), kind: "highlight".into(), from: Some(0), to: Some(74), text: None },
+            ),
+            (
+                r#"{"type":"mark","book":3,"page":12,"part":2,"kind":"note","text":"learn the formula"}"#,
+                FromClient::Mark {
+                    book: 3,
+                    page: 12,
+                    part: Some(2),
+                    kind: "note".into(),
+                    from: None,
+                    to: None,
+                    text: Some("learn the formula".into()),
+                },
+            ),
+            (r#"{"type":"unmark","mark":21}"#, FromClient::Unmark { mark: 21 }),
+            (
+                r#"{"type":"file","book":3,"folder":"Microeconomics","tags":["exam in June"]}"#,
+                FromClient::File { book: 3, folder: Some("Microeconomics".into()), tags: vec!["exam in June".into()] },
+            ),
+            (r#"{"type":"remove_book","book":3}"#, FromClient::RemoveBook { book: 3 }),
+            (
+                r#"{"type":"study","book":3,"kind":"quiz","from":9,"to":14}"#,
+                FromClient::Study { book: 3, kind: "quiz".into(), from: Some(9), to: Some(14) },
+            ),
+            (r#"{"type":"answer","item":40,"choice":1}"#, FromClient::Answer { item: 40, choice: 1 }),
+            (r#"{"type":"find","text":"elasticity","book":3}"#, FromClient::Find { text: "elasticity".into(), book: Some(3) }),
+            (r#"{"type":"close_book","book":3}"#, FromClient::CloseBook { book: 3 }),
+            (r#"{"type":"hear","mark":21}"#, FromClient::Hear { mark: 21 }),
         ];
         for (json, message) in from_client {
             assert_eq!(serde_json::from_str::<FromClient>(json).unwrap(), message);

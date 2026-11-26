@@ -12,10 +12,12 @@ use crate::audio::speakers;
 use crate::memory::recall::{self, as_document, pieces, unit};
 use crate::memory::speech;
 pub use crate::memory::store::PROFILE;
+use crate::memory::words as taught_words;
 use crate::talk::chatty;
 use ukoo_core::Message;
 use ukoo_core::contract::{FORMER_NAMES, NAME};
 use ukoo_core::skills::{Lasts, Skill};
+use ukoo_core::words::put_back;
 
 use crate::memory::store::{EMBEDDER, MemoryId, Speaker, Store, Turn};
 use crate::memory::when;
@@ -194,11 +196,13 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
     let total = found.len();
     // A line that made a rule Fren keeps to while they talked stays the rule it made then.
     let (told, now) = (store.rules_told(id)?, Timestamp::now().as_second());
+    // Words people taught go into the facts as taught: the transcript may be older than the lesson.
+    let taught = taught_words::taught(store)?;
     let kept: Vec<(WrittenFact, i64, Option<i64>)> = found
         .into_iter()
         .filter_map(|mut fact| {
             let at = evidence_at(&fact.evidence, &person)?;
-            fact.text = keep_said_dates(fact.text.trim(), &said);
+            fact.text = put_back(&keep_said_dates(fact.text.trim(), &said), &taught, &taught_words::everyday);
             if !is_preference(&fact.kind, &fact.text) {
                 fact.kind = "fact".to_string();
             }

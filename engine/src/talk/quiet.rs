@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use ukoo_core::Message;
 use ukoo_core::contract;
 use ukoo_core::flourish;
+use ukoo_core::lookup as found;
 use ukoo_core::manners::{giving_room, said_in, says_again, spoken};
 use ukoo_core::numbers::{Given, makes_up};
 use ukoo_core::research::{self, Raised, Reading};
@@ -24,8 +25,10 @@ use crate::talk::aloud::Saved;
 use crate::talk::chat::{Parts, Seen, profile};
 use crate::talk::chatty::{self, Topic};
 use crate::talk::coach::{self, Due, Room};
+use crate::talk::lookup;
 use crate::talk::reply::{read_ahead, say_line};
 use crate::talk::screen::clock;
+use crate::talk::topics::{self, Manner, Pick};
 
 /// What chatty mode's line after a quiet spell came to.
 pub(super) enum Going {
@@ -35,25 +38,33 @@ pub(super) enum Going {
     Interrupted,
 }
 
-/// Chatty mode's line once a quiet spell follows Fren's: the Mind carries on what they were talking about, or else a
-/// topic from memory. Like any line Fren starts, it's kept once someone answers it.
-pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, interrupted: impl Fn() -> bool) -> Result<Going> {
+/// Chatty mode's line once a quiet spell follows Fren's: the Mind carries on what they were talking about, or else
+/// something new to talk about. `fresh` after a line nobody answered: more on that would go unanswered too, so it goes
+/// straight to something new. Like any line Fren starts, it's kept once someone answers it.
+pub(super) async fn keep_going(
+    parts: Parts<'_>,
+    seen: &mut Seen,
+    asked: bool,
+    fresh: bool,
+    interrupted: impl Fn() -> bool,
+) -> Result<Going> {
     let Parts { store, ollama, mind, screen, .. } = parts;
     let now = Zoned::now();
     let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
     let history = &contract::history(&seen.messages);
     // A line of its own, not an answer: nothing of theirs to leave out.
-    let carried = mind.keep_going(ollama, &system, history, asked).await?.map(|line| spoken(&line, "", false, &said_in(history)));
+    let carried = if fresh { None } else { mind.keep_going(ollama, &system, history, asked).await? };
+    let carried = carried.map(|line| spoken(&line, "", false, &said_in(history)));
     let numbers = given(&system, history);
     let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line) && !makes_up(line, &numbers)) {
         Some(line) => line,
-        // A topic from memory is the owner's, so none while others are here.
+        // What Fren knows is the owner's, so nothing from it while others are here.
         None if seen.in_company => return Ok(Going::Nothing),
         None => {
             if std::env::var_os("UKOO_TRACE").is_some() {
-                screen.note("trace: nothing more on that, so a topic from memory");
+                screen.note("trace: nothing more on that, so something new");
             }
-            match raise_topic(parts, &system, &now, &mut seen.reading).await? {
+            match raise_topic(parts, &system, &now, seen).await? {
                 Some(line) => line,
                 None => return Ok(Going::Nothing),
             }
@@ -66,38 +77,94 @@ pub(super) async fn keep_going(parts: Parts<'_>, seen: &mut Seen, asked: bool, i
     Ok(Going::Said(line))
 }
 
-/// A topic from memory to change the subject to: a fact the Mind puts into a question, a story read lately that it
-/// tells, or one of chatty mode's questions, marked so it isn't raised again. None when there's nothing left to raise.
-async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned, riding: &mut Option<Raised>) -> Result<Option<String>> {
-    let Parts { store, ollama, mind, screen, .. } = parts;
+/// Something new to talk about, in the Mind's words or Fren's own: the first of `topics::picks` that comes to a line,
+/// marked so it isn't raised again. None when there's nothing left to raise.
+async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned, seen: &mut Seen) -> Result<Option<String>> {
+    let Parts { store, screen, .. } = parts;
     let at = now.timestamp().as_second();
+    let trace = std::env::var_os("UKOO_TRACE").is_some();
     if store.rules_for_today(at)? {
-        if std::env::var_os("UKOO_TRACE").is_some() {
+        if trace {
             screen.note("trace: a rule for today is on, so nothing from memory");
         }
         return Ok(None);
     }
-    match chatty::pick_with(waiting(store, at)?, &store.facts_to_raise(at - chatty::NOT_AGAIN)?, &questions_asked(store)?, now, roll()) {
-        Some(Topic::Reading(reading)) => {
+    let facts = store.facts_to_raise(at - chatty::NOT_AGAIN)?;
+    for pick in topics::picks(waiting(store, at)?, &facts, &questions_asked(store)?, now, roll(), seen.raised) {
+        let kind = pick.kind();
+        if trace {
+            screen.note(&format!("trace: trying {kind:?}"));
+        }
+        if let Some(line) = say(parts, system, at, pick, &mut seen.reading).await? {
+            seen.raised = Some(kind);
+            return Ok(Some(line));
+        }
+    }
+    Ok(None)
+}
+
+/// A pick put into a line and marked as raised; none when it came to nothing, so the next pick gets its try.
+async fn say(parts: Parts<'_>, system: &str, at: i64, pick: Pick, riding: &mut Option<Raised>) -> Result<Option<String>> {
+    let Parts { store, ollama, mind, .. } = parts;
+    Ok(match pick {
+        Pick::Reading(reading) => {
             let Some(line) = mind.after_quiet(ollama, system, &[], research::bring_up(&reading)).await? else {
                 return Ok(None);
             };
             store.told(reading.id, at)?;
             *riding = Some(Raised::new(&reading));
-            Ok(Some(flourish::words(&line)))
+            Some(flourish::words(&line))
         }
-        Some(Topic::Fact { id, text }) => {
+        Pick::Fact { id, text } => {
             let line = mind.bring_up(ollama, system, &text).await?;
             store.mark_raised(id, at)?;
-            Ok(Some(flourish::words(&line)))
+            Some(flourish::words(&line))
         }
-        Some(Topic::Question(question)) => {
+        Pick::CheckIn { id, text } => {
+            let line = mind.check_in(ollama, system, &text).await?;
+            store.mark_raised(id, at)?;
+            Some(flourish::words(&line))
+        }
+        Pick::LookUp { manner, id, about } => {
+            let Some((line, raised)) = look_into(parts, system, manner, &about).await? else {
+                return Ok(None);
+            };
+            store.mark_raised(id, at)?;
+            *riding = Some(raised);
+            Some(line)
+        }
+        Pick::Question(question) => {
             store.set_setting(&chatty::asked_setting(question), &at.to_string())?;
-            Ok(Some(chatty::QUESTIONS[question].to_string()))
+            Some(chatty::QUESTIONS[question].to_string())
         }
-        // Chatty mode's picks never hold these.
-        Some(Topic::Plan { .. } | Topic::Unfinished(_)) | None => Ok(None),
-    }
+    })
+}
+
+/// Looks up something about a subject the Mind draws from `about`, a fact Fren knows, and puts it into a line: an offer
+/// in Fren's own words, or the Mind telling it. With what rides with the next turns, so a "yes" gets what was found.
+/// None when the fact names no subject fit to send out, or nothing came back. Only the subject leaves the computer.
+async fn look_into(parts: Parts<'_>, system: &str, manner: Manner, about: &str) -> Result<Option<(String, Raised)>> {
+    let Parts { store, ollama, mind, lookups, screen, .. } = parts;
+    let owner = store.setting(chatty::OWNER_NAME)?;
+    let Some(subject) = mind.subject(ollama, system, about).await?.and_then(|named| topics::subject(&named, about, owner.as_deref()))
+    else {
+        return Ok(None);
+    };
+    let (query, sources) = manner.query(&subject);
+    let Some(found) = lookup::found(lookups, screen, &query, sources).await else {
+        return Ok(None);
+    };
+    Ok(Some(match manner.asks(&subject) {
+        Some(line) => {
+            let note = found::offered(&query, &found);
+            (line, Raised::looked_up(&query, found, note))
+        }
+        None => {
+            let line = flourish::words(&mind.tell(ollama, system, &found::did_you_know(&query, &found)).await?);
+            let note = found::riding(&query, &found);
+            (line, Raised::looked_up(&query, found, note))
+        }
+    }))
 }
 
 /// The newest story read lately and not told yet.

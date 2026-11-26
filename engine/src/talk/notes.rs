@@ -1,5 +1,6 @@
 //! What goes to the Mind with someone's words: the memories recalled for them, and the engine's notes under them. An
-//! opening, a lookup, research mode, the coach, chatty mode, the time, the music and a fresh look each decide their own.
+//! opening, a lookup, research mode, the coach, a plan, a report, chatty mode, the time, the music and a fresh look each
+//! decide their own.
 
 use anyhow::Result;
 use jiff::Zoned;
@@ -15,12 +16,15 @@ use crate::memory::plans::{NewPlan, Plan, State};
 use crate::memory::store::Store;
 use crate::memory::{recall, research};
 use crate::mind;
+use crate::talk::advice;
 use crate::talk::aloud::Riding;
 use crate::talk::chat::{Parts, Seen};
 use crate::talk::chatty;
 use crate::talk::coach::{self, Answer, Caught, Correction, Table};
-use crate::talk::lookup::{look_up, read_on};
+use crate::talk::library;
+use crate::talk::lookup::{look_up, pointed_back, read_on};
 use crate::talk::quiet::opening_topic;
+use crate::talk::report;
 
 /// What they said this turn, as the notes under their words need it.
 pub(super) struct Words<'a> {
@@ -48,6 +52,8 @@ pub(super) struct Under {
     pub(super) offered: Option<String>,
     /// They asked to look something up: the note on what was found, which the reply answers from.
     pub(super) looked_up: Option<String>,
+    /// What that lookup found.
+    pub(super) found: Option<lookup::Found>,
     /// They asked for a plan, so the one the reply lays out is kept and shown.
     pub(super) planned: bool,
     /// They wanted smaller steps for a step of the plan on the page: the plan and the step, from 1, the reply's go under.
@@ -99,11 +105,10 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     if let Some(done) = heard.as_ref().and_then(|heard| heard.done.as_deref()) {
         screen.note(done);
     }
-    let looked = match looking {
+    let mut looked = match looking {
         Some(asked) => Some(look_up(store, lookups, screen, asked, conversation).await?),
         None => None,
     };
-    let looked_up = looked.as_ref().map(|looked| looked.note.clone());
     let free = topic.is_none() && heard.is_none() && looked.is_none() && coached.is_none();
     // Wanting more guidance with a step of the plan on the page, they get its smaller steps: a step stays one line until
     // they ask.
@@ -112,11 +117,30 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         let step = smaller::asked(said, &doc.plan.steps, doc.next())?;
         Some((doc.id, step, steps::when(&doc.plan.steps[step - 1]).0))
     });
+    // Asked for a report, or adding to one that waits, Fren says it's on it, and the engine reads up and writes it when
+    // the talk pauses: left to the Mind, the 4B said "Got it. I'll create a DIY report" and nothing came.
+    // Asked to see one again, it's shown.
+    let reported = if free && smaller.is_none() {
+        match seen.reports.heard(said, conversation, || pointed_back(store, conversation).ok().flatten()) {
+            Some(note) => Some(note),
+            None => report::again(parts, seen, said)?,
+        }
+    } else {
+        None
+    };
+    let report_riding = seen.reports.riding();
     // Asked to lay out a plan, Fren writes it now: left to the Mind, the 4B said it could and asked what they wanted.
-    let plan = free && smaller.is_none() && steps::asked(said, &said_last(&seen.messages));
+    let plan = free && smaller.is_none() && reported.is_none() && steps::asked(said, &said_last(&seen.messages));
     // Asked for more, Fren says more: told only "longer when asked", the 4B said its short answer again. Just after a
     // lookup or a story it told, it reads on in the page the lookup or story came from.
-    let more = topic.is_none() && heard.is_none() && looked.is_none() && !plan && contract::wants_more(said);
+    let more = topic.is_none() && heard.is_none() && looked.is_none() && !plan && reported.is_none() && contract::wants_more(said);
+    // Asked what to do, Fren looks up what others did first: from memory, a small Mind says what anyone would. A name
+    // the pages spell another way isn't taken for a mishearing: the search was the Mind's words, not theirs.
+    let advising = free && !plan && !more && smaller.is_none() && reported.is_none();
+    let advised = if advising { advice::looked_up(parts, seen, said).await? } else { None };
+    let unasked = advised.is_some();
+    looked = looked.or(advised);
+    let looked_up = looked.as_ref().map(|looked| looked.note.clone());
     let reading_on = match seen.reading.as_ref().filter(|raised| more && raised.just_told()) {
         Some(raised) => Some(read_on(lookups, screen, raised, &said_last(&seen.messages)).await),
         None => None,
@@ -143,10 +167,19 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         && reminders.is_none()
         && !more
         && !plan
-        && smaller.is_none())
+        && smaller.is_none()
+        && reported.is_none())
     .then(|| chatty::note(chatty, &seen.messages, said))
     .flatten();
     let time = contract::about_time(said).then(|| contract::time_note(now));
+    // With a document open, the parts of it that may answer them go under their words.
+    let document = match library::note(parts, seen, said).await {
+        Ok(note) => note,
+        Err(e) => {
+            screen.note(&format!("Couldn't search the open document: {e:#}"));
+            None
+        }
+    };
     // Asked about the music, Fren says what it hears: the sound model reads the room's last 10 s, and only then.
     let music_note = match room.filter(|_| music::about(said)) {
         Some(room) => match room.music_note(&crate::models_folder()).await {
@@ -172,11 +205,14 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         riding,
         reading_on.map(|read| read.unwrap_or_else(|shut| shut)),
         read,
+        document,
         coached,
         reminders,
         more_note,
         plan_note,
         smaller_note,
+        reported,
+        report_riding,
         note.map(str::to_string),
     ]
     .into_iter()
@@ -193,11 +229,14 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     if let Some(raised) = heard.and_then(|heard| heard.raised) {
         seen.reading = Some(raised);
     }
-    if let Some(found) = looked.and_then(|looked| looked.riding) {
-        seen.reading = Some(found);
-    }
+    let found = looked.and_then(|looked| looked.riding).map(|riding| {
+        let found = riding.found().cloned();
+        seen.reading = Some(riding);
+        found
+    });
+    let found = found.flatten().filter(|_| !unasked);
     let smaller = smaller.map(|(doc, step, _)| (doc, step));
-    Ok(Under { recall, notes, follows, offered, looked_up, planned: plan, smaller })
+    Ok(Under { recall, notes, follows, offered, looked_up, found, planned: plan, smaller })
 }
 
 /// What the coach makes of their words: an answer to a plan Fren just brought up, a change to one just set, the time
@@ -406,6 +445,55 @@ mod tests {
         }
     }
 
+    /// Talks that end on an ask for a plan: each thing they said and Fren's answer, then the ask.
+    const PLAN_ASKS: [(&[(&str, &str)], &str); 5] = [
+        (
+            &[(
+                "I want to build software for a self-driving car, and test it in a simulator first.",
+                "Smart order: crashes in a simulator are free. CARLA gives you roads, traffic and weather to test against.",
+            )],
+            "Can you create a plan for me so we can work through it step by step?",
+        ),
+        (
+            &[("I'm starting guitar from zero.", "Your fingertips will hurt for two weeks, then they won't. Everyone quits in week two.")],
+            "Make me a plan with milestones for the next three months.",
+        ),
+        (
+            &[(
+                "I signed up for a half marathon in April.",
+                "Five months is enough if you build up slowly. Most first-timers get hurt doing too much in the first month.",
+            )],
+            "Give me a training roadmap.",
+        ),
+        (
+            &[
+                (
+                    "I want to open a small bakery.",
+                    "Start smaller than a shop: a market stall tells you what sells before you sign a lease.",
+                ),
+                (
+                    "So can you help me create a project plan and timeline for it?",
+                    "Absolutely, I can help you create a project plan with timelines and milestones.",
+                ),
+            ],
+            "Okay, please do.",
+        ),
+        (
+            &[("I'm moving to Berlin next year for work.", "Good city to be broke in, terrible city to find a flat in.")],
+            "Break it down into steps for me.",
+        ),
+    ];
+
+    /// What the Mind reads before a talk's ask: the system prompt, then each thing they said and Fren's answer.
+    fn talked(system: &str, before: &[(&str, &str)]) -> Vec<Message> {
+        let mut history = vec![Message::system(system.to_string())];
+        for (theirs, say) in before {
+            history.push(Message::user(message(theirs, &[], None)));
+            history.push(Message::assistant(serde_json::json!({ "say": say, "do": [] }).to_string()));
+        }
+        history
+    }
+
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored makes_the_plan_when_asked --nocapture: asked to lay out a
     /// plan, each ask three times without the note and three times with it, as Fren sends it now (contract v2.36): how
     /// many replies lay out four steps or more, how many ask something instead, how many stop at "Here's the plan:", and
@@ -413,45 +501,15 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn makes_the_plan_when_asked() {
-        let car: &[(&str, &str)] = &[(
-            "I want to build software for a self-driving car, and test it in a simulator first.",
-            "Smart order: crashes in a simulator are free. CARLA gives you roads, traffic and weather to test against.",
-        )];
-        let guitar: &[(&str, &str)] =
-            &[("I'm starting guitar from zero.", "Your fingertips will hurt for two weeks, then they won't. Everyone quits in week two.")];
-        let race: &[(&str, &str)] = &[(
-            "I signed up for a half marathon in April.",
-            "Five months is enough if you build up slowly. Most first-timers get hurt doing too much in the first month.",
-        )];
-        let bakery: &[(&str, &str)] = &[
-            ("I want to open a small bakery.", "Start smaller than a shop: a market stall tells you what sells before you sign a lease."),
-            (
-                "So can you help me create a project plan and timeline for it?",
-                "Absolutely, I can help you create a project plan with timelines and milestones.",
-            ),
-        ];
-        let moving: &[(&str, &str)] =
-            &[("I'm moving to Berlin next year for work.", "Good city to be broke in, terrible city to find a flat in.")];
-        let asks = [
-            (car, "Can you create a plan for me so we can work through it step by step?"),
-            (guitar, "Make me a plan with milestones for the next three months."),
-            (race, "Give me a training roadmap."),
-            (bakery, "Okay, please do."),
-            (moving, "Break it down into steps for me."),
-        ];
         let ollama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (mut words, mut laid_out, mut asked_instead, mut stopped) = ([Vec::new(), Vec::new()], [0, 0], [0, 0], [0, 0]);
-        for (before, said) in asks {
+        for (before, said) in PLAN_ASKS {
             let last = before.last().map_or("", |(_, say)| *say);
             assert!(steps::asked(said, last), "{said}");
-            let mut history = vec![Message::system(system.clone())];
-            for (theirs, say) in before {
-                history.push(Message::user(message(theirs, &[], None)));
-                history.push(Message::assistant(serde_json::json!({ "say": say, "do": [] }).to_string()));
-            }
+            let history = talked(&system, before);
             for (i, note) in [None, Some(steps::NOTE)].into_iter().enumerate() {
                 for _ in 0..3 {
                     let mut messages = history.clone();
@@ -478,6 +536,82 @@ mod tests {
                 words[i][words[i].len() / 2]
             );
         }
+    }
+
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored names_each_plan --nocapture: a plan laid out for each talk
+    /// above, and for two whose subject came turns before the ask, three times each as Fren writes it, then titled in a
+    /// request of its own (contract v2.45): how many titles name what the plan is for, and how long titling takes. Cut
+    /// from the words before step 1, a talk's plan (26 Nov), opened "Here's a plan:", was titled "Plan".
+    #[tokio::test]
+    #[ignore]
+    async fn names_each_plan() {
+        let earlier: [(&[(&str, &str)], &str); 2] = [
+            (
+                &[(
+                    "Look up a DIY tech project I could try.",
+                    "You could build a DIY Tesla coil: a few parts, and it throws sparks you can see.",
+                )],
+                "Is it cheap? How much do I need to know? Can you just make a plan for how I'd get that done?",
+            ),
+            (
+                &[
+                    ("I've been thinking about starting a podcast.", "About what? A podcast lives or dies on one clear topic."),
+                    (
+                        "Football tactics, for people who watch but don't get them.",
+                        "Good niche: plenty of fans watch every week without knowing why a team presses.",
+                    ),
+                ],
+                "Alright, make me a plan.",
+            ),
+        ];
+        // What each talk's plan is for: a title naming it holds one of these.
+        let subjects: [&[&str]; 7] = [
+            &["self-driving", "autonomous", "car", "driving"],
+            &["guitar"],
+            &["marathon", "running", "race"],
+            &["bakery", "baking"],
+            &["berlin", "move", "moving", "relocat"],
+            &["tesla", "coil"],
+            &["podcast"],
+        ];
+        let ollama = Client::for_evals();
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        let (mut plans, mut titled, mut named, mut words, mut took) = (0, 0, 0, Vec::new(), Vec::new());
+        for ((before, said), subject) in PLAN_ASKS.into_iter().chain(earlier).zip(subjects) {
+            let last = before.last().map_or("", |(_, say)| *say);
+            assert!(steps::asked(said, last), "{said}");
+            let history = talked(&system, before);
+            let names = |title: &str| subject.iter().any(|word| title.to_lowercase().contains(word));
+            for _ in 0..3 {
+                let mut messages = history.clone();
+                messages.push(Message::user(message(said, &[], Some(steps::NOTE))));
+                let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                if steps::laid_out(&say).is_none() {
+                    println!("  {said:?}: not laid out | {say}");
+                    continue;
+                }
+                let started = Instant::now();
+                let written = mind.title(&ollama, &steps::title_talk(&contract::history(&history), said, &say)).await.unwrap();
+                took.push(started.elapsed());
+                let title = written.as_deref().and_then(steps::title);
+                plans += 1;
+                titled += usize::from(title.is_some());
+                named += usize::from(title.as_deref().is_some_and(names));
+                words.extend(title.as_deref().map(|title| title.split_whitespace().count()));
+                println!("  {said:?}: {written:?} -> {title:?} | {say}");
+            }
+        }
+        words.sort_unstable();
+        took.sort_unstable();
+        println!(
+            "{model}: {plans} plans laid out; {titled} titled, {named} by what they're for; {} words a title, {} ms to write one \
+             (median)",
+            words.get(words.len() / 2).copied().unwrap_or_default(),
+            took.get(took.len() / 2).map_or(0, |took| took.as_millis())
+        );
+        assert!(named * 10 >= plans * 9, "too few plans titled by what they're for: {named} of {plans}");
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored breaks_a_step_down_when_asked --nocapture: asked for smaller

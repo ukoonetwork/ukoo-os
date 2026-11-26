@@ -1,6 +1,7 @@
 //! Fren's voice: Kokoro through sherpa-onnx, spoken clause by clause while the Mind is still writing.
 
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, mpsc};
@@ -13,10 +14,11 @@ use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 use ukoo_core::flourish::Flourish;
 use ukoo_core::skills::Speed;
+use ukoo_core::words;
 
-use crate::audio::clauses::{at_dashes, for_kokoro, speakable};
+use crate::audio::clauses::{at_dashes, dash_ends, for_kokoro, speakable};
 use crate::audio::sounds;
-use crate::audio::voices::{Voice, starts_at};
+use crate::audio::voices::{Voice, starts_at, voiced};
 
 // Kokoro's pace at each step from normal, -3 to 3; normal, 0.9, is a little under Kokoro's own, which people found
 // fast. Measured on three lines (16 Nov), each step changes how long they take by about 10 to 20%, where Kokoro's own
@@ -62,12 +64,30 @@ pub(crate) const OPENERS: &[&str] = &[
     "Sure thing.",
 ];
 
+/// Where the face page shows what a sound says: which of its replies, and the character (Unicode code point) of that
+/// reply its words end at, so the page can light them as they're said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub reply: u64,
+    pub upto: usize,
+}
+
+/// A clause for the voice, and where the page shows it, if it does.
+type Words = (String, Option<Shown>);
+
+/// A sound of a reply the page shows has started: how far its words go there, and how long its voice lasts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub shown: Shown,
+    pub ms: u64,
+}
+
 /// What the voice thread turns into sound, in order: words for Kokoro, or a tone that's ready to play.
 enum Sound {
-    Words(String),
+    Words(String, Option<Shown>),
     /// Words said louder, to get someone's attention.
-    Loud(String),
-    Tone(Vec<f32>),
+    Loud(String, Option<Shown>),
+    Tone(Vec<f32>, Option<Shown>),
 }
 
 pub struct Mouth {
@@ -110,11 +130,13 @@ struct Shared {
     /// How fast it speaks, in steps from the normal pace.
     pace: AtomicI8,
     voice: Mutex<Voice>,
+    /// Words taught how they're said, and how: it reads Zuri as "zoo-ree".
+    said: Mutex<Vec<(String, String)>>,
     /// How loud it plays, 0 to 1, as f32 bits.
     volume: AtomicU32,
-    /// What's been handed to the voice thread and isn't queued yet, in order: a clause, or nothing for a tone. A
-    /// change of pace or voice makes these again.
-    waiting: Mutex<VecDeque<Option<String>>>,
+    /// What's been handed to the voice thread and isn't queued yet, in order: a clause and where the page shows it, or
+    /// nothing for a tone. A change of pace or voice makes these again.
+    waiting: Mutex<VecDeque<Option<Words>>>,
     /// Times the speaker's next piece came later than the last one ended (the Mac was too busy), and times it played
     /// silence because the sound's lock was held.
     late: AtomicU64,
@@ -143,6 +165,7 @@ impl Shared {
             hushed: Notify::new(),
             pace: AtomicI8::new(0),
             voice: Mutex::new(voice),
+            said: Mutex::new(Vec::new()),
             volume: AtomicU32::new(1.0_f32.to_bits()),
             waiting: Mutex::new(VecDeque::new()),
             late: AtomicU64::new(0),
@@ -152,19 +175,43 @@ impl Shared {
 }
 
 /// Since the last mark: how many samples were queued, and where each clause starts in them, so a stop knows what was
-/// actually said.
+/// actually said; and where the voice of each sound the page shows starts, so the page lights its words in time.
 #[derive(Default)]
 struct Marks {
     queued: u64,
-    clauses: Vec<(u64, String)>,
+    clauses: Vec<(u64, String, Option<Shown>)>,
+    lit: Vec<Lit>,
+    /// How many of `lit` have been read out to the page.
+    told: usize,
+}
+
+/// A sound the page shows: where it starts, where its voice starts and how long that lasts, in samples.
+struct Lit {
+    from: u64,
+    at: u64,
+    length: u64,
+    shown: Shown,
 }
 
 impl Marks {
-    fn add(&mut self, length: usize, clause: Option<String>) {
+    /// Queues a sound of `length` samples: a clause's, or a tone's when there's none. `voice` is where in it the voice is.
+    fn add(&mut self, length: usize, clause: Option<String>, shown: Option<Shown>, voice: Range<usize>) {
+        if let Some(shown) = shown {
+            let at = self.queued + voice.start as u64;
+            self.lit.push(Lit { from: self.queued, at, length: voice.len() as u64, shown });
+        }
         if let Some(clause) = clause {
-            self.clauses.push((self.queued, clause));
+            self.clauses.push((self.queued, clause, shown));
         }
         self.queued += length as u64;
+    }
+
+    /// The newest sound the page shows whose voice had started once `played` samples had, and that the page hasn't been
+    /// told of: the ones before it are said already.
+    fn reading(&mut self, played: u64) -> Option<&Lit> {
+        let started = self.lit.iter().rposition(|lit| lit.at <= played).filter(|&last| last >= self.told)?;
+        self.told = started + 1;
+        self.lit.get(started)
     }
 
     /// The clauses that had started once `played` samples had.
@@ -174,22 +221,24 @@ impl Marks {
 
     /// The last `n` of them.
     fn started(&self, n: usize, played: u64) -> String {
-        let started: Vec<&str> = self.clauses.iter().filter(|(at, _)| *at < played).map(|(_, clause)| clause.as_str()).collect();
+        let started: Vec<&str> = self.clauses.iter().filter(|(at, ..)| *at < played).map(|(_, clause, _)| clause.as_str()).collect();
         started[started.len().saturating_sub(n)..].join(" ")
     }
 
     /// Takes out the clauses that hadn't started once `played` samples had: where the first began, and them.
-    fn unstarted(&mut self, played: u64) -> Option<(u64, Vec<String>)> {
-        let first = self.clauses.iter().position(|(at, _)| *at >= played)?;
+    fn unstarted(&mut self, played: u64) -> Option<(u64, Vec<Words>)> {
+        let first = self.clauses.iter().position(|(at, ..)| *at >= played)?;
         let at = self.clauses[first].0;
         self.queued = at;
-        Some((at, self.clauses.drain(first..).map(|(_, clause)| clause).collect()))
+        self.lit.retain(|lit| lit.from < at);
+        self.told = self.told.min(self.lit.len());
+        Some((at, self.clauses.drain(first..).map(|(_, clause, shown)| (clause, shown)).collect()))
     }
 }
 
-/// Queues a clause's sound behind what's waiting, a piece at a time.
-fn queue(shared: &Shared, marks: &mut Marks, samples: &[f32], clause: Option<String>) {
-    marks.add(samples.len(), clause);
+/// Queues a sound behind what's waiting, a piece at a time: a clause's, or a tone's when there's none.
+fn queue(shared: &Shared, marks: &mut Marks, samples: &[f32], clause: Option<String>, shown: Option<Shown>) {
+    marks.add(samples.len(), clause, shown, voiced(samples));
     for piece in samples.chunks(PIECE) {
         let mut audio = shared.audio.lock().unwrap();
         audio.extend(piece);
@@ -220,7 +269,7 @@ impl Mouth {
         // Half a minute of speech, so queuing a clause rarely has to grow it while the speaker waits.
         shared.audio.lock().unwrap().reserve(rate as usize * 30);
 
-        let dir = models.join("tts/kokoro-multi-lang-v1_0");
+        let dir = models.join(KOKORO);
         let (words, clauses) = mpsc::channel::<(u64, Sound)>();
         let (loaded, ready) = mpsc::channel();
         let making = shared.clone();
@@ -251,15 +300,17 @@ impl Mouth {
             let mut kept: HashMap<(String, i8, Voice), Vec<f32>> = HashMap::new();
             let mut make = |clause: &str, pace: i8| {
                 let voice = *making.voice.lock().unwrap();
-                if let Some(samples) = kept.get(&(clause.to_string(), pace, voice)) {
+                // Kept by the words as said, so one taught how it's said since isn't played the old way.
+                let said = words::said_as(clause, &making.said.lock().unwrap());
+                if let Some(samples) = kept.get(&(said.clone(), pace, voice)) {
                     return Some(samples.clone());
                 }
                 let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
                 let samples = kokoro
-                    .generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>)
+                    .generate_with_config(&for_kokoro(&said), &settings, None::<fn(&[f32], f32) -> bool>)
                     .map(|audio| to_speaker(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause)))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
-                    kept.insert((clause.to_string(), pace, voice), samples.clone());
+                    kept.insert((said, pace, voice), samples.clone());
                 }
                 Some(samples)
             };
@@ -283,14 +334,14 @@ impl Mouth {
                 };
                 let current = || making.generation.load(Ordering::SeqCst) == generation;
                 let (loud, sound) = match sound {
-                    Sound::Loud(clause) => (true, Sound::Words(clause)),
+                    Sound::Loud(clause, shown) => (true, Sound::Words(clause, shown)),
                     sound => (false, sound),
                 };
-                let (samples, clause) = match sound {
-                    _ if !current() => (None, None),
-                    Sound::Loud(_) => unreachable!("taken out above"),
-                    Sound::Tone(samples) => (Some(samples), None),
-                    Sound::Words(clause) => (make(&clause, making.pace.load(Ordering::SeqCst)), Some(clause)),
+                let (samples, clause, shown) = match sound {
+                    _ if !current() => (None, None, None),
+                    Sound::Loud(..) => unreachable!("taken out above"),
+                    Sound::Tone(samples, shown) => (Some(samples), None, shown),
+                    Sound::Words(clause, shown) => (make(&clause, making.pace.load(Ordering::SeqCst)), Some(clause), shown),
                 };
                 // Under the marks' lock, so a stop can't let stale words through, and so a change of pace or voice finds each
                 // clause either queued or waiting, never both or neither.
@@ -303,7 +354,7 @@ impl Mouth {
                         let from = starts_at(&samples, rate);
                         samples.drain(..from);
                     }
-                    queue(&making, &mut marks, &if loud { louder(samples) } else { samples }, clause);
+                    queue(&making, &mut marks, &if loud { louder(samples) } else { samples }, clause, shown);
                 }
                 making.waiting.lock().unwrap().pop_front();
                 drop(marks);
@@ -314,28 +365,36 @@ impl Mouth {
         Ok(Mouth { words, shared, rate })
     }
 
-    /// Speaks a clause once the ones before it are done.
-    pub fn say(&self, clause: &str) {
-        self.speak(clause, false);
+    /// From now on says each word as taught: `words` holds each, and how it's said.
+    pub fn say_as(&self, words: Vec<(String, String)>) {
+        *self.shared.said.lock().unwrap() = words;
     }
 
-    /// Speaks a clause louder, to get someone's attention.
-    pub fn say_loud(&self, clause: &str) {
-        self.speak(clause, true);
+    /// Speaks a clause once the ones before it are done.
+    pub fn say(&self, clause: &str) {
+        self.speak(clause, false, None);
+    }
+
+    /// Speaks a clause the face page shows, as `shown` says where, so the page lights its words as they're said; `loud`
+    /// to get someone's attention.
+    pub fn say_shown(&self, clause: &str, shown: Shown, loud: bool) {
+        self.speak(clause, loud, Some(shown));
     }
 
     /// A clause's words, with a pause and a bip where a dash parts them; like a laugh, a change of pace leaves them out.
-    fn speak(&self, clause: &str, loud: bool) {
+    fn speak(&self, clause: &str, loud: bool, shown: Option<Shown>) {
         if self.shared.stopped.load(Ordering::SeqCst) {
             return;
         }
+        let ends = shown.map(|shown| dash_ends(clause, shown.upto)).unwrap_or_default();
         let clause = speakable(clause);
         for (n, words) in at_dashes(&clause).into_iter().enumerate() {
             if n > 0 {
                 self.play(sounds::dash(self.rate));
             }
-            let words = words.to_string();
-            self.send(if loud { Sound::Loud(words) } else { Sound::Words(words) });
+            let (words, shown) =
+                (words.to_string(), shown.map(|shown| Shown { upto: ends.get(n).copied().unwrap_or(shown.upto), ..shown }));
+            self.send(if loud { Sound::Loud(words, shown) } else { Sound::Words(words, shown) });
         }
     }
 
@@ -354,19 +413,20 @@ impl Mouth {
         self.play(sounds::alarm(self.rate));
     }
 
-    /// A laugh or a sigh, in its turn with the words; not after a stop.
-    pub fn flourish(&self, flourish: Flourish) {
+    /// A laugh or a sigh, in its turn with the words; not after a stop. `shown` is where the page shows it.
+    pub fn flourish(&self, flourish: Flourish, shown: Option<Shown>) {
         if !self.shared.stopped.load(Ordering::SeqCst) {
-            self.play(match flourish {
+            let sound = match flourish {
                 Flourish::Laugh => sounds::laugh(self.rate),
                 Flourish::Sigh => sounds::sigh(self.rate),
-            });
+            };
+            self.send(Sound::Tone(sound, shown));
         }
     }
 
     /// Tones wait their turn like words, so the soft tone after "Okay, I'll leave you to it" comes after it.
     fn play(&self, samples: Vec<f32>) {
-        self.send(Sound::Tone(samples));
+        self.send(Sound::Tone(samples, None));
     }
 
     fn send(&self, sound: Sound) {
@@ -376,8 +436,8 @@ impl Mouth {
         // Under the lock, so the waiting list keeps the channel's order.
         let mut waiting = self.shared.waiting.lock().unwrap();
         waiting.push_back(match &sound {
-            Sound::Words(clause) | Sound::Loud(clause) => Some(clause.clone()),
-            Sound::Tone(_) => None,
+            Sound::Words(clause, shown) | Sound::Loud(clause, shown) => Some((clause.clone(), *shown)),
+            Sound::Tone(..) => None,
         });
         self.shared.making.fetch_add(1, Ordering::SeqCst);
         self.words.send((self.shared.generation.load(Ordering::SeqCst), sound)).ok();
@@ -416,7 +476,7 @@ impl Mouth {
     /// Hands the voice thread again what of the reply hasn't started playing, so it's made at the pace and in the voice
     /// set now.
     fn make_again(&self) {
-        let again: Vec<String> = {
+        let again: Vec<Words> = {
             let mut marks = self.shared.marks.lock().unwrap();
             // What's still waiting is dropped by the voice thread when it comes to it, and made again below.
             self.shared.generation.fetch_add(1, Ordering::SeqCst);
@@ -435,8 +495,8 @@ impl Mouth {
             again.extend(waiting.iter().flatten().cloned());
             again
         };
-        for clause in again {
-            self.send(Sound::Words(clause));
+        for (clause, shown) in again {
+            self.send(Sound::Words(clause, shown));
         }
     }
 
@@ -513,6 +573,13 @@ impl Mouth {
     /// What Fren is saying now: the last two clauses that started playing.
     pub fn saying(&self) -> String {
         self.shared.marks.lock().unwrap().started(2, self.shared.played.load(Ordering::SeqCst))
+    }
+
+    /// A sound of a reply the page shows whose voice has started since this was last asked, once.
+    pub fn reading(&self) -> Option<Reading> {
+        let mut marks = self.shared.marks.lock().unwrap();
+        let lit = marks.reading(self.shared.played.load(Ordering::SeqCst))?;
+        Some(Reading { shown: lit.shown, ms: lit.length * 1000 / u64::from(self.rate) })
     }
 
     /// Starts a new reply: whatever is left of the last one is dropped, so replies never queue up behind each other.
@@ -680,6 +747,11 @@ pub(crate) fn speed_at(pace: i8) -> f32 {
     PACES[(pace.clamp(-STEPS, STEPS) + STEPS) as usize]
 }
 
+/// Where Kokoro is in the models folder.
+pub(crate) const KOKORO: &str = "tts/kokoro-multi-lang-v1_0";
+/// Kokoro's English words and how each is said: the words Fren's voice knows.
+pub(crate) const LEXICON: &str = "lexicon-us-en.txt";
+
 /// Kokoro from `dir`, on `threads` CPU threads.
 pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts> {
     let path = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
@@ -690,7 +762,7 @@ pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts
                 voices: path("voices.bin"),
                 tokens: path("tokens.txt"),
                 data_dir: path("espeak-ng-data"),
-                lexicon: path("lexicon-us-en.txt"),
+                lexicon: path(LEXICON),
                 ..Default::default()
             },
             num_threads: threads,
@@ -707,16 +779,45 @@ mod tests {
     #[test]
     fn a_stop_keeps_the_clauses_that_had_started() {
         let mut marks = Marks::default();
-        marks.add(3, Some("First.".to_string()));
-        marks.add(2, None);
-        marks.add(3, Some("Second.".to_string()));
-        marks.add(3, Some("Third.".to_string()));
+        marks.add(3, Some("First.".to_string()), None, 0..3);
+        marks.add(2, None, None, 0..2);
+        marks.add(3, Some("Second.".to_string()), None, 0..3);
+        marks.add(3, Some("Third.".to_string()), None, 0..3);
         assert_eq!(marks.said(0), "");
         assert_eq!(marks.said(6), "First. Second.");
         assert_eq!(marks.started(1, 6), "Second.");
-        assert_eq!(marks.unstarted(6), Some((8, vec!["Third.".to_string()])), "what's left of the second keeps playing");
+        assert_eq!(marks.unstarted(6), Some((8, vec![("Third.".to_string(), None)])), "what's left of the second keeps playing");
         assert_eq!((marks.queued, marks.said(6).as_str()), (8, "First. Second."));
         assert_eq!(marks.unstarted(8), None);
+    }
+
+    #[test]
+    fn the_page_hears_of_each_shown_sound_as_its_voice_starts() {
+        let shown = |upto| Some(Shown { reply: 1, upto });
+        let mut marks = Marks::default();
+        marks.add(1_000, Some("Hot and dry,".to_string()), shown(12), 200..900);
+        marks.add(500, None, None, 0..500);
+        marks.add(2_000, Some("about thirty-one degrees.".to_string()), shown(38), 100..1_900);
+        marks.add(800, Some("Bye.".to_string()), shown(43), 0..800);
+        let told = |marks: &mut Marks, played| marks.reading(played).map(|lit| (lit.shown.upto, lit.length));
+        assert_eq!(told(&mut marks, 150), None, "Kokoro's silence before the voice");
+        assert_eq!(told(&mut marks, 200), Some((12, 700)));
+        assert_eq!(told(&mut marks, 1_400), None, "told once; the bip between isn't shown");
+        assert_eq!(told(&mut marks, 1_600), Some((38, 1_800)));
+        assert_eq!(told(&mut marks, 4_000), Some((43, 800)), "only the newest of what started since");
+        assert_eq!(told(&mut marks, 4_300), None);
+    }
+
+    #[test]
+    fn sounds_made_again_are_told_again() {
+        let shown = |upto| Some(Shown { reply: 1, upto });
+        let mut marks = Marks::default();
+        marks.add(1_000, Some("First,".to_string()), shown(6), 0..1_000);
+        marks.add(1_000, Some("then second.".to_string()), shown(19), 0..1_000);
+        assert_eq!(marks.reading(500).map(|lit| lit.shown.upto), Some(6));
+        assert_eq!(marks.unstarted(500), Some((1_000, vec![("then second.".to_string(), shown(19))])), "made again at a new pace");
+        marks.add(1_200, Some("then second.".to_string()), shown(19), 0..1_200);
+        assert_eq!(marks.reading(1_000).map(|lit| (lit.shown.upto, lit.length)), Some((19, 1_200)));
     }
 
     #[test]
@@ -732,7 +833,7 @@ mod tests {
     fn queues_a_long_clause_a_piece_at_a_time() {
         let shared = Shared::new(Voice::default());
         let mut marks = Marks::default();
-        queue(&shared, &mut marks, &vec![0.1; PIECE * 2 + 5], Some("A long one.".to_string()));
+        queue(&shared, &mut marks, &vec![0.1; PIECE * 2 + 5], Some("A long one.".to_string()), None);
         assert_eq!(shared.audio.lock().unwrap().len(), PIECE * 2 + 5);
         assert_eq!(shared.unplayed.load(Ordering::SeqCst), PIECE * 2 + 5, "busy() sees it without the lock");
         assert_eq!((marks.queued, marks.clauses[0].0), ((PIECE * 2 + 5) as u64, 0));

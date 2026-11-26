@@ -6,6 +6,7 @@ use std::ops::Range;
 use serde_json::Value;
 
 use crate::Message;
+use crate::advice;
 use crate::text::{self, Word};
 
 /// Under their words when they ask for a plan: written now, numbered so the engine can keep it in view, and in one
@@ -105,7 +106,7 @@ pub fn asked(said: &str, last: &str) -> bool {
 }
 
 // Steps counted in words, by the 4B as often as in numbers: "First, … Second, …" and "Step one: … Step two: …".
-pub(crate) const ORDINALS: &[&str] = &["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+pub const ORDINALS: &[&str] = &["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 pub(crate) const NUMBERS: &[&str] = &["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 /// How many steps a line counts off in order: "1." or "1)", "Step 1:", "First," or "Step one:" on. 0 when it counts none.
@@ -138,7 +139,7 @@ fn counts(token: &str, next: usize) -> bool {
         || (named(NUMBERS) && marked(&[':']))
 }
 
-/// A plan as Fren laid it out: what it's for, its steps, and what it said after them.
+/// A plan as Fren laid it out: its title, its steps, and what it said after them.
 #[derive(Debug, PartialEq)]
 pub struct LaidOut {
     pub topic: String,
@@ -147,7 +148,7 @@ pub struct LaidOut {
 }
 
 /// The plan in a reply, split at its steps' numbers; none with fewer than three steps. The last step is its first
-/// sentence, since the guess the note asks for comes after it.
+/// sentence, since the guess the note asks for comes after it. It's titled "Plan" until the Mind titles it (`TITLE`).
 pub fn laid_out(say: &str) -> Option<LaidOut> {
     let marks = markers(say);
     if marks.len() < FEWEST {
@@ -157,7 +158,7 @@ pub fn laid_out(say: &str) -> Option<LaidOut> {
     let mut steps: Vec<String> = marks.windows(2).map(|pair| tidy(&say[pair[0].end..pair[1].start])).collect();
     let (last, after) = first_sentence(&say[marks[marks.len() - 1].end..]);
     steps.push(tidy(last));
-    Some(LaidOut { topic: topic(&say[..marks[0].start]), steps, after: after.trim().to_string() })
+    Some(LaidOut { topic: UNNAMED.into(), steps, after: after.trim().to_string() })
 }
 
 // Words a step's time starts with: "by the end of next week", "within two weeks", "in March".
@@ -289,60 +290,35 @@ fn label(phrase: &str) -> String {
     capital(&words.join(" "))
 }
 
-// What a plan is called in the words before its steps: "a project plan for your bakery".
-const CALLED: &[&str] = &["plan", "roadmap", "timeline", "guide", "breakdown", "approach", "schedule", "steps"];
-// Words that end the name of what it's for: "your bakery involves…", "opening a bakery, broken into steps".
-const VERBS: &[&str] = &["is", "are", "involves", "means", "starts", "begins", "requires", "takes", "needs", "will", "should", "can"];
-const NAME_ENDS: &[&str] = &["broken", "with", "that", "which", "starting", "so", "and", "where", "in", "by"];
-// Words before a name that say nothing of it: "Sure. Here's a plan…".
-const LEAD_INS: &[&str] = &["sure", "thing", "okay", "ok", "here's", "here", "this", "let's", "so", "great", "for", "a", "an", "the"];
-// Words a name doesn't end on, once cut to its most words.
-const TRAILING: &[&str] = &["a", "an", "the", "in", "for", "of", "to", "and", "with", "on", "at", "your", "my"];
-const MOST_NAME: usize = 8;
-// The name of a plan that names nothing.
-const UNNAMED: &str = "Plan";
+/// The title of a plan nothing titled.
+pub const UNNAMED: &str = "Plan";
 
-/// What a plan is for, from the words before its first step: "Project plan for opening a small bakery:" is "Opening a
-/// small bakery", "Here's a three-month guitar plan:" is "Three-month guitar plan", and "A half marathon is 13.1 miles,
-/// so…" is "Half marathon".
-fn topic(intro: &str) -> String {
-    let sentences: Vec<Vec<Word>> =
-        intro.split_inclusive(['.', '!', '?', ':']).map(text::words).filter(|words| !words.is_empty()).collect();
-    let for_what = |words: &[Word]| {
-        words.windows(2).position(|pair| CALLED.contains(&pair[0].lower.as_str()) && ["for", "to", "on"].contains(&pair[1].lower.as_str()))
-    };
-    let Some(words) = sentences.iter().find(|words| for_what(words).is_some()).or(sentences.first()) else {
-        return UNNAMED.into();
-    };
-    let up_to = |from: usize, ends: &dyn Fn(&Word) -> bool| -> Vec<&Word> {
-        let mut name = Vec::new();
-        for word in &words[from.min(words.len())..] {
-            if ends(word) {
-                break;
-            }
-            name.push(word);
-            if word.ends_clause {
-                break;
-            }
-        }
-        name
-    };
-    let ending = |word: &Word| VERBS.contains(&word.lower.as_str()) || NAME_ENDS.contains(&word.lower.as_str());
-    let name = if let Some(at) = for_what(words) {
-        up_to(at + 2, &ending)
-    } else if let Some(verb) = words.iter().position(|word| VERBS.contains(&word.lower.as_str())).filter(|&at| at > 0) {
-        words[..verb].iter().collect()
-    } else if let Some(called) = words.iter().position(|word| CALLED.contains(&word.lower.as_str())) {
-        words[..=called].iter().collect()
-    } else {
-        up_to(0, &|_| false)
-    };
-    let mut name: Vec<&Word> = name.into_iter().skip_while(|word| LEAD_INS.contains(&word.lower.as_str())).take(MOST_NAME).collect();
-    while name.last().is_some_and(|word| TRAILING.contains(&word.lower.as_str())) {
-        name.pop();
-    }
-    let named = name.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
-    if named.is_empty() || CALLED.contains(&named.to_lowercase().as_str()) { UNNAMED.into() } else { capital(&named) }
+/// What the Mind reads to title a plan, in a request of its own: cut from the words before step 1, a plan Fren opened
+/// "Here's a plan:" was titled "Plan".
+pub const TITLE: &str = "Someone asked a friend for a plan, and the friend wrote it. Give the plan a title: what it's for, in \
+two to six words, the way a document's title says it. Name the thing itself, what they're making, learning or getting ready \
+for; never only \"Plan\". No full stop. Reply with JSON: {\"title\": \"...\"}";
+
+/// What a plan's title is written from: the talk it came from, as an advice search reads it, then the plan.
+pub fn title_talk(history: &[Message], said: &str, plan: &str) -> String {
+    format!("{}\n\nThe plan: {plan}", advice::talk(history, said))
+}
+
+// Words before a title that leave it naming nothing: "Your plan".
+const OWNERS: &[&str] = &["a", "an", "the", "your", "my", "our", "this"];
+// A title past this many words is a sentence.
+const MOST_TITLE: usize = 8;
+
+/// The title the Mind wrote, tidied: quotes and a closing stop off, its first letter a capital. None when it's empty, runs
+/// past eight words, opens "Here's", or names only a plan ("Your plan", "Steps").
+pub fn title(written: &str) -> Option<String> {
+    let title = written.trim().trim_matches(['"', '\'', '“', '”', '‘', '’']).trim().trim_end_matches(['.', '!', ':', ';', ',']).trim();
+    let words: Vec<String> = title.split_whitespace().map(str::to_lowercase).collect();
+    let named: Vec<&str> = words.iter().map(String::as_str).skip_while(|word| OWNERS.contains(word)).collect();
+    let lower = title.to_lowercase();
+    let lead_in = lower.starts_with("here's ") || lower.starts_with("here is ");
+    let fits = !named.is_empty() && words.len() <= MOST_TITLE && !lead_in && !PLANS.contains(&named.join(" ").as_str());
+    fits.then(|| capital(title))
 }
 
 /// A text's first sentence and the rest: one ends at ".", "!" or "?" before a capital, so "e.g. urban" and "13.1 miles"
@@ -568,13 +544,13 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_split_into_its_name_steps_and_guess() {
+    fn a_plan_is_split_into_its_steps_and_guess() {
         let plan = laid_out(
             "Project plan for opening a small bakery: 1. Secure a location within the next two weeks. 2. Finalize the license \
              by the end of the month. 3. Launch with a soft opening by the sixth week. I'm guessing the soft opening matters most.",
         )
         .unwrap();
-        assert_eq!(plan.topic, "Opening a small bakery");
+        assert_eq!(plan.topic, UNNAMED, "titled by the Mind, not by its opening");
         assert_eq!(
             plan.steps,
             [
@@ -586,7 +562,6 @@ mod tests {
         assert_eq!(plan.after, "I'm guessing the soft opening matters most.");
         let worded =
             laid_out("First, define the goals. Second, pick a simulator, e.g. CARLA. Third, test it in 13.1 km of roads.").unwrap();
-        assert_eq!(worded.topic, "Plan");
         assert_eq!(worded.steps, ["Define the goals.", "Pick a simulator, e.g. CARLA.", "Test it in 13.1 km of roads."]);
         let stepped = laid_out("Step 1: Read the docs. Step 2: Install it. Step 3: Run the demo.").unwrap();
         assert_eq!(stepped.steps, ["Read the docs.", "Install it.", "Run the demo."]);
@@ -594,28 +569,34 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_is_named_from_the_words_before_it() {
-        // Openings UFren 0.1 wrote under the note (24 Nov).
-        for (intro, name) in [
-            ("Project plan for opening a small bakery:", "Opening a small bakery"),
-            ("Creating a project plan for your bakery involves setting clear goals, identifying key tasks.", "Your bakery"),
-            ("Sure thing. Here's a project plan for your bakery, broken into steps with estimated timelines.", "Your bakery"),
-            ("Let's build a project plan for your small bakery, starting with the essentials.", "Your small bakery"),
-            ("Here's a three-month guitar plan:", "Three-month guitar plan"),
-            ("Moving to Berlin for work is a big step, and here's how to break it down:", "Moving to Berlin for work"),
-            ("A half marathon is 13.1 miles, so you need to build endurance gradually.", "Half marathon"),
-            ("Opening a small bakery starts with a business plan, which includes a market analysis.", "Opening a small bakery"),
-            ("Building software for a self-driving car in a simulator is a great plan.", "Building software for a self-driving car"),
-            (
-                "Here's a plan for building software for a self-driving car, tested in a simulator first.",
-                "Building software for a self-driving car",
-            ),
-            ("For your bakery:", "Your bakery"),
-            ("Here's a plan:", "Plan"),
-            ("", "Plan"),
+    fn a_title_written_is_tidied_or_turned_down() {
+        for (written, tidied) in [
+            ("DIY Tesla coil", Some("DIY Tesla coil")),
+            ("\"Opening a small bakery.\"", Some("Opening a small bakery")),
+            ("half marathon training", Some("Half marathon training")),
+            ("Three-month guitar plan", Some("Three-month guitar plan")),
+            ("Your Plan", None),
+            ("Steps", None),
+            ("", None),
+            ("Here's a plan for your bakery", None),
+            ("Here is the plan", None),
+            ("A plan to open a small bakery in town with a stall first", None),
         ] {
-            assert_eq!(topic(intro), name, "{intro}");
+            assert_eq!(title(written), tidied.map(String::from), "{written}");
         }
+    }
+
+    #[test]
+    fn a_title_is_written_from_the_talk_and_the_plan() {
+        let history = [
+            Message::user("Look up a DIY project I could try.\n[reply in English]".into()),
+            Message::assistant(serde_json::json!({ "say": "You could build a Tesla coil.", "do": [] }).to_string()),
+        ];
+        assert_eq!(
+            title_talk(&history, "Can you make a plan for that?", "Here's a plan: 1. Get wire. 2. Wind it. 3. Test it."),
+            "Earlier:\nThey: Look up a DIY project I could try.\nFriend: You could build a Tesla coil.\n\nThey ask now: Can you make a \
+             plan for that?\n\nThe plan: Here's a plan: 1. Get wire. 2. Wind it. 3. Test it."
+        );
     }
 
     #[test]

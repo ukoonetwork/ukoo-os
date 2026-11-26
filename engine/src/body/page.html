@@ -23,6 +23,7 @@
     --disp: "Archivo", "Helvetica Neue", Arial, sans-serif;
     --mono: "Martian Mono", ui-monospace, Menlo, monospace;
     --gutter: clamp(16px, 2.4vw, 28px);
+    --big: clamp(21px, 2.3vw + 4px, 30px);
     --drawer: 420px;
     --top: 52px;
   }
@@ -59,7 +60,7 @@
   body.muted #mute { background: var(--bone); color: var(--onbone); font-weight: 600; }
   body.muted .face { opacity: .35; }
 
-  /* The stage: the face centred and large, what was heard under it, then the reply in big type. */
+  /* The stage: the face centred and large, and the latest exchange under it. */
   .stage { position: absolute; left: 0; top: 0; bottom: 0; right: 0; display: flex; flex-direction: column; align-items: center;
     justify-content: center; padding: var(--top) var(--gutter) calc(118px + env(safe-area-inset-bottom)); transition: right .35s cubic-bezier(.2, .7, .2, 1);
     container-type: inline-size; container-name: stage; }
@@ -67,13 +68,28 @@
     transition: opacity .4s;
     -webkit-mask-image: radial-gradient(closest-side, #000 25%, transparent); mask-image: radial-gradient(closest-side, #000 25%, transparent); }
   .face canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .captions { width: min(640px, 100%); min-height: 8.5em; margin-top: 18px; display: flex; flex-direction: column; align-items: center; transition: opacity .8s; }
-  .captions.stale { opacity: .38; }
-  .said { display: flex; align-items: baseline; justify-content: center; gap: 10px; max-width: 100%; font-size: 14px; color: var(--text2); text-align: left; }
-  .said[hidden] { display: none; }
-  .said #heard { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .chip { flex: none; font-size: 8px; padding: 3px 7px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--cardline); color: var(--text2); }
-  .cap { margin: 14px 0 0; text-align: center; font-size: clamp(21px, 2.3vw + 4px, 30px); line-height: 1.22; font-weight: 500; text-wrap: balance; }
+  .captions { width: min(640px, 100%); min-height: 8.5em; margin-top: 18px; display: flex; flex-direction: column; align-items: center; }
+  /* The latest exchange: two labelled lines, the speaker's label lit. */
+  .turns { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 20px; text-align: center; }
+  .turn { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 100%; }
+  .turn .who { font-size: 8px; padding: 3px 7px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--cardline); color: var(--text2); }
+  .turn.lit .who { color: var(--bone); box-shadow: inset 0 0 0 1px rgba(230, 220, 200, .4); }
+  .turn p { margin: 0; max-width: 100%; text-wrap: balance; overflow-wrap: anywhere; }
+  .turn.small p { font-size: 16px; line-height: 1.4; color: var(--text2); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .turn.big p { font-size: var(--big); line-height: 1.22; font-weight: 500; }
+  #you.big p { color: var(--bone); }
+  #you.live p::after { content: ""; display: inline-block; width: 2px; height: .9em; margin-left: 4px; background: var(--bone); vertical-align: -.13em; }
+  .lyrics { max-width: 100%; }
+  /* A long reply keeps the line being said in view, like lyrics. */
+  #fren.reading .lyrics { max-height: calc(4 * 1.22 * var(--big)); overflow: hidden; scroll-behavior: smooth; }
+  #fren.above .lyrics { -webkit-mask-image: linear-gradient(transparent, #000 1em); mask-image: linear-gradient(transparent, #000 1em); }
+  #fren.below .lyrics { -webkit-mask-image: linear-gradient(#000 calc(100% - 1em), transparent); mask-image: linear-gradient(#000 calc(100% - 1em), transparent); }
+  #fren.above.below .lyrics { -webkit-mask-image: linear-gradient(transparent, #000 1em, #000 calc(100% - 1em), transparent);
+    mask-image: linear-gradient(transparent, #000 1em, #000 calc(100% - 1em), transparent); }
+  /* The pill's margin takes back its padding, so the line never moves as it goes from word to word. */
+  .now { background: rgba(230, 220, 200, .17); border-radius: 9px; padding: 0 .14em; margin: 0 -.14em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  .ahead { color: rgba(243, 238, 229, .28); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .hint { margin: 10px 0 0; min-height: 1.4em; font-size: 13px; color: var(--text2); text-align: center; }
   #progress { width: 180px; height: 2px; margin-top: 10px; border-radius: 2px; background: var(--line); overflow: hidden; }
   #progress i { display: block; width: 0; height: 100%; background: var(--bone); transition: width 1s linear; }
@@ -115,8 +131,8 @@
   .ideas ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
   /* A plan: a checklist with how far along it is, the next step lit, and when each falls; then the line after it and
      its exports. Its name is the card's title. */
-  /* The plan is on its card, so the big caption, which held all of it as it was written, makes way. */
-  .stage.showing-plan .captions { visibility: hidden; }
+  /* A plan or a report is on its card, so the big caption, which held all of it as it was written, makes way. */
+  .stage.showing-doc .captions { visibility: hidden; }
   .card-body.plan { display: block; place-items: normal; overflow-y: auto; padding: 8px 24px 16px; background: transparent; scrollbar-width: thin; }
   .plan .progress { display: flex; align-items: center; gap: 12px; margin: 2px 2px 12px; }
   .plan .progress .mono { font-size: 9px; color: var(--text2); white-space: nowrap; }
@@ -154,6 +170,21 @@
   .plan .when { flex: none; font: 500 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text2); white-space: nowrap; }
   .plan li.next > .row .when { color: var(--amber); }
   .plan .after { margin: 16px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
+  /* A report: its sections, each point marked with the page it came from, linked; then the pages, what was searched for,
+     and its exports. Its title is the card's. */
+  .card-body.report { display: block; place-items: normal; overflow-y: auto; padding: 4px 26px 18px; background: transparent; scrollbar-width: thin; }
+  .report section { margin: 0 0 18px; }
+  .report h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--bone); }
+  .report .lead { margin: 0 0 8px; font-size: 14.5px; line-height: 1.5; }
+  .report ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
+  .report li { font-size: 13.5px; line-height: 1.5; }
+  .report li::marker { color: var(--text2); }
+  .report sup a { margin-left: 3px; font: 500 8.5px var(--mono); color: var(--amber); text-decoration: none; }
+  .report sup a:hover { text-decoration: underline; }
+  .report .sources { margin: 0; padding: 14px 0 0 18px; border-top: .5px solid var(--line); display: grid; gap: 4px; font-size: 12px; color: var(--text2); }
+  .report .sources li { font-size: 12px; }
+  .report .sources a { color: var(--text); }
+  .report .looked { margin: 10px 0 0; font-size: 11px; line-height: 1.5; color: var(--text2); }
   .exports { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: .5px solid var(--line); }
   .exports button { height: 30px; padding: 0 13px; border-radius: 15px; font-size: 9px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16); }
   .exports button:hover { background: var(--fill); }
@@ -206,6 +237,7 @@
   .m p { margin: 6px 0 0; max-width: 92%; padding: 9px 14px; border-radius: 18px 18px 18px 6px; font-size: 14px; line-height: 1.42;
     white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
   .m.you p { border-radius: 18px 18px 6px 18px; background: var(--bone); color: var(--onbone); box-shadow: none; }
+  .m .heard { margin: 4px 6px 0; font-size: 9px; color: var(--text2); text-transform: none; }
   /* A sketch stays on Fren's line it came with, to open again. */
   .att { margin-top: 8px; display: flex; align-items: center; gap: 12px; max-width: 100%; border-radius: 16px; padding: 8px 16px 8px 8px;
     background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); text-align: left; }
@@ -247,27 +279,6 @@
     box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12); }
   .vseg button:hover { background: var(--fill); }
   .vseg button[aria-pressed="true"] { background: var(--text); color: var(--onbone); font-weight: 600; }
-
-  /* Phones: on the Mac, the address and code a phone pairs with, and the phones paired; on a phone, where it types the code. */
-  .wide { width: 100%; height: 36px; margin-top: 12px; border-radius: 10px; background: var(--bone); color: var(--onbone); font-size: 13px; font-weight: 600; }
-  .wide.quiet { background: var(--fill); color: var(--text); font-weight: 500; }
-  .addr { margin: 4px 2px 0; font-size: 12px; letter-spacing: .04em; text-transform: none; color: var(--text); overflow-wrap: anywhere; user-select: all; }
-  .code { margin: 2px 2px 0; font-size: 40px; font-weight: 700; letter-spacing: .12em; }
-  .phone-list { list-style: none; margin: 0; padding: 0; }
-  .phone-list li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-top: .5px solid var(--line); }
-  .phone-list li:first-child { border-top: 0; }
-  .phone-list span { flex: 1; }
-  .phone-list small { display: block; color: var(--text2); font-size: 11px; }
-  .phone-list button { padding: 5px 10px; border-radius: 8px; background: var(--fill); font-size: 12px; }
-  body.on-phone #phones-toggle { display: none; }
-  .pairing { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(11, 10, 9, .86); }
-  .pair-card { width: min(340px, 100%); padding: 22px 20px 18px; border-radius: 22px; }
-  .pair-card b { font-size: 22px; font-weight: 650; }
-  .pair-card p { margin: 8px 0 0; color: var(--text2); font-size: 13.5px; line-height: 1.4; }
-  .pair-card input { width: 100%; margin-top: 16px; height: 56px; border-radius: 12px; border: 0; background: var(--fill2); color: var(--text);
-    font: 600 28px var(--mono); letter-spacing: .3em; text-align: center; }
-  .pair-card input:focus { outline: 1.5px solid rgba(230, 220, 200, .55); }
-  .pair-card .pair-err { color: var(--amber); min-height: 1.4em; }
   .vseg .i { width: 10px; height: 10px; fill: currentColor; stroke: none; }
   .slide { display: flex; align-items: center; gap: 10px; }
   .slide .i { width: 15px; height: 15px; color: var(--text2); }
@@ -319,8 +330,162 @@
   .pill { padding: 6px 12px; border-radius: 14px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 12.5px; }
   .pill:hover:not(:disabled) { background: var(--fill2); }
   .pill.red { color: var(--red); }
+  .words { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 3px; }
+  .words li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 6px 6px 12px; border-radius: 9px; background: var(--fill); }
+  .words li span { min-width: 0; overflow-wrap: anywhere; }
+  .words b { font-weight: 600; }
+  .words small { margin-left: 8px; font-size: 11.5px; color: var(--text2); }
+  .words .x { flex: none; width: 26px; height: 26px; border-radius: 13px; font-size: 16px; color: var(--text2); }
+  .words .x:hover:not(:disabled) { background: var(--fill2); color: var(--text); }
+  .words .none { padding: 2px 0 0; background: none; color: var(--text2); }
   .sheet button:disabled { opacity: .45; }
   .sheet button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
+
+  /* The Library: a shelf, a reader and a notebook over the stage (LIBRARY.md, section 13). */
+  .lib { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; background: var(--bg); border-top: .5px solid var(--line); }
+  body.lib-open .lib { display: grid; }
+  body.lib-open .stage, body.lib-open .dockwrap { visibility: hidden; }
+  .lib[data-view="shelf"] { grid-template-columns: 240px 1fr; }
+  .lib[data-view="reader"] { grid-template-columns: 210px 1fr 340px; }
+  .lib[data-view="notebook"] { grid-template-columns: 250px 1fr 340px; }
+  .lib > * { min-height: 0; }
+  .lib .lside, .lib .lmain, .lib .lright { overflow-y: auto; scrollbar-width: thin; }
+  .lib .lside { padding: 16px 12px; border-right: .5px solid var(--line); }
+  .lib .lright { border-left: .5px solid var(--line); display: flex; flex-direction: column; }
+  .lib .llab { color: var(--text2); margin: 18px 8px 8px; font-size: 8.5px; }
+  .lib .lrow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 8px; border-radius: 9px; font-size: 13px; text-align: left; }
+  .lib .lrow:hover { background: var(--fill); }
+  .lib .lrow[aria-pressed="true"] { background: var(--sel); color: var(--bone); }
+  .lib .lrow .n { margin-left: auto; color: var(--text2); font-size: 11.5px; }
+  .lib .sq { width: 13px; height: 13px; border-radius: 4px; flex: none; }
+  .lib [data-colour="1"] { --k: #f0b46a; } .lib [data-colour="2"] { --k: #7fc8a9; } .lib [data-colour="3"] { --k: #8fb2f0; }
+  .lib [data-colour="4"] { --k: #e58fb0; } .lib [data-colour="5"] { --k: #c3a6f2; } .lib [data-colour="0"] { --k: #b9ae98; }
+  .lib .sq { background: var(--k); }
+  .lib .lsearch { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 17px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .lsearch input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
+  .lib .tag { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 12px; margin: 0 4px 6px 0; font-size: 11.5px; color: var(--text2); background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .tag[aria-pressed="true"] { color: var(--onbone); background: var(--bone); box-shadow: none; }
+  .lib .lmain { padding: 22px 28px 40px; }
+  .lib .lpill { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 16px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+  .lib .lpill:hover { background: var(--fill2); }
+  .lib .lpill.bone { background: var(--bone); color: var(--onbone); box-shadow: none; }
+  .lib .lpill.red { color: var(--red); }
+  .lib .bar { height: 3px; border-radius: 2px; background: var(--fill2); overflow: hidden; }
+  .lib .bar i { display: block; height: 100%; background: var(--amber); border-radius: 2px; }
+  .lib .now { display: flex; gap: 20px; align-items: center; padding: 16px; margin-bottom: 22px; border-radius: 18px; background: linear-gradient(100deg, rgba(240, 180, 106, .12), rgba(240, 180, 106, .02) 60%), var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .now h3 { font: 600 21px/1.15 var(--disp); font-stretch: 116%; letter-spacing: -.03em; margin: 6px 0; }
+  .lib .now p { margin: 0 0 12px; color: var(--text2); }
+  .lib .now .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .lib .sech { display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; }
+  .lib .sech b { font: 600 15px var(--disp); font-stretch: 112%; }
+  .lib .sech span { color: var(--text2); font-size: 12px; }
+  .lib .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; }
+  .lib .cover { position: relative; aspect-ratio: 3 / 4; width: 100%; border-radius: 6px 12px 12px 6px; padding: 14px 12px 12px 18px; display: flex; flex-direction: column; text-align: left;
+    background: #efe7d6; color: #1b1813; box-shadow: 0 14px 26px -14px #000; overflow: hidden; }
+  .lib .cover::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--k); }
+  .lib .cover .kind { align-self: flex-start; font: 500 7.5px var(--mono); letter-spacing: .12em; padding: 3px 6px; border-radius: 4px; background: var(--k); color: #1b1813; text-transform: uppercase; }
+  .lib .cover b { font: 600 15px/1.15 var(--disp); font-stretch: 112%; letter-spacing: -.02em; margin-top: 10px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
+  .lib .cover .lines { margin-top: auto; display: grid; gap: 5px; opacity: .22; } .lib .cover .lines i { height: 3px; background: #1b1813; border-radius: 2px; }
+  .lib .cover.sm { width: 104px; flex: none; }
+  .lib .meta { margin-top: 9px; font-size: 11.5px; color: var(--text2); display: grid; gap: 6px; }
+  .lib .meta b { color: var(--text); font-weight: 500; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lib .add { aspect-ratio: 3 / 4; border-radius: 12px; border: 1.5px dashed rgba(243, 238, 229, .22); display: grid; place-content: center; text-align: center; gap: 6px; color: var(--text2); padding: 14px; font-size: 11.5px; }
+  .lib .add b { color: var(--text); font-size: 13px; }
+  button.add { background: none; font: inherit; cursor: pointer; }
+  button.add:hover, button.add:focus-visible { border-color: rgba(243, 238, 229, .45); color: var(--text); }
+  .lib .sheet .notice { position: absolute; left: 12px; right: 12px; top: 12px; margin: 0; padding: 8px 12px; border-radius: 8px; background: rgba(27, 24, 19, .82); color: #f3eee5; font-size: 12.5px; }
+  .lib .paper .notice { padding: 8px 12px; background: rgba(217, 138, 43, .15); color: #6e5a3a; font-size: 13px; }
+  .lib .hits { display: grid; gap: 8px; margin-bottom: 22px; }
+  .lib .item { padding: 10px 12px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 12.5px; text-align: left; width: 100%; }
+  .lib .item .mono { display: flex; align-items: center; gap: 6px; color: var(--text2); margin-bottom: 5px; font-size: 8.5px; }
+  .lib .item .mono i { width: 7px; height: 7px; border-radius: 4px; }
+  .lib .item.note .mono i { background: #f0b46a; } .lib .item.highlight .mono i { background: #7fc8a9; } .lib .item.talk .mono i { background: #8fb2f0; }
+  .lib .item blockquote { margin: 0; padding-left: 10px; border-left: 3px solid #7fc8a9; font: italic 13px/1.45 "Iowan Old Style", Palatino, Georgia, serif; color: #d9d1c2; }
+  .lib .hand { font: 400 15px/1.3 Kalam, cursive; color: var(--bone); }
+  .lib .item .x { float: right; color: var(--text2); font-size: 14px; padding: 0 4px; }
+  /* The reader. */
+  .lib .toc .lrow { align-items: flex-start; padding: 6px 8px; font-size: 12.5px; line-height: 1.3; min-height: 0; }
+  .lib .toc .lrow[data-level="2"] { padding-left: 18px; color: var(--text2); }
+  .lib .toc .lrow[data-level="3"] { padding-left: 28px; color: var(--text2); font-size: 12px; }
+  .lib .lmid { position: relative; display: flex; flex-direction: column; align-items: center; padding: 20px 16px 90px; overflow-y: auto; scrollbar-width: thin; }
+  .lib .sheet { position: relative; width: min(560px, 100%); flex: none; background: #fff; border-radius: 4px; box-shadow: 0 30px 60px -30px #000; }
+  .lib .sheet img { display: block; width: 100%; border-radius: 4px; }
+  .lib .box { position: absolute; border-radius: 4px; pointer-events: none; transition: box-shadow .2s, background .2s; }
+  .lib .box.on { box-shadow: 0 0 0 2px #d98a2b; background: rgba(240, 180, 106, .12); }
+  .lib .box.cited { box-shadow: 0 0 0 2px #2d7d5f; }
+  .lib .paper { width: min(560px, 100%); flex: none; background: #efe7d6; color: #1b1813; border-radius: 4px; padding: 36px 42px; font: 15px/1.62 "Iowan Old Style", Palatino, Georgia, serif; box-shadow: 0 30px 60px -30px #000; }
+  .lib .paper h4 { font: 700 19px/1.2 "Iowan Old Style", Palatino, Georgia, serif; margin: 0 0 4px; }
+  .lib .paper p, .lib .paper figure { margin: 12px 0 0; border-radius: 4px; transition: opacity .2s; }
+  .lib .paper p.unsure { text-decoration: underline wavy rgba(217, 138, 43, .6); text-underline-offset: 4px; }
+  .lib .paper figure { padding: 10px; border: 1px solid #c9bfa9; font: italic 12px/1.5 "Iowan Old Style", Palatino, Georgia, serif; color: #6e675c; }
+  .lib .paper .said { color: #8b8374; }
+  .lib .paper .lit { background: #f6c77f; border-radius: 5px; padding: 1px 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+  .lib .paper.teach p:not(.on), .lib .paper.teach figure:not(.on), .lib .paper.teach h4 { opacity: .4; }
+  .lib .paper .on { outline: 2px solid #d98a2b; outline-offset: 6px; }
+  .lib .paper .cited { outline: 2px solid #2d7d5f; outline-offset: 6px; }
+  .lib .paper mark { background: linear-gradient(transparent 55%, rgba(127, 200, 169, .75) 55%); color: inherit; }
+  .lib .paper .empty { color: #6e675c; }
+  .lib .transport { position: sticky; bottom: 14px; margin-top: 18px; display: flex; flex-wrap: nowrap; max-width: 100%; justify-content: center; align-items: center; gap: 2px; padding: 6px 8px; border-radius: 26px;
+    background: var(--glass); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); box-shadow: 0 10px 30px rgba(0, 0, 0, .6), inset 0 0 0 .5px rgba(255, 255, 255, .14); }
+  .lib .tseg { display: flex; height: 32px; border-radius: 16px; background: var(--fill); padding: 3px; }
+  .lib .tseg button { padding: 0 12px; border-radius: 13px; font-size: 12.5px; font-weight: 500; color: var(--text2); }
+  .lib .tseg [aria-pressed="true"] { background: var(--bone); color: var(--onbone); }
+  .lib .rb { width: 34px; height: 34px; border-radius: 17px; display: grid; place-items: center; }
+  .lib .rb:hover { background: var(--fill2); }
+  .lib .rb.big { background: var(--bone); color: var(--onbone); width: 38px; height: 38px; border-radius: 19px; }
+  .lib .ttxt { font-size: 12px; color: var(--text2); padding: 0 8px; white-space: nowrap; }
+  .lib .ttxt b { color: var(--text); font-weight: 500; }
+  .lib .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+  .lib .lstate { padding: 16px 18px 4px; color: var(--amber); font-size: 8.5px; }
+  .lib .lpane { padding: 8px 18px; }
+  .lib .lpane h3 { margin: 10px 0 8px; font-size: 8.5px; color: var(--text2); }
+  .lib .lpane .item + .item { margin-top: 8px; }
+  .lib .cite { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; margin-top: 8px; font-size: 11px; color: var(--text2); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .cite i { width: 6px; height: 6px; border-radius: 3px; background: #7fc8a9; }
+  .lib .cite.off i { background: var(--text2); }
+  .lib .thread { display: grid; gap: 10px; }
+  .lib .thread p { margin: 0; font-size: 13.5px; line-height: 1.42; }
+  .lib .thread .who { font-size: 8.5px; color: var(--text2); }
+  .lib .thread .fren p { font: 500 15px/1.35 var(--disp); font-stretch: 108%; letter-spacing: -.01em; }
+  .lib .lnote { display: flex; gap: 6px; margin: 12px 18px 16px; }
+  .lib .lnote.ask { margin-bottom: 0; }
+  .lib .lpill.small { height: 28px; padding: 0 10px; font-size: 12px; }
+  .lib .tseg button { padding: 0 10px; }
+  @media (max-width: 1240px) { .lib .ttxt .of { display: none; } }
+  .lib .lnote input { flex: 1; min-width: 0; height: 34px; padding: 0 14px; border-radius: 17px; border: 0; outline: 0; background: var(--fill); color: var(--text); font: inherit; font-size: 13px; box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .float { position: fixed; z-index: 9; display: flex; gap: 6px; }
+  .lib .float[hidden] { display: none; }
+  /* The notebook. */
+  .lib .about h3 { font: 600 19px/1.15 var(--disp); font-stretch: 116%; letter-spacing: -.03em; margin: 14px 0 8px; }
+  .lib .about dl { margin: 14px 0; display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; font-size: 12px; } .lib .about dt { color: var(--text2); } .lib .about dd { margin: 0; }
+  .lib .about input { width: 100%; height: 30px; padding: 0 10px; border-radius: 8px; border: 0; outline: 0; background: var(--fill); color: var(--text); font: inherit; font-size: 12.5px; box-shadow: inset 0 0 0 1px var(--cardline); }
+  .lib .about .acts { display: grid; gap: 8px; margin-top: 16px; }
+  .lib .tabs { display: flex; gap: 4px; border-bottom: .5px solid var(--line); margin: -6px -4px 6px; }
+  .lib .tabs button { padding: 8px 12px 12px; font-size: 13px; font-weight: 500; color: var(--text2); }
+  .lib .tabs [aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--amber); }
+  .lib .tabs em { font-style: normal; font-size: 11px; color: var(--text2); margin-left: 5px; }
+  .lib .pg { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px; color: var(--text2); font-size: 8.5px; }
+  .lib .pg::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .lib .pg b { color: var(--bone); }
+  .lib .qcard { border-radius: 16px; padding: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); margin: 8px 18px 14px; }
+  .lib .qcard h5 { font: 600 15px/1.3 var(--disp); font-stretch: 112%; letter-spacing: -.02em; margin: 8px 0 12px; }
+  .lib .opt { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--cardline); margin-bottom: 6px; font-size: 12.5px; text-align: left; }
+  .lib .opt:hover:not(:disabled) { background: var(--fill); }
+  .lib .opt.right { background: rgba(127, 200, 169, .14); box-shadow: inset 0 0 0 1px rgba(127, 200, 169, .5); }
+  .lib .opt.wrong { background: rgba(255, 66, 69, .1); box-shadow: inset 0 0 0 1px rgba(255, 66, 69, .4); }
+  .lib .flash { border-radius: 16px; padding: 18px 16px; background: #efe7d6; color: #1b1813; text-align: center; margin: 8px 18px 0; cursor: pointer; }
+  .lib .flash b { display: block; font: 600 19px/1.2 var(--disp); font-stretch: 112%; margin: 8px 0; }
+  .lib .flash p { margin: 0; padding-top: 10px; border-top: 1px dashed #b9af9a; font: 14px/1.45 "Iowan Old Style", Palatino, Georgia, serif; }
+  .lib .flash:not(.turned) p { visibility: hidden; }
+  .lib .studybar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 12px 18px; }
+  .lib .lempty { color: var(--text2); font-size: 13px; padding: 8px; }
+  .lib .back { margin: 0 0 14px; color: var(--text2); font-size: 12.5px; }
+  @media (max-width: 900px) {
+    .lib[data-view="shelf"], .lib[data-view="reader"], .lib[data-view="notebook"] { grid-template-columns: 1fr; overflow-y: auto; }
+    .lib .lside, .lib .lright { border: 0; }
+    .lib .lside { display: none; }
+    .lib[data-view="shelf"] .lside { display: block; }
+  }
 
   /* For the developer: what the System panel showed. ⌥-click "Ukoo", or press `, to open it. */
   .dev { position: absolute; left: 0; top: 0; bottom: 0; width: min(340px, 88vw); z-index: 6; display: flex; flex-direction: column; gap: 22px;
@@ -364,8 +529,8 @@
     :root { --gutter: 12px; }
     .top { gap: 6px; padding: 0 8px 0 14px; }
     .tb { padding: 0 8px; }
-    .mute-words { display: none; }
-    .cap { font-size: 21px; }
+    .mute-words, .lib-word { display: none; }
+    :root { --big: 21px; }
     .dock { padding-left: 16px; }
     .dock .k { display: none; }
     .pop { left: 8px !important; right: 8px; width: auto; }
@@ -373,7 +538,7 @@
     .seg { grid-template-columns: 1fr; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-  /* Printed, a plan is on paper alone: the window isn't printed. */
+  /* Printed, a plan or a report is on paper alone: the window isn't printed. */
   #print { display: none; }
   @media print {
     html, body { height: auto; background: #fff; overflow: visible; }
@@ -392,6 +557,13 @@
     #print .what { flex: 1; }
     #print .when { font: 500 7.5pt var(--mono); letter-spacing: .1em; text-transform: uppercase; color: #6e675c; white-space: nowrap; }
     #print .after { margin: 14pt 0 0; color: #4a443b; }
+    #print h2 { margin: 16pt 0 4pt; font: 600 14pt/1.3 var(--disp); }
+    #print .lead { margin: 0 0 5pt; }
+    #print ul { margin: 0; padding-left: 14pt; }
+    #print ul li { margin: 0 0 4pt; }
+    #print sup { font: 500 7pt var(--mono); color: #6e675c; }
+    #print ol.sources { margin-top: 18pt; padding-left: 16pt; list-style: decimal; font-size: 9.5pt; color: #4a443b; }
+    #print ol.sources li { margin: 0 0 3pt; }
     #print footer { margin-top: 28pt; font: 500 7pt var(--mono); letter-spacing: .14em; color: #8a8275; }
   }
 </style>
@@ -403,17 +575,18 @@
     <b class="title disp" id="title" title="⌥-click for the developer panel">Ukoo</b>
     <span class="spacer"></span>
     <div class="tgroup glass">
+      <button class="tb" id="lib-toggle" type="button" aria-pressed="false" aria-controls="lib" title="Library">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4v16H5zM9 6h4v14H9zM14.5 7.5l3.8-1 3.2 12.5-3.8 1z"/></svg>
+        <span class="lib-word">Library</span>
+      </button>
       <button class="tb" id="controls-toggle" type="button" aria-label="Quick controls: Mind, voice, speed and volume" aria-expanded="false" aria-controls="controls">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
       </button>
       <button class="tb" id="log-toggle" type="button" aria-label="Show the conversation" aria-pressed="false" aria-controls="transcript">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z"/></svg>
       </button>
-      <button class="tb" id="docs-toggle" type="button" aria-label="Show the plans Fren keeps" aria-pressed="false" aria-controls="docs" title="Docs">
+      <button class="tb" id="docs-toggle" type="button" aria-label="Show the plans and reports Fren keeps" aria-pressed="false" aria-controls="docs" title="Docs">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12.5h5M10 16h5"/></svg>
-      </button>
-      <button class="tb" id="phones-toggle" type="button" aria-label="Phones: talk to Fren from a phone on this Wi-Fi" aria-expanded="false" aria-controls="phones" title="Phones">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/></svg>
       </button>
       <button class="tb" type="button" aria-label="Memory: what Fren remembers (coming)" title="Memory comes in its own window" disabled>
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>
@@ -435,8 +608,11 @@
   <main class="stage" id="stage">
     <div class="face" id="field" data-state="asleep" role="img" aria-label="Fren"></div>
     <div class="captions" id="captions">
-      <div class="said" id="said-line" hidden><span class="chip mono">You</span><span id="heard"></span></div>
-      <p class="cap disp" id="saying" aria-live="polite"></p>
+      <div class="turns">
+        <div class="turn" id="you" hidden><span class="who mono">You</span><p id="you-words"></p></div>
+        <div class="turn big" id="fren" hidden><span class="who mono">Fren</span><div class="lyrics" id="lyrics"><p class="disp" id="fren-words"></p></div></div>
+      </div>
+      <p class="sr" id="spoken" aria-live="polite"></p>
       <p class="hint" id="hint"></p>
       <div id="progress" role="progressbar" aria-label="Starting" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
     </div>
@@ -458,6 +634,11 @@
     </div>
   </main>
 
+  <section class="lib" id="lib" data-view="shelf" aria-label="Library">
+    <div id="lib-a"></div><div id="lib-b"></div><div id="lib-c"></div>
+    <div class="float" id="lib-float" hidden></div>
+  </section>
+
   <aside class="drawer" id="transcript" aria-label="Conversation">
     <div class="dh"><b>Conversation</b><span class="mono">Today</span></div>
     <div id="log"><p class="empty">Nothing said yet.</p></div>
@@ -465,7 +646,7 @@
 
   <aside class="drawer" id="docs" aria-label="Docs">
     <div class="dh"><b>Docs</b><span class="mono" id="docs-count"></span></div>
-    <div class="docs-list" id="docs-list"><p class="empty">No plans yet. Ask Fren for one, and it keeps the plan it lays out.</p></div>
+    <div class="docs-list" id="docs-list"><p class="empty">Nothing kept yet. Ask Fren for a plan or a report, and it keeps what it writes.</p></div>
   </aside>
 
   <div class="pop" id="controls" role="dialog" aria-label="Quick controls" hidden>
@@ -486,6 +667,12 @@
         <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
       </div>
+      <div class="lab mono">Chatty</div>
+      <div class="vseg" id="chatty-pick" role="group" aria-label="Chatty mode">
+        <button type="button" data-on="false" aria-pressed="true">Off</button>
+        <button type="button" data-on="true" aria-pressed="false">On</button>
+      </div>
+      <p class="note" id="chatty-note">Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.</p>
     </div>
     <p class="note" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
     <button class="more" id="more-settings" type="button">More in Settings…</button>
@@ -508,38 +695,12 @@
         <button class="pill red" id="forget-yes" type="button">Delete</button><button class="pill" id="forget-no" type="button">Cancel</button>
       </div>
     </section>
+    <section class="set" aria-labelledby="words-title">
+      <h2 class="disp" id="words-title">Words you taught</h2>
+      <p>Fren hears these the way you spell them and says them the way you say them. Spell one to it ("It's spelled Z, U, R, I"), type it, or tell it how it's said ("It's pronounced zoo-ree").</p>
+      <ul class="words" id="words" aria-live="polite"></ul>
+    </section>
   </dialog>
-
-  <div class="pop" id="phones" role="dialog" aria-label="Phones" hidden>
-    <div class="lab mono">Phones<b id="phones-state">Off</b></div>
-    <div id="phones-off">
-      <p class="note">Talk to Fren from a phone on this Wi-Fi. It shows the same conversation, and Fren keeps the same memory.</p>
-      <button class="wide" id="phones-on" type="button">Let a phone in</button>
-    </div>
-    <div id="phones-live" hidden>
-      <p class="note" id="phones-where">On the phone, open</p>
-      <p class="addr" id="phones-address"></p>
-      <div id="pair-shown" hidden>
-        <p class="note">and type this code</p>
-        <p class="code disp" id="pair-code"></p>
-        <p class="note" id="pair-left"></p>
-      </div>
-      <button class="wide quiet" id="pair-new" type="button">New code</button>
-      <div class="lab mono">Paired<b id="phones-count">None yet</b></div>
-      <ul class="phone-list" id="phone-list"></ul>
-      <button class="wide quiet" id="phones-stop" type="button">Turn phones off</button>
-    </div>
-  </div>
-
-  <div class="pairing" id="pairing" hidden>
-    <form class="pair-card glass" id="pair-form">
-      <b class="disp">Pair with Fren</b>
-      <p>On the Mac, open Phones in Ukoo's top bar and type the code it shows.</p>
-      <input id="pair-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="······" aria-label="Pair code">
-      <p class="pair-err" id="pair-err" role="alert"></p>
-      <button type="submit" class="wide">Pair</button>
-    </form>
-  </div>
 
   <aside class="dev" id="system" aria-label="Developer">
     <section>
@@ -583,14 +744,10 @@
   if (app) document.body.classList.add("in-app");
   // `ukoo serve` gives its page a token after the #, and its socket lets in only that.
   const token = new URLSearchParams(location.hash.slice(1)).get("token");
-  // Opened over the Wi-Fi, it's a phone: it pairs with the Mac's code once, then connects with the token that gives it.
-  const onPhone = !["127.0.0.1", "localhost"].includes(location.hostname);
-  if (onPhone) document.body.classList.add("on-phone");
-  let pairCode = null;
   // While Fren starts, the field stays asleep and a line under it says about how long is left.
   const STEPS = { memory: "opening memory", voice: "loading voice and hearing", summaries: "summarizing earlier talks", mind: "loading the Mind" };
   const OFFLINE = app === "serve" ? "Fren stopped. Open Ukoo from the menu bar to start it again." : "Fren isn't running. Start it with ukoo talk.";
-  let socket, reply = null, voiced = false, muted = false, stale, starting = null, offline = true;
+  let socket, reply = null, voiced = false, muted = false, starting = null, offline = true;
 
   function remember(key, value) {
     try { value === undefined ? (value = localStorage.getItem(key)) : localStorage.setItem(key, value); } catch { return null; }
@@ -613,7 +770,7 @@
   function docsDrawer(open) {
     document.body.classList.toggle("docs-open", open);
     $("docs-toggle").setAttribute("aria-pressed", String(open));
-    $("docs-toggle").setAttribute("aria-label", open ? "Hide the plans" : "Show the plans Fren keeps");
+    $("docs-toggle").setAttribute("aria-label", open ? "Hide the plans and reports" : "Show the plans and reports Fren keeps");
     if (open) send({ type: "docs" });
   }
   $("docs-toggle").addEventListener("click", () => docsDrawer(!document.body.classList.contains("docs-open")));
@@ -628,89 +785,9 @@
       pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
     }
   }
-  $("controls-toggle").addEventListener("click", (e) => { e.stopPropagation(); phonesPop(false); controls($("controls").hidden); });
+  $("controls-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls($("controls").hidden); });
   $("controls").addEventListener("click", (e) => e.stopPropagation());
-  document.addEventListener("click", () => { controls(false); phonesPop(false); });
-
-  // Phones, under their button: on the Mac only.
-  function phonesPop(open) {
-    const button = $("phones-toggle"), pop = $("phones");
-    pop.hidden = !open;
-    button.setAttribute("aria-expanded", String(open));
-    if (open) {
-      const at = button.getBoundingClientRect();
-      pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
-    }
-  }
-  $("phones-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls(false); phonesPop($("phones").hidden); });
-  $("phones").addEventListener("click", (e) => e.stopPropagation());
-  $("phones-on").addEventListener("click", () => send({ type: "phones", on: true }));
-  $("phones-stop").addEventListener("click", () => send({ type: "phones", on: false }));
-  $("pair-new").addEventListener("click", () => send({ type: "pair_code" }));
-  let codeUntil = 0, codeTimer;
-  const clock = (at) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  function showPhones(event) {
-    $("phones-state").textContent = event.on ? "On" : "Off";
-    $("phones-off").hidden = event.on;
-    $("phones-live").hidden = !event.on;
-    $("phones-where").textContent = event.address ? "On the phone, open" : "This Mac has no Wi-Fi address yet. Join a Wi-Fi, then press New code.";
-    $("phones-address").textContent = event.address || "";
-    $("pair-code").textContent = event.code || "";
-    codeUntil = event.code ? Date.now() + event.code_left_s * 1000 : 0;
-    clearInterval(codeTimer);
-    countdown();
-    if (codeUntil) codeTimer = setInterval(countdown, 1000);
-    $("phones-count").textContent = event.phones.length ? String(event.phones.length) : "None yet";
-    $("phone-list").replaceChildren(...event.phones.map((phone) => {
-      const li = document.createElement("li");
-      const words = document.createElement("span");
-      words.append(phone.name, Object.assign(document.createElement("small"), { textContent: `Paired ${clock(phone.paired_at)} · seen ${clock(phone.seen_at)}` }));
-      const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "Remove" });
-      remove.addEventListener("click", () => send({ type: "unpair", id: phone.id }));
-      li.append(words, remove);
-      return li;
-    }));
-  }
-  function countdown() {
-    const left = Math.ceil((codeUntil - Date.now()) / 1000);
-    $("pair-shown").hidden = left <= 0;
-    if (left <= 0) return clearInterval(codeTimer);
-    $("pair-left").textContent = `Works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-  }
-
-  // On a phone: the code typed, then the socket tries it.
-  function askCode(why) {
-    $("pairing").hidden = false;
-    $("pair-err").textContent = why;
-    $("pair-input").value = "";
-    $("pair-input").focus();
-  }
-  $("pair-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const digits = $("pair-input").value.replace(/\D/g, "");
-    if (digits.length !== 6) return askCode("The code has 6 digits.");
-    pairCode = digits;
-    $("pair-err").textContent = "Pairing…";
-    connect();
-  });
-  // A refused socket and a stopped Fren close the same way; whether the page still answers tells them apart.
-  async function refusedOrOffline() {
-    const answers = await fetch("/", { method: "HEAD", cache: "no-store" }).then(() => true, () => false);
-    if (!answers) return setTimeout(connect, 1500);
-    if (pairCode) {
-      pairCode = null;
-      return askCode("That code didn't work. Check the Mac: a code works once, for two minutes.");
-    }
-    remember("phone-token", "");
-    askCode("This phone isn't paired with Fren any more. Type the code the Mac shows.");
-  }
-  function socketQuery() {
-    if (token) return `?token=${encodeURIComponent(token)}`;
-    if (!onPhone) return "";
-    if (pairCode) return `?code=${pairCode}`;
-    const kept = remember("phone-token");
-    return kept ? `?token=${encodeURIComponent(kept)}` : null;
-  }
+  document.addEventListener("click", () => controls(false));
 
   // Settings: asked for as they open, so the size is the size now; a change shows at once and the engine's answer settles it.
   let settings = null;
@@ -724,13 +801,34 @@
     $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} on this Mac` : "Nothing kept yet";
   }
   const sure = (asking) => { $("forget-ask").hidden = asking; $("forget-sure").hidden = !asking; };
+  // The words taught: asked for as Settings open, and sent again whenever Fren learns or forgets one.
+  let taught = null;
+  function showWords() {
+    const list = $("words");
+    if (!taught) return list.replaceChildren();
+    if (!taught.length) return list.replaceChildren(Object.assign(document.createElement("li"), { className: "none", textContent: "None yet." }));
+    list.replaceChildren(...taught.map(({ word, heard = [], said }) => {
+      const item = document.createElement("li"), text = document.createElement("span");
+      text.append(Object.assign(document.createElement("b"), { textContent: word }));
+      const about = [heard.length ? `heard as ${heard.join(", ")}` : "", said ? `said ${said}` : ""].filter(Boolean).join(" · ");
+      if (about) text.append(Object.assign(document.createElement("small"), { textContent: about }));
+      const forget = Object.assign(document.createElement("button"), { className: "x", type: "button", textContent: "×", title: `Forget ${word}` });
+      forget.setAttribute("aria-label", `Forget ${word}`);
+      forget.addEventListener("click", () => { forget.disabled = true; send({ type: "forget_word", word }); });
+      item.append(text, forget);
+      return item;
+    }));
+  }
   function openSettings() {
     controls(false);
     settings = null;
+    taught = null;
     sure(false);
     showSettings();
+    showWords();
     $("settings").showModal();
     send({ type: "settings" });
+    send({ type: "words" });
   }
   function set(name, value) {
     settings[name] = value;
@@ -766,7 +864,13 @@
     $("talk").disabled = !!starting || (!muted && !speaking && !voiced);
     $("space-hint").hidden = !voiced;
     $("space-hint").textContent = muted ? "⇧⌘M" : "Hold Space";
-    if (state === "asleep") dim();
+    // Asleep, nothing is heard; stopped, Fren's words stay lit as far as it got.
+    if (state === "asleep") talk.live = null;
+    if (SPEAKING.includes(state) && talk.fren !== null) talk.spoke = true;
+    else freeze();
+    drawTalk();
+    // The reader's play button and its line about what Fren is doing follow the face.
+    if (typeof lib !== "undefined" && lib.view === "reader" && document.body.classList.contains("lib-open")) readerState();
   }
 
   // Muted, Fren neither speaks nor hears until Unmute, here or in the menu bar; the engine's status says which.
@@ -783,6 +887,17 @@
   const phone = matchMedia("(max-width: 640px)");
   phone.addEventListener("change", () => showMuted(muted));
   const toggleMute = () => send({ type: muted ? "unmute" : "mute" });
+  // Chatty mode as Fren's status says it is, switched as if asked for. Muted, Fren can't keep anyone company.
+  function showChatty(on) {
+    for (const button of $("chatty-pick").children) {
+      button.setAttribute("aria-pressed", String(button.dataset.on === String(on)));
+      button.disabled = muted && button.dataset.on === "true";
+    }
+    $("chatty-note").textContent = muted ? "Muted: unmute Fren to turn chatty mode on." : "Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.";
+  }
+  for (const button of $("chatty-pick").children) {
+    button.addEventListener("click", () => send({ type: "chatty", on: button.dataset.on === "true" }));
+  }
 
   // The bar fills as the time so far over itself and the time left, easing to each new second.
   function showStarting(event) {
@@ -800,8 +915,126 @@
     setState(face.state);
   }
 
-  function dim() { $("captions").classList.add("stale"); }
-  function freshen() { clearTimeout(stale); $("captions").classList.remove("stale"); }
+  // The stage's exchange; Fren's reply lights as it's said only when its voice speaks it (`reading`).
+  const SPEAKING = ["speaking", "calling"];
+  const talk = { live: null, you: null, fren: null, reading: false, told: false, spoke: false, from: 0, to: 0, at: 0, ms: 0, frozen: null };
+  let unvoiced, drawn = "", animating = false;
+
+  // The engine counts characters in Unicode code points; this is the same place in a JavaScript string.
+  function index(text, points) {
+    let at = 0;
+    for (const c of text) {
+      if (points-- <= 0) break;
+      at += c.length;
+    }
+    return at;
+  }
+  // The word being said, as its start and end: the sound's words share its time by their length.
+  function sayingWord(now) {
+    const words = [...talk.fren.slice(talk.from, talk.to).matchAll(/\S+/g)];
+    if (!words.length) return null;
+    let left = Math.min(1, Math.max(0, (now - talk.at) / Math.max(1, talk.ms))) * words.reduce((sum, word) => sum + word[0].length, 0);
+    const word = words.find((each) => (left -= each[0].length) < 0) ?? words.at(-1);
+    return [talk.from + word.index, talk.from + word.index + word[0].length];
+  }
+  // Live, a long line shows its newest words.
+  const latest = (text) => (text.length > 160 ? `…${text.slice(-160).replace(/^\S*\s+/, "")}` : text);
+
+  function drawTalk() {
+    const live = talk.live !== null, yours = live ? talk.live : talk.you;
+    $("you").hidden = yours === null;
+    $("fren").hidden = live || talk.fren === null;
+    if (yours !== null) {
+      const big = live || talk.fren === null;
+      $("you").className = `turn ${big ? "big" : "small"}${live ? " live lit" : ""}`;
+      $("you-words").className = big ? "disp" : "";
+      $("you-words").textContent = live ? latest(yours) : yours;
+    }
+    $("fren").classList.toggle("lit", SPEAKING.includes(face.state));
+    $("fren").classList.toggle("reading", talk.reading);
+    drawFren();
+  }
+
+  // Fren's words: bright once said, the word being said on a pill, the rest dim; all bright when its voice isn't speaking.
+  function drawFren(now = performance.now()) {
+    if (talk.fren === null) return;
+    const text = talk.fren, words = $("fren-words");
+    let said = text.length, word = null;
+    if (talk.reading && talk.frozen !== null) said = talk.frozen;
+    else if (talk.reading) {
+      word = talk.told ? sayingWord(now) : null;
+      said = word ? word[0] : talk.told ? talk.to : 0;
+    }
+    const key = `${talk.reading}:${said}:${word}:${text.length}`;
+    if (key === drawn) return;
+    drawn = key;
+    if (!talk.reading) {
+      words.textContent = text;
+    } else {
+      const span = (className, part) => Object.assign(document.createElement("span"), { className, textContent: part });
+      const ahead = word ? word[1] : said;
+      words.replaceChildren(text.slice(0, said), ...(word ? [span("now", text.slice(...word))] : []), span("ahead", text.slice(ahead)));
+    }
+    keepInView();
+  }
+
+  // The line being said stays in view, with the line before it above.
+  function keepInView() {
+    const box = $("lyrics"), head = box.querySelector(".now") ?? box.querySelector(".ahead");
+    let top = 0;
+    if (talk.reading && head) {
+      const line = parseFloat(getComputedStyle($("fren-words")).lineHeight) || 30;
+      const at = head.getClientRects()[0]?.top ?? head.getBoundingClientRect().top;
+      top = Math.max(0, Math.round(at - box.getBoundingClientRect().top + box.scrollTop - line));
+      if (Math.abs(top - box.scrollTop) < line / 2) top = box.scrollTop;
+    }
+    if (top !== box.scrollTop) box.scrollTop = top;
+    $("fren").classList.toggle("above", top > 0);
+    $("fren").classList.toggle("below", talk.reading && box.scrollHeight - top - box.clientHeight > 1);
+  }
+
+  function animate() {
+    if (animating) return;
+    animating = true;
+    const step = (now) => {
+      drawFren(now);
+      if (talk.reading && talk.frozen === null && now - talk.at < talk.ms) requestAnimationFrame(step);
+      else animating = false;
+    };
+    requestAnimationFrame(step);
+  }
+
+  // A new reply of Fren's takes the stage; one it starts on its own, with nothing new said, shows alone.
+  function startReply(alone) {
+    const spoke = SPEAKING.includes(face.state);
+    Object.assign(talk, { live: null, fren: "", reading: voiced && !muted, told: false, spoke, from: 0, to: 0, at: 0, ms: 0, frozen: null });
+    if (alone) talk.you = null;
+    drawn = "";
+    clearTimeout(unvoiced);
+  }
+
+  // Fren has started saying its reply up to `upto`, for `ms`.
+  function saying({ upto, ms }) {
+    if (talk.fren === null || !talk.reading) return;
+    const to = index(talk.fren, upto);
+    Object.assign(talk, { from: Math.min(talk.to, to), to, at: performance.now(), ms, told: true, frozen: null });
+    animate();
+  }
+
+  // Stopped, by Stop, Mute or talking over it, its words stay lit as far as it got.
+  function freeze() {
+    if (talk.fren === null || !talk.reading || !talk.spoke || talk.frozen !== null) return;
+    const word = talk.told ? sayingWord(performance.now()) : null;
+    talk.frozen = word ? word[1] : talk.told ? talk.to : 0;
+  }
+
+  // A reply its voice never spoke, after a stop or with no sound, shows all at once.
+  function unvoicedCheck() {
+    if (talk.reading && !talk.spoke && !talk.told) {
+      talk.reading = false;
+      drawTalk();
+    }
+  }
 
   const clockTime = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   function addTurn(kind, text) {
@@ -818,6 +1051,17 @@
     log.appendChild(row);
     if (near || kind === "you") log.scrollTop = log.scrollHeight;
     return p;
+  }
+
+  // The line they said last, for a name in it put right.
+  let yours = null;
+  function meant(event) {
+    if (!yours) return;
+    yours.textContent = event.text;
+    yours.parentNode.querySelector(".heard")?.remove();
+    yours.after(Object.assign(document.createElement("span"), { className: "heard mono", textContent: `heard: ${event.heard.join(", ")}` }));
+    if (talk.you !== null) talk.you = event.text;
+    drawTalk();
   }
 
   function addActivity(text) {
@@ -838,18 +1082,18 @@
     $("card").hidden = true;
     camp = null;
     pressed(null);
-    $("stage").classList.remove("showing", "showing-any", "showing-plan");
+    $("stage").classList.remove("showing", "showing-any", "showing-doc");
     if (tell) send({ type: "hide" });
   }
   // `chip` is the conversation's chip a sketch is opened again from; a new sketch gets one of its own.
   function showCard(event, chip) {
-    const sketch = event.kind === "sketch", plan = event.kind === "plan";
+    const sketch = event.kind === "sketch", plan = event.kind === "plan", report = event.kind === "report";
     const lit = document.querySelector('.att[aria-pressed="true"]');
     $("card").hidden = false;
-    $("card").classList.toggle("wide", sketch || plan);
+    $("card").classList.toggle("wide", sketch || plan || report);
     pressed(null);
-    $("stage").classList.toggle("showing", sketch || plan);
-    $("stage").classList.toggle("showing-plan", plan);
+    $("stage").classList.toggle("showing", sketch || plan || report);
+    $("stage").classList.toggle("showing-doc", plan || report);
     $("stage").classList.add("showing-any");
     $("card-title").textContent = (plan ? event.topic : event.title) ?? "";
     $("card-caption").textContent = event.caption ?? "";
@@ -875,14 +1119,29 @@
     } else if (sketch) {
       drawSketch(body, event, !chip);
       pressed(chip ?? keepSketch(event));
-    } else if (plan) {
-      drawPlan(body, event);
-      // Asked for again by this page, from the Docs list or a tick, it's an earlier plan: no chip goes on the latest line,
+    } else if (event.kind === "quiz" || event.kind === "flashcard") {
+      body.className = "card-body plan";
+      $("card-title").textContent = event.kind === "quiz" ? `Quiz · ${event.n} of ${event.of}` : `Card ${event.n} of ${event.of}`;
+      if (event.kind === "quiz") {
+        body.append(Object.assign(document.createElement("p"), { textContent: event.question }));
+        event.options.forEach((option, i) => body.append(Object.assign(document.createElement("button"), {
+          className: "pill", type: "button", textContent: `${"ABC"[i]}. ${option}${event.right === i ? "  ✓" : ""}`, disabled: event.right != null,
+          onclick: () => send({ type: "answer", item: event.item, choice: i }), style: "display:block;margin:6px 0",
+        })));
+      } else {
+        body.append(Object.assign(document.createElement("p"), { textContent: event.front, style: "font-weight:600;font-size:17px" }),
+          Object.assign(document.createElement("p"), { textContent: event.back }));
+        for (const [label, choice] of [["Again", 0], ["Got it", 1]]) body.append(Object.assign(document.createElement("button"), { className: "pill", type: "button", textContent: label, onclick: () => send({ type: "answer", item: event.item, choice }), style: "margin-right:6px" }));
+      }
+    } else if (plan || report) {
+      if (plan) drawPlan(body, event);
+      else drawReport(body, event);
+      // Asked for again by this page, from the Docs list or a tick, it's an earlier one: no chip goes on the latest line,
       // and what was lit for it stays lit.
       const again = asking === event.doc;
       asking = null;
       const same = lit?.dataset.doc === String(event.doc) ? lit : null;
-      pressed(chip ?? same ?? (again ? $("docs-list").querySelector(`[data-doc="${event.doc}"]`) : keepPlan(event)));
+      pressed(chip ?? same ?? (again ? $("docs-list").querySelector(`[data-doc="${event.doc}"]`) : keepDoc(event)));
     }
   }
 
@@ -963,18 +1222,60 @@
     }));
     body.append(progress, list);
     if (plan.after) body.append(Object.assign(document.createElement("p"), { className: "after", textContent: plan.after }));
+    body.append(exportsFor(plan, [["PDF", printPlan], ["PNG", savePng], ["Markdown", saveMarkdown]]));
+  }
+  // A plan's or a report's export buttons, each with what it does.
+  function exportsFor(doc, runs) {
     const exports = Object.assign(document.createElement("div"), { className: "exports" });
     const saved = Object.assign(document.createElement("span"), { className: "saved" });
     saved.setAttribute("role", "status");
-    for (const [label, run] of [["PDF", printPlan], ["PNG", savePng], ["Markdown", saveMarkdown]]) {
+    for (const [label, run] of runs) {
       const button = Object.assign(document.createElement("button"), { type: "button", className: "mono", textContent: label });
       button.title = label === "PDF" ? "Print it, or save it as a PDF" : `Save it as ${label === "PNG" ? "a picture" : "a Markdown file"}`;
       // The app saves straight to Downloads, so it says so; a browser shows its own download.
-      button.addEventListener("click", async () => { await run(plan); saved.textContent = app && label !== "PDF" ? "Saved to Downloads" : ""; });
+      button.addEventListener("click", async () => { await run(doc); saved.textContent = app && label !== "PDF" ? "Saved to Downloads" : ""; });
       exports.append(button);
     }
     exports.append(saved);
-    body.append(exports);
+    return exports;
+  }
+  // A report: its sections, each point marked with the number of the page it came from, which opens it; then the pages,
+  // what was searched for, and its exports.
+  function drawReport(body, report) {
+    shownPlan = null;
+    body.classList.add("report");
+    const link = (source, text) => Object.assign(document.createElement("a"), { href: source.link, target: "_blank", rel: "noopener", textContent: text });
+    for (const section of report.sections) {
+      const part = document.createElement("section");
+      part.append(Object.assign(document.createElement("h3"), { textContent: section.heading }));
+      if (section.lead) part.append(Object.assign(document.createElement("p"), { className: "lead", textContent: section.lead }));
+      const points = document.createElement("ul");
+      points.append(...section.points.map((point) => {
+        const item = Object.assign(document.createElement("li"), { textContent: point.text });
+        const source = report.sources[point.source - 1];
+        if (source) {
+          const mark = document.createElement("sup");
+          mark.append(Object.assign(link(source, String(point.source)), { title: source.title }));
+          item.append(mark);
+        }
+        return item;
+      }));
+      part.append(points);
+      body.append(part);
+    }
+    const sources = Object.assign(document.createElement("ol"), { className: "sources" });
+    sources.append(...report.sources.map((source) => {
+      const item = document.createElement("li");
+      item.append(link(source, source.title));
+      if (source.site) item.append(` · ${source.site}`);
+      return item;
+    }));
+    body.append(sources);
+    if (report.looked_up) {
+      const looked = `Searched for "${report.looked_up}", and the pages above were opened to read it.`;
+      body.append(Object.assign(document.createElement("p"), { className: "looked", textContent: looked }));
+    }
+    body.append(exportsFor(report, [["PDF", printReport], ["Markdown", saveMarkdown]]));
   }
   // The plan shown again as it is here: a step opened, folded, or being written for.
   function redraw() {
@@ -994,21 +1295,23 @@
     button.append($("doc-sheet").content.cloneNode(true), what);
     return button;
   }
-  function keepPlan(plan) {
+  function keepDoc(doc) {
     const turn = [...$("log").querySelectorAll(".m.fren")].at(-1);
     if (!turn) return null;
-    const kept = $("log").querySelector(`[data-doc="${plan.doc}"]`);
+    const kept = $("log").querySelector(`[data-doc="${doc.doc}"]`);
     if (kept) return kept;
-    const chip = docButton(plan.topic, `Plan · ${clockTime()} · ${plan.steps.length} steps`);
-    chip.dataset.doc = plan.doc;
-    chip.addEventListener("click", () => showCard(plan, chip));
+    const chip = doc.kind === "report"
+      ? docButton(doc.title, `Report · ${clockTime()} · ${doc.sources.length} sources`)
+      : docButton(doc.topic, `Plan · ${clockTime()} · ${doc.steps.length} steps`);
+    chip.dataset.doc = doc.doc;
+    chip.addEventListener("click", () => showCard(doc, chip));
     turn.append(chip);
     return chip;
   }
   function showDocs(docs) {
     $("docs-count").textContent = docs.length ? `${docs.length} kept` : "";
     if (!docs.length) {
-      $("docs-list").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "No plans yet. Ask Fren for one, and it keeps the plan it lays out." }));
+      $("docs-list").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "Nothing kept yet. Ask Fren for a plan or a report, and it keeps what it writes." }));
       return;
     }
     $("docs-list").replaceChildren(...docs.map((doc) => {
@@ -1024,7 +1327,8 @@
   }
 
   // Exports. A file's name is the plan's, without the characters a Mac or Windows won't take in one.
-  const fileName = (plan, extension) => `${plan.topic.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Plan"}.${extension}`;
+  const fileName = (doc, extension) =>
+    `${(doc.kind === "report" ? doc.title : doc.topic).replace(/[\\/:*?"<>|]+/g, " ").trim() || (doc.kind === "report" ? "Report" : "Plan")}.${extension}`;
   function download(blob, name) {
     const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
     document.body.append(link);
@@ -1055,6 +1359,25 @@
     };
     $("print").append(checklist(plan.steps, ""));
     if (plan.after) add("p", { className: "after", textContent: plan.after });
+    add("footer", { textContent: "UKOO" });
+    window.print();
+  }
+  // A report on paper: its sections, each point with its page's number, and the pages at the end.
+  function printReport(report) {
+    const add = (tag, attributes, parent = $("print")) => parent.appendChild(Object.assign(document.createElement(tag), attributes));
+    $("print").replaceChildren();
+    add("h1", { textContent: report.title });
+    add("p", { className: "made", textContent: report.caption });
+    for (const section of report.sections) {
+      add("h2", { textContent: section.heading });
+      if (section.lead) add("p", { className: "lead", textContent: section.lead });
+      const points = add("ul", {});
+      for (const point of section.points) add("sup", { textContent: ` ${point.source}` }, add("li", { textContent: point.text }, points));
+    }
+    const sources = add("ol", { className: "sources" });
+    for (const source of report.sources) {
+      add("li", { textContent: `${source.title}${source.site ? `, ${source.site}` : ""}: ${source.link}` }, sources);
+    }
     add("footer", { textContent: "UKOO" });
     window.print();
   }
@@ -1384,34 +1707,51 @@
     switch (event.type) {
       case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
       case "state": setState(event.state); break;
-      case "show": showCard(event); break;
+      case "show":
+        if (event.kind === "quiz" || event.kind === "flashcard") showStudy(event);
+        if (!document.body.classList.contains("lib-open")) showCard(event);
+        break;
+      case "library": showLibrary(event); break;
+      case "book": showBook(event); break;
+      case "page": showPage(event); break;
+      case "at": showAt(event); break;
+      case "from_page": showFromPage(event); break;
+      case "found": showFound(event); break;
       case "docs": showDocs(event.docs); break;
-      case "phones": showPhones(event); break;
-      case "paired": remember("phone-token", event.token); break;
       case "hide": hideCard(false); break;
       case "pose": camp?.move(event); break;
+      case "hearing":
+        talk.live = event.text || null;
+        drawTalk();
+        break;
+      case "meant": meant(event); break;
       case "said":
         reply = null;
         answered = false;
-        addTurn("you", event.text);
-        freshen();
-        $("heard").textContent = event.text;
-        $("said-line").hidden = false;
-        $("saying").textContent = "";
+        yours = addTurn("you", event.text);
+        libSaid(event.text, false);
+        Object.assign(talk, { live: null, you: event.text, fren: null });
+        drawTalk();
         break;
       case "reply":
         if (!reply) {
           reply = addTurn("fren", "");
-          freshen();
-          $("saying").textContent = "";
-          if (answered) $("said-line").hidden = true;
+          startReply(answered);
         }
         reply.textContent += event.piece;
-        $("saying").textContent += event.piece;
+        talk.fren += event.piece;
+        libSaid(event.piece, true);
         $("log").scrollTop = $("log").scrollHeight;
+        drawTalk();
         break;
+      case "saying": saying(event); break;
       case "reply_end":
-        reply = null; answered = true; clearTimeout(stale); stale = setTimeout(dim, 14000);
+        reply = null;
+        answered = true;
+        libReplyEnd();
+        $("spoken").textContent = talk.fren ?? "";
+        clearTimeout(unvoiced);
+        unvoiced = setTimeout(unvoicedCheck, 1500);
         if (writing.size) setTimeout(() => { if (writing.size) { writing.clear(); redraw(); } }, 3000);
         break;
       case "note": addActivity(event.text); break;
@@ -1428,8 +1768,10 @@
         voiced = !!event.voiced;
         $("mute-group").hidden = !voiced;
         showMuted(!!event.muted);
+        showChatty(!!event.chatty);
         break;
       case "settings": settings = event; showSettings(); break;
+      case "words": taught = event.words; showWords(); break;
       case "timing":
         $("recall").textContent = `${event.recall_ms} ms`;
         $("first-word").textContent = secs(event.first_word_ms);
@@ -1440,21 +1782,18 @@
   }
 
   function connect() {
-    const query = socketQuery();
-    if (query === null) return askCode("");
-    let opened = false;
-    socket = new WebSocket(`ws://${location.host}/talk${query}`);
+    socket = new WebSocket(`ws://${location.host}/talk${token ? `?token=${encodeURIComponent(token)}` : ""}`);
     socket.onopen = () => {
-      opened = true;
-      pairCode = null;
-      $("pairing").hidden = true;
       send({ type: "hello", protocol: PROTOCOL });
-      if ($("settings").open) send({ type: "settings" });
+      if ($("settings").open) { send({ type: "settings" }); send({ type: "words" }); }
       offline = false;
       document.body.classList.remove("offline");
       $("link").textContent = "connected";
       $("log").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: "Nothing said yet." }));
       $("activity").replaceChildren();
+      Object.assign(talk, { live: null, you: null, fren: null });
+      reply = null;
+      answered = false;
       setState(face.state);
     };
     socket.onclose = () => {
@@ -1464,9 +1803,10 @@
       endStarting();
       setState("asleep");
       settings = null;
+      taught = null;
       showSettings();
-      if (onPhone && !opened) refusedOrOffline();
-      else setTimeout(connect, 1500);
+      showWords();
+      setTimeout(connect, 1500);
     };
     socket.onmessage = (e) => show(JSON.parse(e.data));
   }
@@ -1499,6 +1839,7 @@
     // Esc closes the quick controls first; then it stops Fren talking, and when it isn't, closes what's shown.
     if (e.key === "Escape") {
       if (!$("controls").hidden) controls(false);
+      else if (document.body.classList.contains("lib-open") && face.state !== "speaking") lib.view === "shelf" ? libOpen(false) : libView("shelf");
       else if (document.body.classList.contains("docs-open")) docsDrawer(false);
       else if (face.state !== "speaking" && !$("card").hidden) hideCard(true);
       else hush();
@@ -1509,6 +1850,618 @@
     if (e.key === "/" && !typing) { e.preventDefault(); $("said").focus(); }
     if (e.key === "`" && !typing) devPanel(!document.body.classList.contains("dev-open"));
   });
+
+  // The Library: a shelf of the documents added, a reader for one of them, and its notebook (LIBRARY.md, section 13).
+  // Everything shown comes from the engine; what's done here goes back to it as the Library's messages.
+  const lib = {
+    view: "shelf", books: [], folders: [], tags: [], show: "all", folder: null, tag: null, found: null,
+    book: null, page: null, at: null, said: {}, cites: null, tab: "all", item: null, chose: null,
+    chosen: null, pictured: false, thread: [], turning: false, adding: null, addError: null, from: 0, atAt: 0,
+  };
+  const make = (tag, props = {}, ...kids) => {
+    const made = Object.assign(document.createElement(tag), props);
+    made.append(...kids.filter((kid) => kid != null && kid !== false));
+    return made;
+  };
+  const icon = (d) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "i");
+    svg.setAttribute("aria-hidden", "true");
+    for (const path of d.split("|")) {
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", path);
+      svg.append(p);
+    }
+    return svg;
+  };
+  const ICONS = { prev: "m14 6-6 6 6 6", next: "m10 6 6 6-6 6", play: "M8 5.5v13l10-6.5z", pause: "M9 6v12|M15 6v12", back: "M15 6l-6 6 6 6", note: "M5 4h14v11l-5 5H5z|M14 20v-5h5", find: "M16 16l4 4|M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0" };
+  const colourOf = (name) => lib.folders.find((folder) => folder.name === name)?.colour ?? 0;
+  const shelved = (id) => lib.books.find((book) => book.book === id);
+  const points = (text) => Array.from(text ?? "");
+
+  function libOpen(open) {
+    document.body.classList.toggle("lib-open", open);
+    $("lib-toggle").setAttribute("aria-pressed", String(open));
+    if (open) {
+      send({ type: "library" });
+      if (!lib.book) lib.view = "shelf";
+      else if (lib.view !== "shelf") send({ type: "open_book", book: lib.book.book, ...(lib.page ? { page: lib.page.page } : {}) });
+      renderLib();
+    } else if (lib.book && lib.view !== "shelf") send({ type: "close_book", book: lib.book.book });
+  }
+  $("lib-toggle").addEventListener("click", () => libOpen(!document.body.classList.contains("lib-open")));
+  if (!app) {
+    $("lib").addEventListener("dragover", (e) => e.preventDefault());
+    $("lib").addEventListener("drop", (e) => {
+      e.preventDefault();
+      for (const file of e.dataTransfer?.files ?? []) upload(file);
+    });
+  }
+
+  function libView(view) {
+    if (view === "shelf" && lib.view !== "shelf" && lib.book) send({ type: "close_book", book: lib.book.book });
+    lib.view = view;
+    renderLib();
+  }
+
+  // A file picked or dropped here goes to the engine, which adds it as one dropped on the app's window.
+  async function upload(file) {
+    Object.assign(lib, { adding: file.name, addError: null });
+    renderLib();
+    try {
+      const reply = await fetch(`/library${token ? `?token=${encodeURIComponent(token)}` : ""}`, {
+        method: "POST", headers: { "X-Ukoo-Name": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" }, body: file });
+      if (!reply.ok) lib.addError = reply.status === 413 ? `${file.name} is over 200 MB.` : reply.status === 415 ? "The Library takes PDF and Word (.docx) files." : `Couldn't send ${file.name}.`;
+    } catch {
+      lib.addError = `Couldn't send ${file.name}.`;
+    }
+    lib.adding = null;
+    renderLib();
+  }
+
+  function openBook(book, page) {
+    lib.view = "reader";
+    send({ type: "open_book", book, ...(page ? { page } : {}) });
+    renderLib();
+  }
+
+  function renderLib() {
+    const root = $("lib");
+    root.dataset.view = lib.view;
+    // What's being typed in the Library outlives a redraw, cursor and all.
+    const typed = [...root.querySelectorAll("input[id]")].map((input) => [input.id, input.value]);
+    const focus = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+    const [a, b, c] = ["lib-a", "lib-b", "lib-c"].map($);
+    for (const pane of [a, b, c]) pane.replaceChildren();
+    c.hidden = lib.view === "shelf";
+    if (lib.view === "shelf") renderShelf(a, b);
+    else if (lib.view === "reader") renderReader(a, b, c);
+    else renderNotebook(a, b, c);
+    for (const [id, value] of typed) if ($(id) && !$(id).value) $(id).value = value;
+    if (focus && $(focus) && root.contains($(focus))) {
+      $(focus).focus();
+      if (caret != null) $(focus).setSelectionRange?.(caret, caret);
+    }
+  }
+
+  // Fren started or stopped talking: only the play button and the line about what it's doing change.
+  function readerState() {
+    const speaking = face.state === "speaking", play = $("lib-play"), state = $("lib-state");
+    if (play) {
+      play.title = speaking ? "Stop" : "Read from here";
+      play.replaceChildren(icon(speaking ? ICONS.pause : ICONS.play));
+    }
+    if (state) state.textContent = doing();
+  }
+
+  function doing() {
+    const at = lib.at;
+    if (!at) return "Open";
+    if (face.state === "speaking") return at.mode === "teach" ? `Teaching page ${at.page}` : `Reading page ${at.page}`;
+    return face.state === "thinking" ? "Thinking" : "Stopped: ask anything";
+  }
+
+  // The shelf: folders and tags on the left, the document last left at the top, then every document, newest first.
+  function renderShelf(side, main) {
+    side.className = "lside";
+    main.className = "lmain";
+    const search = make("input", { placeholder: "Search every page", ariaLabel: "Search every page", value: lib.found?.text ?? "" });
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && search.value.trim()) send({ type: "find", text: search.value.trim() });
+      if (e.key === "Escape") { lib.found = null; renderLib(); }
+    });
+    side.append(make("label", { className: "lsearch" }, icon(ICONS.find), search));
+    const row = (label, count, pressed, onclick, lead) => {
+      const button = make("button", { className: "lrow", type: "button", onclick }, lead, make("span", { textContent: label }), make("span", { className: "n", textContent: count }));
+      button.setAttribute("aria-pressed", String(pressed));
+      return button;
+    };
+    const reading = lib.books.filter((book) => !/^Not started|^Finished/.test(book.caption));
+    const marked = lib.books.filter((book) => book.notes + book.talks > 0);
+    const choose = (show, folder = null, tag = null) => () => { Object.assign(lib, { show, folder, tag, found: null }); renderLib(); };
+    side.append(
+      make("div", { style: "height:12px" }),
+      row("Everything", lib.books.length, lib.show === "all", choose("all")),
+      row("Reading now", reading.length, lib.show === "reading", choose("reading")),
+      row("Notes and talks", marked.length, lib.show === "marked", choose("marked")),
+    );
+    if (lib.folders.length) side.append(make("div", { className: "llab mono", textContent: "Folders" }));
+    for (const folder of lib.folders) {
+      const sq = make("i", { className: "sq" });
+      sq.dataset.colour = folder.colour;
+      side.append(row(folder.name, lib.books.filter((book) => book.folder === folder.name).length, lib.folder === folder.name, choose("folder", folder.name), sq));
+    }
+    if (lib.tags.length) {
+      side.append(make("div", { className: "llab mono", textContent: "Tags" }));
+      const tags = make("div", { style: "padding:0 6px" });
+      for (const tag of lib.tags) {
+        const chip = make("button", { className: "tag", type: "button", textContent: tag, onclick: choose("tag", null, lib.tag === tag ? null : tag) });
+        chip.setAttribute("aria-pressed", String(lib.tag === tag));
+        tags.append(chip);
+      }
+      side.append(tags);
+    }
+    if (lib.found) {
+      main.append(make("div", { className: "sech" }, make("b", { textContent: `“${lib.found.text}”` }),
+        make("span", { textContent: lib.found.hits.length ? `${lib.found.hits.length} found` : "Nothing found" }),
+        make("button", { className: "lpill", type: "button", textContent: "Clear", onclick: () => { lib.found = null; renderLib(); } })));
+      const hits = make("div", { className: "hits" });
+      for (const hit of lib.found.hits) {
+        const book = shelved(hit.book);
+        hits.append(make("button", { className: "item", type: "button", onclick: () => openBook(hit.book, hit.page) },
+          make("span", { className: "mono", textContent: `${book?.title ?? "A document"} · page ${hit.page}` }), make("span", { textContent: hit.words })));
+      }
+      main.append(hits);
+    }
+    const last = lib.books.find((book) => !/^Not started|^Finished/.test(book.caption) && !book.caption.startsWith("Reading the scan"));
+    if (last && !lib.found) {
+      main.append(make("div", { className: "now" }, cover(last, true), make("div", { style: "flex:1;min-width:0" },
+        make("span", { className: "mono", style: "color:var(--amber);font-size:8.5px", textContent: "Go on where you stopped" }),
+        make("h3", { textContent: last.title }),
+        make("p", { textContent: `${last.caption}. ${last.notes} notes, ${last.talks} talks.` }),
+        make("div", { className: "acts" },
+          make("button", { className: "lpill bone", type: "button", textContent: "Read on", onclick: () => { openBook(last.book); send({ type: "read", book: last.book, mode: "read" }); } }),
+          make("button", { className: "lpill", type: "button", textContent: "Teach me this page", onclick: () => { openBook(last.book); send({ type: "read", book: last.book, mode: "teach" }); } }),
+          make("button", { className: "lpill", type: "button", textContent: "Open the notebook", onclick: () => { lib.view = "notebook"; send({ type: "open_book", book: last.book }); renderLib(); } }),
+        ))));
+    }
+    const shown = lib.books.filter((book) =>
+      lib.show === "reading" ? reading.includes(book) : lib.show === "marked" ? marked.includes(book) : lib.show === "folder" ? book.folder === lib.folder : true)
+      .filter((book) => !lib.tag || book.tags.includes(lib.tag));
+    main.append(make("div", { className: "sech" }, make("b", { textContent: lib.folder ?? (lib.tag ? `Tagged ${lib.tag}` : "Everything") }),
+      make("span", { textContent: `${shown.length} ${shown.length === 1 ? "document" : "documents"}` })));
+    const grid = make("div", { className: "grid" });
+    const picker = make("input", { type: "file", accept: ".pdf,.docx", hidden: true, onchange: () => { for (const file of picker.files) upload(file); } });
+    const add = lib.adding ? `Adding ${lib.adding}…` : lib.addError ?? "Pick a PDF or Word file, or drop one here.";
+    grid.append(make("button", { className: "add", type: "button", onclick: () => picker.click() }, make("b", { textContent: "Add a file" }), make("span", { textContent: add }), picker));
+    for (const book of shown) {
+      const progress = book.read_pages < book.pages ? book.read_pages / book.pages : book.caption === "Not started" ? 0 : book.page / book.pages;
+      grid.append(make("div", {}, cover(book), make("div", { className: "meta" }, make("b", { textContent: book.title }),
+        make("div", { className: "bar" }, make("i", { style: `width:${Math.round(progress * 100)}%` })), make("span", { textContent: book.caption }))));
+    }
+    main.append(grid);
+  }
+
+  function cover(book, small) {
+    const made = make("button", { className: `cover${small ? " sm" : ""}`, type: "button", title: book.title, onclick: () => openBook(book.book) },
+      make("span", { className: "kind", textContent: book.format === "word" ? "Word" : book.format }), make("b", { textContent: book.title }),
+      make("span", { className: "lines" }, make("i"), make("i"), make("i", { style: "width:60%" })));
+    made.dataset.colour = colourOf(book.folder);
+    return made;
+  }
+
+  // The reader: contents on the left, the page in the middle with Fren's place on it, and the talk about it on the right.
+  function renderReader(side, mid, right) {
+    side.className = "lside toc";
+    mid.className = "lmid";
+    right.className = "lright";
+    const book = lib.book, page = lib.page;
+    side.append(make("button", { className: "lrow", type: "button", onclick: () => libView("shelf") }, icon(ICONS.back), make("span", { textContent: "Library" })),
+      make("button", { className: "lrow", type: "button", onclick: () => libView("notebook") }, icon(ICONS.note), make("span", { textContent: "Notebook" })));
+    if (!book || !page) {
+      mid.append(make("p", { className: "lempty", textContent: "Opening…" }));
+      return;
+    }
+    side.append(make("div", { className: "llab mono", textContent: "Contents" }));
+    const here = book.contents.filter((heading) => heading.page <= page.page).at(-1);
+    for (const heading of book.contents) {
+      const row = make("button", { className: "lrow", type: "button", onclick: () => turnTo(heading.page) }, make("span", { textContent: heading.title }), make("span", { className: "n", textContent: heading.page }));
+      row.dataset.level = heading.level;
+      row.setAttribute("aria-pressed", String(heading === here));
+      side.append(row);
+      if (heading === here && lib.tocAt !== `${book.book}/${page.page}`) requestAnimationFrame(() => row.scrollIntoView({ block: "center" }));
+    }
+    lib.tocAt = `${book.book}/${page.page}`;
+    if (!book.contents.length) side.append(make("p", { className: "lempty", textContent: "No headings found." }));
+    lib.pictured = Boolean(page.picture) && (lib.chosen ? lib.chosen === "page" : looksBest(book, page));
+    mid.append(lib.pictured ? sheet(page) : paper(page));
+    mid.append(transport(book, page));
+    renderSide(right);
+    light();
+  }
+
+  // Whether a page is better seen as its picture: a scan, a page with a figure or read badly, or one with no words yet.
+  function looksBest(book, page) {
+    const text = page.parts.filter((part) => part.kind === "text");
+    return book.format === "scan" || !text.length || page.parts.some((part) => part.kind === "figure") || readBadly(page);
+  }
+  function readBadly(page) {
+    const text = page.parts.filter((part) => part.kind === "text");
+    return text.length > 0 && text.filter((part) => part.unsure).length * 2 > text.length;
+  }
+  // What a page with no words, or words read badly, says on it.
+  function notice(page) {
+    if (!page.parts.length) {
+      const reading = (shelved(page.book)?.read_pages ?? 0) < (shelved(page.book)?.pages ?? 0);
+      return reading ? "No words on this page yet: Fren reads scanned pages when it's quiet." : "No words on this page.";
+    }
+    return readBadly(page) ? "Fren couldn't read this page well, so it won't read it out." : null;
+  }
+
+  function sheet(page) {
+    const made = make("div", { className: "sheet", id: "lib-page" }, make("img", { src: page.picture, alt: `Page ${page.page}` }));
+    const said = notice(page);
+    if (said) made.append(make("p", { className: "notice", textContent: said }));
+    for (const part of page.parts) {
+      if (!part.box) continue;
+      const [left, top, width, height] = part.box;
+      const box = make("div", { className: "box" });
+      Object.assign(box.style, { left: `${left * 100 - 0.6}%`, top: `${top * 100 - 0.4}%`, width: `${width * 100 + 1.2}%`, height: `${height * 100 + 0.8}%` });
+      box.dataset.part = part.part;
+      made.append(box);
+    }
+    return made;
+  }
+
+  function paper(page) {
+    const made = make("article", { className: "paper", id: "lib-page" });
+    if (page.heading) made.append(make("h4", { textContent: page.heading }));
+    const said = notice(page);
+    if (said) made.append(make("p", { className: page.parts.length ? "notice" : "empty", textContent: said }));
+    for (const part of page.parts) {
+      const block = part.kind === "figure"
+        ? make("figure", { textContent: part.text ? `Figure: ${part.text}` : "A figure is here." })
+        : make("p", { className: part.unsure ? "unsure" : "", title: part.unsure ? "Fren wasn't sure of these words" : "" });
+      block.dataset.part = part.part;
+      if (part.kind !== "figure") marked(block, part);
+      made.append(block);
+    }
+    made.addEventListener("mouseup", selected);
+    return made;
+  }
+
+  // A part's words, with its highlights marked.
+  function marked(block, part) {
+    const highlights = lib.page.marks.filter((mark) => mark.kind === "highlight" && mark.part === part.part && mark.text);
+    let rest = part.text;
+    const kids = [];
+    for (const mark of highlights) {
+      const at = rest.indexOf(mark.text);
+      if (at < 0) continue;
+      kids.push(rest.slice(0, at), make("mark", { textContent: mark.text }));
+      rest = rest.slice(at + mark.text.length);
+    }
+    block.replaceChildren(...kids, rest);
+  }
+
+  function transport(book, page) {
+    const mode = lib.at?.mode ?? "read";
+    const seg = make("div", { className: "tseg" });
+    for (const [name, label] of [["read", "Read"], ["teach", "Teach"]]) {
+      const button = make("button", { type: "button", textContent: label, onclick: () => send({ type: "read", book: book.book, mode: name, page: page.page }) });
+      button.setAttribute("aria-pressed", String(mode === name));
+      seg.append(button);
+    }
+    const speaking = face.state === "speaking";
+    const bar = make("div", { className: "transport" }, seg, make("span", { className: "sep" }),
+      make("button", { className: "rb", type: "button", title: "Previous page", onclick: () => turnTo(page.page - 1) }, icon(ICONS.prev)),
+      make("button", { className: "rb big", id: "lib-play", type: "button", title: speaking ? "Stop" : "Read from here", onclick: () => (face.state === "speaking" ? send({ type: "hush" }) : send({ type: "read", book: book.book, mode, page: page.page })) }, icon(speaking ? ICONS.pause : ICONS.play)),
+      make("button", { className: "rb", type: "button", title: "Next page", onclick: () => turnTo(page.page + 1) }, icon(ICONS.next)),
+      make("span", { className: "ttxt" }, "Page ", make("b", { textContent: page.page }), make("span", { className: "of", textContent: ` of ${book.pages}` })));
+    if (page.picture) {
+      bar.append(make("span", { className: "sep" }), make("button", { className: "lpill small", type: "button", textContent: lib.pictured ? "Text" : "Page", title: "Switch between the page as it looks and its words",
+        onclick: () => { lib.chosen = lib.pictured ? "text" : "page"; renderLib(); } }));
+    }
+    return bar;
+  }
+
+  // A page turned on the page: read on from there while Fren reads, else only opened.
+  function turnTo(page) {
+    if (!lib.book || page < 1 || page > lib.book.pages) return;
+    if (face.state === "speaking" && lib.at) send({ type: "read", book: lib.book.book, mode: lib.at.mode, page });
+    else send({ type: "open_book", book: lib.book.book, page });
+  }
+
+  function renderSide(right) {
+    const at = lib.at, page = lib.page;
+    right.append(make("div", { className: "lstate mono", id: "lib-state", textContent: doing() }));
+    const pane = make("div", { className: "lpane" });
+    const marks = page?.marks ?? [];
+    pane.append(make("h3", { className: "mono", textContent: "On this page" }));
+    if (!marks.length) pane.append(make("p", { className: "lempty", textContent: lib.pictured ? "Switch to Text to highlight words, or add a note below." : "Select words to highlight them, or add a note below." }));
+    for (const mark of marks) pane.append(markItem(mark, false));
+    pane.append(make("h3", { className: "mono", textContent: "Talk" }));
+    const thread = make("div", { className: "thread", id: "lib-thread" });
+    for (const line of lib.thread) {
+      const turn = make("div", { className: line.fren ? "fren" : "you" }, make("span", { className: "who mono", textContent: line.fren ? "Fren" : "You" }), make("p", { textContent: line.text }));
+      if (line.cites) turn.append(citeChip(line.cites));
+      thread.append(turn);
+    }
+    if (!lib.thread.length) thread.append(make("p", { className: "lempty", textContent: "Talk to stop Fren and ask about the page. “Go on” carries on." }));
+    pane.append(thread);
+    right.append(pane, study());
+    // Asked here, a question stops Fren like words said to it, and goes with this page's parts.
+    const ask = make("input", { id: "lib-ask", placeholder: "Ask about this page", ariaLabel: "Ask Fren about this page", enterKeyHint: "send" });
+    right.append(make("form", { className: "lnote ask", onsubmit: (e) => {
+      e.preventDefault();
+      if (!ask.value.trim()) return;
+      send({ type: "say", text: ask.value.trim() });
+      ask.value = "";
+    } }, ask, make("button", { className: "lpill bone", type: "submit", textContent: "Ask" })));
+    const input = make("input", { id: "lib-note", placeholder: "Add a note to this page", ariaLabel: "A note for this page" });
+    const form = make("form", { className: "lnote", onsubmit: (e) => {
+      e.preventDefault();
+      if (!input.value.trim() || !page) return;
+      send({ type: "mark", book: page.book, page: page.page, kind: "note", text: input.value.trim(), ...(at?.page === page.page ? { part: at.part } : {}) });
+      input.value = "";
+    } }, input, make("button", { className: "lpill", type: "submit", textContent: "Note" }));
+    right.append(form);
+  }
+
+  function citeChip(cites) {
+    if (!cites.length) return make("span", { className: "cite off" }, make("i"), "Not from your document");
+    const pages = cites.map((cite) => `page ${cite.page}`).filter((p, i, all) => all.indexOf(p) === i);
+    const chip = make("button", { className: "cite", type: "button", onclick: () => lib.book && turnTo(cites[0].page) }, make("i"), `From ${pages.join(", ")}`);
+    return chip;
+  }
+
+  function markItem(mark, withPage) {
+    const kind = mark.kind;
+    const label = kind === "talk" ? "Talk" : kind === "note" ? "Note" : "Highlight";
+    const when = kind === "talk" ? mark.caption.split(" · ")[0] : mark.caption;
+    const item = make("div", { className: `item ${kind}` },
+      make("button", { className: "x", type: "button", title: "Remove", textContent: "×", onclick: (e) => { e.stopPropagation(); send({ type: "unmark", mark: mark.mark }); } }),
+      make("span", { className: "mono" }, make("i"), `${label}${withPage ? ` · page ${mark.page}` : ""} · ${when}`));
+    if (kind === "highlight") item.append(make("blockquote", { textContent: mark.text }));
+    else if (kind === "note") item.append(make("span", { className: "hand", textContent: mark.text }));
+    else item.append(make("b", { style: "font-weight:500", textContent: mark.text }), make("div", { style: "color:var(--text2);margin-top:3px", textContent: `Fren: ${mark.caption.split(" · ").slice(1).join(" · ")}` }),
+      make("button", { className: "lpill small", type: "button", textContent: "Hear it again", onclick: (e) => { e.stopPropagation(); send({ type: "hear", mark: mark.mark }); } }));
+    if (withPage) { item.style.cursor = "pointer"; item.addEventListener("click", () => openBook(lib.book.book, mark.page)); }
+    return item;
+  }
+
+  // Words selected on the page: a highlight or a note for them.
+  function selected() {
+    const choice = window.getSelection();
+    const float = $("lib-float");
+    if (!choice || choice.isCollapsed || !lib.page) { float.hidden = true; return; }
+    const block = choice.anchorNode?.parentElement?.closest("[data-part]");
+    if (!block || !block.contains(choice.focusNode)) { float.hidden = true; return; }
+    const range = choice.getRangeAt(0), before = document.createRange();
+    before.selectNodeContents(block);
+    before.setEnd(range.startContainer, range.startOffset);
+    const from = points(before.toString()).length, to = from + points(range.toString()).length;
+    const where = range.getBoundingClientRect();
+    Object.assign(float.style, { left: `${where.left}px`, top: `${Math.max(where.top - 44, 8)}px` });
+    float.hidden = false;
+    const part = +block.dataset.part, { book, page } = lib.page;
+    float.replaceChildren(
+      make("button", { className: "lpill bone", type: "button", textContent: "Highlight", onclick: () => { send({ type: "mark", book, page, part, kind: "highlight", from, to }); float.hidden = true; choice.removeAllRanges(); } }),
+      make("button", { className: "lpill", type: "button", textContent: "Note…", onclick: () => {
+        const text = prompt("A note on these words:", "");
+        if (text?.trim()) send({ type: "mark", book, page, part, kind: "note", text: `“${range.toString().trim()}” ${text.trim()}` });
+        float.hidden = true;
+      } }));
+  }
+
+  // Fren's place on the page: the words being said lit as it reads, or the part it's explaining outlined.
+  function light() {
+    const at = lib.at, page = lib.page, shown = $("lib-page");
+    if (!shown || !page) return;
+    const here = at && at.book === page.book && at.page === page.page;
+    for (const box of shown.querySelectorAll(".box")) {
+      box.classList.toggle("on", Boolean(here && +box.dataset.part === at.part));
+      box.classList.toggle("cited", Boolean(lib.cites?.book === page.book && lib.cites.cites.some((cite) => cite.page === page.page && cite.part === +box.dataset.part)));
+    }
+    if (!shown.classList.contains("paper")) return;
+    shown.classList.toggle("teach", Boolean(here && at.mode === "teach"));
+    for (const block of shown.querySelectorAll("[data-part]")) {
+      const n = +block.dataset.part, part = page.parts.find((p) => p.part === n);
+      block.classList.toggle("on", Boolean(here && at.mode === "teach" && n === at.part));
+      block.classList.toggle("cited", Boolean(lib.cites?.book === page.book && lib.cites.cites.some((cite) => cite.page === page.page && cite.part === n)));
+      if (!part || part.kind === "figure" || !here || at.mode !== "read") continue;
+      const words = points(part.text);
+      if (n < at.part) block.replaceChildren(make("span", { className: "said", textContent: part.text }));
+      else if (n === at.part) {
+        const [start, end] = readingWord(words);
+        block.replaceChildren(make("span", { className: "said", textContent: words.slice(0, start).join("") }),
+          make("span", { className: "lit", textContent: words.slice(start, end).join("") }), words.slice(end).join(""));
+        const lit = block.querySelector(".lit");
+        if (lit && lib.turning) lit.scrollIntoView({ block: "center", behavior: "smooth" });
+        lib.turning = false;
+      } else marked(block, part);
+    }
+  }
+
+  // The word of the piece being read now, as its start and end in the part: the piece's words share its time by their
+  // length, as a reply's do.
+  function readingWord(words) {
+    const at = lib.at, from = lib.from, upto = at.upto ?? words.length;
+    const piece = words.slice(from, upto).join("");
+    const each = [...piece.matchAll(/\S+/g)];
+    if (!each.length || !at.ms) return [from, upto];
+    let left = Math.min(1, Math.max(0, (performance.now() - lib.atAt) / at.ms)) * each.reduce((sum, word) => sum + word[0].length, 0);
+    const word = each.find((one) => (left -= one[0].length) < 0) ?? each.at(-1);
+    return [from + points(piece.slice(0, word.index)).length, from + points(piece.slice(0, word.index + word[0].length)).length];
+  }
+  function readAlong() {
+    if (!lib.at || lib.at.mode !== "read" || performance.now() - lib.atAt > (lib.at.ms ?? 0) + 100) return;
+    light();
+    requestAnimationFrame(readAlong);
+  }
+
+  // A quiz question or a card, under the talk or in the notebook.
+  function study() {
+    const pane = make("div", {});
+    const item = lib.item;
+    if (item?.kind === "quiz") {
+      const card = make("div", { className: "qcard" }, make("span", { className: "mono", style: "color:var(--amber);font-size:8.5px", textContent: `Quiz · ${item.caption} · ${item.n} of ${item.of}` }), make("h5", { textContent: item.question }));
+      item.options.forEach((option, i) => {
+        const answered = item.right != null;
+        const button = make("button", { className: "opt", type: "button", disabled: answered, onclick: () => { lib.chose = i; send({ type: "answer", item: item.item, choice: i }); } }, `${"ABC"[i]}. ${option}`);
+        if (answered && i === item.right) button.classList.add("right");
+        if (answered && i === lib.chose && i !== item.right) button.classList.add("wrong");
+        card.append(button);
+      });
+      if (item.right != null && item.page) card.append(make("button", { className: "cite", type: "button", onclick: () => openBook(item.book, item.page) }, make("i"), `It's on page ${item.page}`));
+      pane.append(card);
+    } else if (item?.kind === "flashcard") {
+      const flash = make("div", { className: "flash", onclick: () => flash.classList.toggle("turned") },
+        make("span", { className: "mono", style: "font-size:8.5px;color:#6e675c", textContent: `Card ${item.n} of ${item.of} · page ${item.page}` }), make("b", { textContent: item.front }), make("p", { textContent: item.back }));
+      pane.append(flash, make("div", { className: "studybar" },
+        make("button", { className: "lpill", type: "button", textContent: "Again", onclick: () => send({ type: "answer", item: item.item, choice: 0 }) }),
+        make("button", { className: "lpill bone", type: "button", textContent: "Got it", onclick: () => send({ type: "answer", item: item.item, choice: 1 }) })));
+    }
+    if (lib.book) {
+      const reached = Math.max(lib.page?.page ?? 1, shelved(lib.book.book)?.page ?? 1);
+      pane.append(make("div", { className: "studybar" },
+        make("button", { className: "lpill", type: "button", textContent: `Quiz me on pages 1 to ${reached}`, onclick: () => send({ type: "study", book: lib.book.book, kind: "quiz", from: 1, to: reached }) }),
+        make("button", { className: "lpill", type: "button", textContent: "Cards", onclick: () => send({ type: "study", book: lib.book.book, kind: "cards" }) })));
+    }
+    return pane;
+  }
+
+  // The notebook: everything left in a document, in page order, beside its details and the study panel.
+  function renderNotebook(side, main, right) {
+    side.className = "lside about";
+    main.className = "lmain";
+    right.className = "lright";
+    const book = lib.book;
+    side.append(make("button", { className: "lrow", type: "button", onclick: () => libView("shelf") }, icon(ICONS.back), make("span", { textContent: "Library" })));
+    if (!book) { main.append(make("p", { className: "lempty", textContent: "Opening…" })); return; }
+    const on = shelved(book.book) ?? { folder: null, tags: [], pages: book.pages, page: book.page, caption: "" };
+    side.append(make("div", { style: "height:12px" }), cover({ ...on, book: book.book, title: book.title, format: book.format }, true), make("h3", { textContent: book.title }),
+      make("div", { className: "bar" }, make("i", { style: `width:${Math.round((book.page / book.pages) * 100)}%` })));
+    const folder = make("input", { value: on.folder ?? "", placeholder: "No folder", ariaLabel: "Folder" });
+    const tags = make("input", { value: on.tags.join(", "), placeholder: "Tags, with commas", ariaLabel: "Tags" });
+    const file = () => send({ type: "file", book: book.book, ...(folder.value.trim() ? { folder: folder.value.trim() } : {}), tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean) });
+    folder.addEventListener("change", file);
+    tags.addEventListener("change", file);
+    const list = make("datalist", { id: "lib-folders" }, ...lib.folders.map((f) => make("option", { value: f.name })));
+    folder.setAttribute("list", "lib-folders");
+    side.append(make("dl", {}, make("dt", { textContent: "Read" }), make("dd", { textContent: `${book.page} of ${book.pages} pages` }),
+      make("dt", { textContent: "Folder" }), make("dd", {}, folder, list), make("dt", { textContent: "Tags" }), make("dd", {}, tags)),
+      make("div", { className: "acts" },
+        make("button", { className: "lpill bone", type: "button", textContent: `Read on from page ${book.page}`, onclick: () => { lib.view = "reader"; send({ type: "read", book: book.book, mode: "read" }); renderLib(); } }),
+        make("button", { className: "lpill", type: "button", textContent: `Teach me from page ${book.page}`, onclick: () => { lib.view = "reader"; send({ type: "read", book: book.book, mode: "teach" }); renderLib(); } }),
+        make("button", { className: "lpill red", type: "button", textContent: "Remove from the Library…", onclick: () => {
+          const left = [["note", "note"], ["highlight", "highlight"], ["talk", "talk"]].map(([kind, name]) => [left_of(kind), name]).filter(([n]) => n)
+            .map(([n, name]) => `${n} ${name}${n === 1 ? "" : "s"}`);
+          const all = left.length > 1 ? `${left.slice(0, -1).join(", ")} and ${left.at(-1)}` : left[0];
+          if (confirm(`Remove “${book.title}”${all ? ` with its ${all}` : ""}? This can't be undone.`)) { send({ type: "remove_book", book: book.book }); lib.book = null; libView("shelf"); }
+        } })));
+    const left_of = (kind) => book.marks.filter((mark) => mark.kind === kind).length;
+    const kept = book.marks.filter((mark) => ["note", "talk", "highlight"].includes(mark.kind));
+    const counts = { all: kept.length, note: 0, talk: 0, highlight: 0 };
+    for (const mark of kept) counts[mark.kind]++;
+    const tabs = make("div", { className: "tabs" });
+    for (const [name, label] of [["all", "Everything"], ["note", "Notes"], ["talk", "Talks"], ["highlight", "Highlights"]]) {
+      const tab = make("button", { type: "button", onclick: () => { lib.tab = name; renderLib(); } }, label, make("em", { textContent: counts[name] }));
+      tab.setAttribute("aria-pressed", String(lib.tab === name));
+      tabs.append(tab);
+    }
+    main.append(tabs);
+    const marks = kept.filter((mark) => lib.tab === "all" || mark.kind === lib.tab);
+    if (!marks.length) main.append(make("p", { className: "lempty", textContent: "Nothing here yet. Notes, highlights and every question you ask while it's open gather here, page by page." }));
+    let page = null;
+    for (const mark of marks) {
+      if (mark.page !== page) {
+        page = mark.page;
+        const heading = book.contents.filter((h) => h.page <= page).at(-1)?.title ?? "";
+        main.append(make("div", { className: "pg mono" }, make("b", { textContent: `Page ${page}` }), heading));
+      }
+      main.append(markItem(mark, true));
+    }
+    right.append(make("div", { className: "lstate mono", textContent: "Study" }), study(), studied(book));
+  }
+
+  // The quizzes and cards kept from a document, by the pages they were made for, each to take again.
+  function studied(book) {
+    const pane = make("div", { className: "lpane" });
+    const sets = new Map();
+    for (const mark of book.marks.filter((mark) => mark.kind === "quiz" || mark.kind === "card")) {
+      const key = `${mark.kind} ${mark.caption}`;
+      sets.set(key, [...(sets.get(key) ?? []), mark]);
+    }
+    if (!sets.size) return pane;
+    pane.append(make("h3", { className: "mono", textContent: "Taken before" }));
+    for (const [key, marks] of sets) {
+      const quiz = key.startsWith("quiz"), [from, to] = (marks[0].caption.match(/(\d+) to (\d+)/) ?? []).slice(1).map(Number);
+      const again = () => send({ type: "study", book: book.book, kind: quiz ? "quiz" : "cards", ...(quiz && from ? { from, to } : {}) });
+      pane.append(make("div", { className: "item" }, make("span", { className: "mono" }, make("i"), `${quiz ? "Quiz" : "Cards"} · ${marks[0].caption} · ${marks.length} ${quiz ? "questions" : "cards"}`),
+        make("button", { className: "lpill small", type: "button", textContent: quiz ? "Take it again" : "Go over them again", onclick: again })));
+    }
+    return pane;
+  }
+
+  // What the engine sends the Library.
+  function showLibrary(event) {
+    Object.assign(lib, { books: event.books, folders: event.folders, tags: event.tags });
+    if (lib.view === "shelf" || lib.view === "notebook") renderLib();
+  }
+  function showBook(event) {
+    if (lib.book?.book !== event.book) lib.chosen = null;
+    lib.book = event;
+    if (document.body.classList.contains("lib-open")) renderLib();
+  }
+  function showPage(event) {
+    const same = lib.page && lib.page.book === event.book && lib.page.page === event.page;
+    if (same && !event.picture) event.picture = lib.page.picture;
+    if (!same) { lib.said = {}; lib.cites = null; }
+    lib.page = event;
+    if (lib.view === "shelf" && document.body.classList.contains("lib-open") && !same) lib.view = "reader";
+    if (lib.view === "reader") renderLib();
+  }
+  function showAt(event) {
+    const was = lib.at;
+    // Where this piece starts in its part: where the last one said in it ended.
+    lib.from = event.mode === "read" ? Math.min(lib.said[event.part] ?? 0, event.upto ?? 0) : 0;
+    if (event.mode === "read" && event.upto != null) lib.said[event.part] = event.upto;
+    Object.assign(lib, { at: event, atAt: performance.now(), turning: true });
+    if (!document.body.classList.contains("lib-open")) return;
+    if (lib.view === "reader" && (!was || was.mode !== event.mode || was.page !== event.page)) renderLib();
+    else light();
+    if (event.mode === "read") requestAnimationFrame(readAlong);
+  }
+  function showFromPage(event) {
+    lib.cites = event;
+    const last = lib.thread.findLast((line) => line.fren);
+    if (last) last.cites = event.cites;
+    if (lib.view === "reader") renderLib();
+  }
+  function showFound(event) {
+    lib.found = event;
+    if (lib.view === "shelf") renderLib();
+  }
+  function showStudy(event) {
+    if (lib.item?.item !== event.item) lib.chose = null;
+    lib.item = event;
+    if (lib.view !== "shelf") renderLib();
+  }
+  // The talk beside the page: the last few lines, yours and Fren's.
+  function libSaid(text, fren) {
+    if (!lib.book) return;
+    const last = lib.thread.at(-1);
+    if (fren && last?.fren && last.open) last.text += text;
+    else lib.thread.push({ text, fren, open: fren });
+    lib.thread = lib.thread.slice(-6);
+  }
+  function libReplyEnd() {
+    const last = lib.thread.at(-1);
+    if (last?.fren) last.open = false;
+    if (lib.view === "reader" && document.body.classList.contains("lib-open")) renderLib();
+  }
 
   setState("asleep");
   connect();

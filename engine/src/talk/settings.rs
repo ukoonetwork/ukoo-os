@@ -1,11 +1,15 @@
-//! The settings the page's Settings shows and changes, each kept in the memory so it lasts across restarts.
+//! The settings the page's Settings shows and changes, each kept in the memory so it lasts across restarts, and the words
+//! Fren was taught, which it lists.
 
 use anyhow::Result;
 use ukoo_core::keeping::Keep;
-use ukoo_protocol::{KeepFor, Setting, ToClient};
+use ukoo_protocol::{KeepFor, Setting, TaughtWord, ToClient};
 
+use crate::audio::mouth::Mouth;
 use crate::memory::speech;
 use crate::memory::store::Store;
+use crate::memory::words as taught_words;
+use crate::talk::screen::Screen;
 
 /// The settings as they are now, for the page.
 pub(super) fn shown(store: &Store) -> Result<ToClient> {
@@ -15,6 +19,24 @@ pub(super) fn shown(store: &Store) -> Result<ToClient> {
         Keep::MyVoice => KeepFor::MyVoice,
     };
     Ok(ToClient::Settings { keep_speech: speech::is_on(store)?, keep_speech_for, kept_speech_bytes: speech::kept(store)?.3 })
+}
+
+/// The words Fren was taught, newest first, for Settings' list.
+pub(super) fn words(store: &Store) -> Result<ToClient> {
+    let mut taught = taught_words::taught(store)?;
+    taught.sort_by_key(|known| std::cmp::Reverse(known.at));
+    Ok(ToClient::Words {
+        words: taught.into_iter().map(|known| TaughtWord { word: known.word, heard: known.heard, said: known.said }).collect(),
+    })
+}
+
+/// After a word is learned or forgotten: the voice says the words as taught, and an open list shows the change.
+pub(super) fn words_changed(store: &Store, mouth: Option<&Mouth>, screen: &Screen) -> Result<()> {
+    if let Some(mouth) = mouth {
+        mouth.say_as(taught_words::said(store)?);
+    }
+    screen.to_page(words(store)?);
+    Ok(())
 }
 
 pub(super) fn set(store: &Store, setting: Setting) -> Result<()> {
@@ -52,5 +74,20 @@ mod tests {
         set(&store, Setting::KeepSpeechFor(KeepFor::Month)).unwrap();
         assert_eq!(speech::keeps(&store).unwrap(), Keep::Month, "what upkeep goes by");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_taught_words_are_listed_newest_first() {
+        use ukoo_core::words::How;
+        let store = Store::in_memory().unwrap();
+        assert_eq!(words(&store).unwrap(), ToClient::Words { words: Vec::new() });
+        taught_words::learn(&store, "Zuri", How::Spelled, Some("Surrey".into()), 1, &|_| true).unwrap();
+        taught_words::learn(&store, "Imani", How::Typed, None, 2, &|_| true).unwrap();
+        taught_words::learn_said(&store, "Zuri", "zoo-ree", 3).unwrap();
+        let listed = vec![
+            TaughtWord { word: "Zuri".into(), heard: vec!["Surrey".into()], said: Some("zoo-ree".into()) },
+            TaughtWord { word: "Imani".into(), heard: Vec::new(), said: None },
+        ];
+        assert_eq!(words(&store).unwrap(), ToClient::Words { words: listed });
     }
 }

@@ -4,6 +4,7 @@ pub mod cli;
 #[cfg(test)]
 pub(crate) mod days;
 pub mod docs;
+pub mod library;
 pub mod plans;
 pub mod recall;
 pub mod research;
@@ -13,3 +14,4 @@ pub mod transfer;
 pub mod upkeep;
 pub mod vault;
 pub mod when;
+pub mod words;

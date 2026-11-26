@@ -1,14 +1,33 @@
 //! The plans Fren lays out, kept in memory and put on the face page: the card, a checklist the page gives a chip on the
-//! line it came with, with the smaller steps written for a step when they wanted more guidance; and the list the page
-//! asks for.
+//! line it came with, with the smaller steps written for a step when they wanted more guidance; and the list of what's
+//! kept, plans and reports, the page asks for, and opens one from.
 
 use anyhow::Result;
 use ukoo_core::steps::{self, LaidOut};
+use ukoo_core::{Message, contract};
 use ukoo_protocol::{Card, Listed, PlanStep, Shows, ToClient};
 
-use crate::memory::docs::{Doc, PLAN};
+use crate::memory::docs::{Doc, Kept, PLAN};
 use crate::memory::store::Store;
+use crate::talk::chat::{Parts, Seen};
+use crate::talk::report;
 use crate::talk::screen::Screen;
+
+/// The title of the plan Fren just laid out in `say`, written by the Mind from the talk it came from: "Plan" when what it
+/// wrote names nothing.
+pub(super) async fn title(parts: Parts<'_>, history: &[Message], said: &str, say: &str) -> String {
+    let Parts { ollama, mind, screen, .. } = parts;
+    match mind.title(ollama, &steps::title_talk(&contract::history(history), said, say)).await {
+        Ok(written) => {
+            if let Some(title) = written.as_deref().and_then(steps::title) {
+                return title;
+            }
+            screen.note(&format!("The plan's title named nothing ({:?}), so it's \"{}\".", written.unwrap_or_default(), steps::UNNAMED));
+        }
+        Err(e) => screen.note(&format!("Couldn't title the plan: {e:#}")),
+    }
+    steps::UNNAMED.to_string()
+}
 
 /// Keeps the plan Fren just laid out in `conversation`, and shows it; its number.
 pub(super) fn keep(store: &Store, screen: &Screen, conversation: i64, plan: LaidOut, at: i64) -> Result<i64> {
@@ -66,11 +85,40 @@ pub(super) fn list(store: &Store) -> Result<ToClient> {
         .docs()?
         .into_iter()
         .map(|doc| Listed {
-            doc: doc.id,
+            doc: doc.id(),
             caption: format!("{} · {}", doc.made("%-d %b"), doc.size()),
-            kind: doc.kind,
-            topic: doc.plan.topic,
+            kind: doc.kind().to_string(),
+            topic: doc.topic().to_string(),
         })
         .collect();
     Ok(ToClient::Docs { docs })
+}
+
+/// Shows a kept document again, opened from the page's list: a plan becomes the one "the second step" means, and a
+/// report rides under the next turns.
+pub(super) fn open(store: &Store, screen: &Screen, seen: &mut Seen, id: i64) -> Result<()> {
+    match store.kept(id)? {
+        Some(Kept::Plan(doc)) => {
+            seen.plan = Some(id);
+            screen.show(card(&doc));
+        }
+        Some(Kept::Report(doc)) => {
+            screen.show(report::card(&doc));
+            seen.reports.ride(&doc.report);
+        }
+        None => screen.note(&format!("There's no d{id} to open: it was forgotten.")),
+    }
+    Ok(())
+}
+
+/// Ticks a plan's step, or its smaller step `part`, off or back on as the page asked, and shows the plan as it is now.
+pub(super) fn tick(store: &Store, screen: &Screen, seen: &mut Seen, id: i64, step: usize, part: Option<usize>, done: bool) -> Result<()> {
+    match store.tick(id, step, part, done)? {
+        Some(doc) => {
+            seen.plan = Some(id);
+            screen.show(card(&doc));
+        }
+        None => screen.note(&format!("There's no step {step} in d{id} to tick.")),
+    }
+    Ok(())
 }

@@ -95,13 +95,18 @@ impl Found {
         page.chain(news).chain(web).collect()
     }
 
+    /// The words of each thing found, as the note gives them.
+    pub(super) fn texts(&self) -> Vec<String> {
+        self.each().into_iter().map(|(text, _)| text).collect()
+    }
+
     fn is_empty(&self) -> bool {
         self.page.is_none() && self.news.is_empty() && self.web.is_empty()
     }
 
     /// What it found, as the Mind reads it. A web page's words are in quotes, as what that page says: a page can say
     /// anything.
-    fn lines(&self) -> String {
+    pub(crate) fn lines(&self) -> String {
         let mut lines = Vec::new();
         if let Some(page) = &self.page {
             lines.push(format!("Wikipedia's page \"{}\" begins: \"{}\"", page.title, page.intro));
@@ -234,6 +239,26 @@ pub fn adding(query: &str, found: &Found) -> String {
 pub fn riding(query: &str, found: &Found) -> String {
     format!(
         "(What you found when you looked \"{query}\" up: {} Beyond this you don't know more about it; say so if they ask.)",
+        found.lines()
+    )
+}
+
+/// The note that rides after Fren offered to tell what it looked up unasked ("Want to hear a fun fact about …?").
+pub fn offered(query: &str, found: &Found) -> String {
+    format!(
+        "(You offered to tell them about this, and looked \"{query}\" up: {} If they say yes, tell them the one most \
+         surprising thing in it, in a sentence or two; if they say no, leave it. Beyond this you don't know more about it; \
+         say so if they ask.)",
+        found.lines()
+    )
+}
+
+/// What the Mind reads to tell, unasked, the best of what Fren looked up in a quiet spell.
+pub fn did_you_know(query: &str, found: &Found) -> String {
+    format!(
+        "The conversation has gone quiet, and you looked \"{query}\" up: {} Tell them the one most surprising thing in \
+         it, the way a friend would: start with \"Did you know\" or \"I just found out\", in one or two short sentences, \
+         with only what's written there.",
         found.lines()
     )
 }

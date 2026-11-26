@@ -13,7 +13,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
-use tauri::{AppHandle, LogicalPosition, Manager, RunEvent, TitleBarStyle, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, DragDropEvent, LogicalPosition, Manager, RunEvent, TitleBarStyle, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tokio::sync::{mpsc, watch};
 use ukoo_protocol::FromClient;
 
@@ -60,12 +62,20 @@ fn main() {
             Ok(())
         })
         .manage(shell)
-        // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back.
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 window.hide().ok();
             }
+            // A file dropped on the window goes to the Library, which says why when it can't take one; the page can't see
+            // a dropped file's path.
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                for path in paths.iter().filter(|path| path.is_file()) {
+                    pick(window.app_handle(), FromClient::Add { path: path.display().to_string() });
+                }
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("Ukoo's window and menu start");

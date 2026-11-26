@@ -234,6 +234,16 @@ impl Client {
         Ok(())
     }
 
+    /// Gives the installed `from` a second name, `to`, as `ollama cp` does: the same files, so no more disk.
+    pub async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        let resp = self.http.post(self.url("/api/copy")).json(&json!({ "source": from, "destination": to })).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            bail!("Ollama couldn't name {from} {to}: {status} {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// What the model can do, such as "thinking"; fails with a hint when it isn't installed.
     pub async fn capabilities(&self, model: &str) -> Result<Vec<String>> {
         #[cfg(test)]

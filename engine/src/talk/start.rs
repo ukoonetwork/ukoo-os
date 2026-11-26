@@ -22,15 +22,15 @@ use crate::audio::speakers::{Speakers, Voices};
 use crate::audio::voices::Voice;
 use crate::body::eyes::{self, Eyes};
 use crate::body::page::{self, FromPage, Page};
-use crate::body::phones;
 use crate::body::rover::{self, Brake, Rover};
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
+use crate::memory::words as taught_words;
 use crate::mind::ollama::{Client, same};
 use crate::mind::{Mind, culture, pick};
 use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
-use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face};
+use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face, watch_saying};
 use crate::talk::trace::Trace;
 
 /// How Fren runs.
@@ -84,9 +84,7 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         How::Serve { port } => (port, Some(page::token())),
         How::Chat | How::Talk => (page::PORT, None),
     };
-    // A memory from before phones, or one this build can't read, keeps phones out.
-    let phones = store.setting(phones::SETTING)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
-    let (page, from_page, serving) = match Page::serve(port, token, phones).await {
+    let (page, from_page, serving) = match Page::serve(port, token).await {
         Ok((page, from_page)) => {
             let serving = format!("Face: {}", page.origin());
             (Some(page), Some(from_page), serving)
@@ -154,6 +152,7 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
     let calling = Arc::new(AtomicBool::new(false));
     if let (Some(face), Some(mouth)) = (face, &audio.mouth) {
         let awake = audio.ears.as_ref().map(|ears| ears.awake.clone());
+        watch_saying(face.clone(), mouth.clone(), screen.replies.clone(), screen.lighting.clone());
         watch_face(face, mouth.clone(), screen.replying.clone(), screen.looking.clone(), awake, calling.clone());
     }
     let mut status = Status {
@@ -171,6 +170,7 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         volume: audio.mouth.as_ref().map(|mouth| mouth.volume()),
         speaks_as: audio.mouth.as_ref().map(|mouth| mouth.voice()),
         muted,
+        chatty: false,
     };
     status.show(&screen, store)?;
 
@@ -282,6 +282,7 @@ impl Audio {
                     screen.note(&format!("Speaking at {:.0}% volume, as set before.", mouth.volume() * 100.0));
                 }
                 mouth.mute(muted);
+                mouth.say_as(taught_words::said(store)?);
                 Some(Arc::new(mouth))
             }
             Err(e) => {

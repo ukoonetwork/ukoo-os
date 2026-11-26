@@ -26,7 +26,7 @@ pub fn starting(asked: &str, installed: &[(String, String)]) -> (String, Option<
     if !same(asked, DEFAULT) || installed.iter().any(|(name, _)| same(name, DEFAULT)) {
         return (asked.to_string(), None);
     }
-    (MODEL.to_string(), Some(format!("{DEFAULT} isn't installed, so Fren thinks with {MODEL}.")))
+    (MODEL.to_string(), Some(format!("{DEFAULT} isn't installed, so Fren thinks with {MODEL}; `ukoo setup` gets it.")))
 }
 
 /// What `/mind` says: the Mind in charge, and the others it can switch to.
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(starting("qwen3:8b", &both), ("qwen3:8b".to_string(), None), "asked for by --mind");
         let (mind, why) = starting(DEFAULT, &installed(&["qwen3:14b"]));
         assert_eq!(mind, MODEL);
-        assert_eq!(why.as_deref(), Some("ufren:0.1-4b isn't installed, so Fren thinks with qwen3:14b."));
+        assert_eq!(why.as_deref(), Some("ufren:0.1-4b isn't installed, so Fren thinks with qwen3:14b; `ukoo setup` gets it."));
         assert_eq!(starting("phi4", &[]).0, "phi4", "one asked for that isn't there fails as it loads, by its own name");
     }
 

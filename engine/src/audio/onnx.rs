@@ -18,6 +18,11 @@ const RUNTIME: &str = "@rpath/libonnxruntime.dylib";
 
 /// The model at `path`, on one thread of the ONNX Runtime sherpa-onnx ships.
 pub fn session(path: &Path) -> Result<Session> {
+    session_on(path, 1)
+}
+
+/// The model at `path`, on `threads` threads: for work done while nobody's talking, such as reading a scan.
+pub fn session_on(path: &Path, threads: usize) -> Result<Session> {
     static STARTED: Mutex<Option<Environment>> = Mutex::new(None);
     let mut started = STARTED.lock().unwrap();
     if started.is_none() {
@@ -27,7 +32,7 @@ pub fn session(path: &Path) -> Result<Session> {
     }
     let environment = started.as_ref().context("ONNX Runtime didn't start")?;
     Session::builder(environment)?
-        .with_intra_threads(1)
+        .with_intra_threads(threads)
         .map_err(|e| anyhow!("{e}"))?
         .commit_from_file(path)
         .with_context(|| format!("no model at {}", path.display()))

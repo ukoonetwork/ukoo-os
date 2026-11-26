@@ -31,6 +31,8 @@ pub async fn fetch(store: &Store, lookups: &Lookups, told: Option<&str>, source:
             let kept = saved(store).ok().flatten().ok_or(Unread::Nothing)?;
             (kept.link.clone(), Some(kept))
         }
+        // A Library page is the Library's to fetch (talk::library).
+        Source::Book(_) | Source::Here(_) => return Err(Unread::Nothing),
     };
     let html = lookups.page(&link).await.map_err(|_| Unread::Failed(aloud::COULDNT_OPEN))?;
     let text = aloud::text_of(&link, &html).map_err(Unread::Failed)?;

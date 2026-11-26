@@ -17,6 +17,7 @@ use ukoo_core::flourish::Flourishes;
 use ukoo_core::manners::said_last;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
+use ukoo_protocol::ToClient;
 
 use crate::audio::ears::{self, Ears, Heard};
 use crate::audio::keywords::Learner;
@@ -25,30 +26,33 @@ use crate::audio::room::RoomSound;
 use crate::audio::voices::{SAMPLE, Voice};
 use crate::body::eyes::{self, Eyes, Look};
 use crate::body::page::FromPage;
-use crate::body::phones;
 use crate::body::rover::Rover;
 use crate::body::show::Lookups;
 use crate::memory::aloud as place;
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
+use crate::memory::words as taught_words;
 use crate::mind::ollama::Client;
 use crate::mind::{self, Mind, pick};
-use crate::talk::aloud::{self, Reader, Riding, Unread};
+use crate::talk::aloud::{self, Opened, Reader, Riding, Source, Unread};
 use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
 use crate::talk::docs;
+use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
 use crate::talk::meeting::{HOW, Tries, meet, offer_due, recorded, remember_answer, set_up, settle, tick, tried};
 use crate::talk::onboarding::{self, FirstMeeting, Word};
 use crate::talk::people::Who;
 use crate::talk::quiet::{after_upkeep, keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
 use crate::talk::reply::{keep_what_was_said, read_ahead, say_line, say_reminder, take_turn};
+use crate::talk::report::{self, Reports};
 use crate::talk::screen::{Screen, Status, clock};
 use crate::talk::settings;
 use crate::talk::start::{How, Up, start};
+use crate::talk::topics::Kind;
 use crate::talk::trace::Trace;
-use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words};
+use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words, keeps_live_words};
 
 // Where the memory keeps how fast Fren speaks, in steps from its normal pace; a speed kept before 16 Nov, as Kokoro's own
 // number, doesn't read as one, so Fren starts at normal.
@@ -73,6 +77,8 @@ const LEARN_WHEN_QUIET: i64 = 10 * 60;
 const COACH_CHECK: Duration = Duration::from_secs(60);
 // How soon it looks again when a plan is due but the room isn't ready for it.
 const COACH_AGAIN: Duration = Duration::from_secs(5);
+// How long the Library's quiet-time work waits after it fails, so a fault can't spin.
+const LIBRARY_AGAIN: Duration = Duration::from_secs(120);
 // How often a reading aloud looks whether the voice needs its next piece.
 const FEED_EVERY: Duration = Duration::from_millis(250);
 
@@ -97,6 +103,14 @@ pub(super) struct Seen {
     pub(super) plan: Option<i64>,
     /// Someone besides the owner was here at the last turn, so what Fren knows of the owner stays out (PEOPLE.md).
     pub(super) in_company: bool,
+    /// The kind of thing chatty mode brought up last, so the next is of another kind.
+    pub(super) raised: Option<Kind>,
+    /// A report asked for and not written yet, a line about one waiting for Fren to wake, and the one shown last.
+    pub(super) reports: Reports,
+    /// The document open in the Library.
+    pub(super) desk: Option<Desk>,
+    /// Documents whose titles fit what was asked for as well: Fren asked which.
+    pub(super) choosing: Option<Choosing>,
 }
 
 /// What Fren knows of its owner, for the Mind's system prompt: only their name while others are here.
@@ -124,6 +138,12 @@ pub(super) struct Said {
 impl Said {
     pub(super) fn typed(text: String, here: bool) -> Self {
         Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new(), by: None }
+    }
+
+    /// What Fren's hearing wrote, with a moment of silence for its sound.
+    #[cfg(test)]
+    pub(super) fn heard(text: String) -> Self {
+        Self { text, typed_here: false, start: Instant::now(), sound: Some(vec![0.0; 1_600]), unsure: Vec::new(), by: None }
     }
 }
 
@@ -156,6 +176,8 @@ pub(super) struct Chose {
     pub(super) asked: bool,
     /// The title of a reading kept from another day, which a hello's reply offered to go on with.
     pub(super) offered: Option<String>,
+    /// A Library document asked for by name, to read or teach.
+    pub(super) read: Option<aloud::Source>,
 }
 
 #[derive(clap::Args)]
@@ -251,6 +273,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     // One upkeep for a whole quiet spell, kept from pass to pass: made anew on every pass, it was dropped by whichever
     // branch fired first, the 2 s learning tick among them, so with ears on it only ever finished at startup.
     let mut upkeep: Option<(i64, Pin<Box<_>>)> = None;
+    // A report's reading or writing, for its pause in the talk, kept from pass to pass the same way.
+    let mut writing: Option<(i64, Pin<Box<_>>)> = None;
+    // The Library's quiet-time work, one batch or one scanned page at a time; after a failure it waits a while.
+    let mut shelving: Option<Pin<Box<_>>> = None;
+    let mut shelve_after = Instant::now();
     screen.prompt();
     loop {
         // Muted, Fren's lines are shown and not said, as in `ukoo chat`.
@@ -269,6 +296,22 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             upkeep =
                 Some((quiet_since, Box::pin(async move { upkeep_when_quiet(store, ollama, &mind, embedder, lookups, quiet_since).await })));
         }
+        let voice_busy = mouth.as_ref().is_some_and(|mouth| mouth.busy());
+        if shelving.is_none() && Instant::now() >= shelve_after && !turns.reading_aloud() && !voice_busy && library::work_waiting(store) {
+            shelving = Some(Box::pin(library::tidy(store, ollama, embedder)));
+        }
+        // A report is read for and written in a pause, as upkeep's work is: anything said drops it until the next.
+        if !seen.reports.waits() || turns.reading_aloud() || writing.as_ref().is_some_and(|(since, _)| *since != quiet_since) {
+            writing = None;
+        }
+        if writing.is_none()
+            && !turns.reading_aloud()
+            && let Some(step) = seen.reports.step()
+        {
+            let (mind, lookups, screen) = (mind.clone(), &lookups, &screen);
+            writing =
+                Some((quiet_since, Box::pin(async move { report::when_quiet(lookups, ollama, &mind, screen, quiet_since, step).await })));
+        }
         let coach_wake = store.next_plan_at()?.map(|at| {
             let wait = (at - Timestamp::now().as_second()).clamp(0, COACH_CHECK.as_secs() as i64);
             coach_at.max(Instant::now() + Duration::from_secs(wait as u64))
@@ -278,6 +321,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         if let Some(mouth) = &mouth
             && status.follow(mouth)
         {
+            status.show(&screen, store)?;
+        }
+        // The page's chatty switch follows the mode, however it ended: no answer, a goodbye, Stop, sleep or mute.
+        if status.chatty != turns.chatty() {
+            status.chatty = turns.chatty();
             status.show(&screen, store)?;
         }
         // A reading aloud gets its next piece as the voice runs low, and is over once all of it has been said.
@@ -298,7 +346,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 }
                 None => break,
             },
-            done = upkept(&mut upkeep), if upkeep.is_some() => {
+            done = finished(&mut upkeep), if upkeep.is_some() => {
                 upkeep = None;
                 screen.clear_prompt();
                 after_upkeep(parts, done)?;
@@ -306,6 +354,33 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 screen.prompt();
                 // A whole quiet spell before the next try, so a failure can't spin.
                 Some(Event::Upkept)
+            }
+            done = worked(&mut shelving), if shelving.is_some() => {
+                shelving = None;
+                match done {
+                    Ok(Some(note)) => {
+                        screen.clear_prompt();
+                        screen.note(&note);
+                        screen.to_page(crate::memory::library::shelf(store)?);
+                        screen.prompt();
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        shelve_after = Instant::now() + LIBRARY_AGAIN;
+                        screen.clear_prompt();
+                        screen.note(&format!("The Library's quiet-time work stopped for a while: {e:#}"));
+                        screen.prompt();
+                    }
+                }
+                None
+            }
+            came = finished(&mut writing), if writing.is_some() => {
+                writing = None;
+                screen.clear_prompt();
+                // Typed in `ukoo chat`, Fren never sleeps, so it tells at once.
+                report::came(parts, &mut seen, came, ears.is_none() || turns.awake())?;
+                screen.prompt();
+                None
             }
             Some(from) = next(&mut from_page) => match from {
                 FromPage::Said(text) => {
@@ -322,6 +397,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 FromPage::Sleep => Some(Event::Sleep { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()) }),
                 FromPage::Mute { halted } => Some(Event::Mute { halted }),
                 FromPage::Unmute => Some(Event::Unmute),
+                FromPage::Chatty(on) => Some(Event::Chatty { on }),
                 FromPage::Settings => {
                     screen.to_page(settings::shown(store)?);
                     None
@@ -335,6 +411,17 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     speech::forget_all(store)?;
                     screen.note("Deleted the kept speech.");
                     screen.to_page(settings::shown(store)?);
+                    None
+                }
+                FromPage::Words => {
+                    screen.to_page(settings::words(store)?);
+                    None
+                }
+                FromPage::ForgetWord(word) => {
+                    if let Some(gone) = taught_words::forget(store, &word)? {
+                        screen.note(&format!("Forgot the word {}.", gone.word));
+                    }
+                    settings::words_changed(store, mouth.as_deref(), &screen)?;
                     None
                 }
                 FromPage::Speed(pace) => {
@@ -373,30 +460,31 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     None
                 }
                 FromPage::Open(id) => {
-                    match store.doc(id)? {
-                        Some(doc) => {
-                            seen.plan = Some(id);
-                            screen.show(docs::card(&doc));
-                        }
-                        None => screen.note(&format!("There's no d{id} to open: it was forgotten.")),
-                    }
-                    None
-                }
-                FromPage::KeepPhones(kept) => {
-                    store.set_setting(phones::SETTING, &kept)?;
+                    docs::open(store, &screen, &mut seen, id)?;
                     None
                 }
                 FromPage::Tick { doc: id, step, part, done } => {
-                    match store.tick(id, step, part, done)? {
-                        Some(doc) => {
-                            seen.plan = Some(id);
-                            screen.show(docs::card(&doc));
+                    docs::tick(store, &screen, &mut seen, id, step, part, done)?;
+                    None
+                }
+                FromPage::Library(message) => {
+                    let parts = Parts { mind: &mind, mouth: mouth.as_deref().filter(|_| !turns.muted()), ..parts };
+                    match library::from_page(parts, &mut seen, message, turns.reading_book()).await {
+                        Ok(read) => read.map(Event::Read),
+                        Err(e) => {
+                            screen.note(&format!("The Library couldn't do that: {e:#}"));
+                            None
                         }
-                        None => screen.note(&format!("There's no step {step} in d{id} to tick.")),
+                    }
+                }
+                // A step opened on the page asks for its smaller steps as they'd say it, so it goes through as a turn.
+                FromPage::Upload { name, bytes } => {
+                    let parts = Parts { mind: &mind, mouth: mouth.as_deref().filter(|_| !turns.muted()), ..parts };
+                    if let Err(e) = library::uploaded(parts, &name, &bytes) {
+                        screen.note(&format!("The Library couldn't add {name}: {e:#}"));
                     }
                     None
                 }
-                // A step opened on the page asks for its smaller steps as they'd say it, so it goes through as a turn.
                 FromPage::Expand { doc: id, step } => match docs::ask_for_smaller(store, id, step)? {
                     Some(text) => {
                         seen.plan = Some(id);
@@ -453,6 +541,13 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     None
                 }
                 Heard::Called => Some(Event::Called),
+                // Shown while Fren is awake; a line it showed that came to nothing is cleared either way.
+                Heard::Hearing(text) => {
+                    if text.is_empty() || turns.awake() {
+                        screen.to_page(ToClient::Hearing { text });
+                    }
+                    None
+                }
                 // The ears have hushed it already, the moment the word was heard.
                 Heard::Stopped { halted } => Some(Event::Stopped { halted }),
                 Heard::Trace(what) => {
@@ -540,9 +635,17 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 .awaiting()
                 .map(|line| Event::AnswerCheck { quiet: parts.mouth.map_or_else(|| since(line.at), |mouth| mouth.quiet_for()) }),
         };
+        // Anything said takes the computer first.
+        if matches!(event, Some(Event::Line { .. } | Event::Heard(_))) {
+            shelving = None;
+        }
         let (mut next_event, mut quit, mut switched) = (event, false, None);
         while let Some(event) = next_event.take() {
+            let heard = matches!(event, Event::Heard(_));
             let actions = turns.step(event, &When::now());
+            if heard && !keeps_live_words(&actions) {
+                screen.to_page(ToClient::Hearing { text: String::new() });
+            }
             sync(&turns, &tries, &ears, &calling);
             let interrupted = || {
                 ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst))
@@ -567,6 +670,10 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         if std::mem::take(&mut offer) {
                             store.set_setting(onboarding::PROGRESS, "offered")?;
                             say_line(parts, &onboarding::offer(), false);
+                        }
+                        // A report written while it slept is told now, and shown.
+                        if let Some((line, doc)) = seen.reports.take_held() {
+                            report::tell(parts, &mut seen, &line, doc)?;
                         }
                     }
                     Action::Slept(why) => slept(&ears, &mouth, &screen, why),
@@ -655,8 +762,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                                 let steps = meeting.insert(set_up(store, ears.is_some())?);
                                 meet(parts, steps, &ears, &mut tries);
                             } else {
-                                // Dropping it ends its request, so Ollama answers now instead of finishing a summary first.
-                                upkeep = None;
+                                // Dropping them ends their requests, so Ollama answers now instead of finishing a summary
+                                // or a report first.
+                                (upkeep, writing) = (None, None);
                                 let chose = take_turn(parts, &mut seen, &said, started, chatty).await;
                                 next_event =
                                     Some(Event::Replied { said: said.text.trim().to_string(), chose: chose.map_err(|e| format!("{e:#}")) });
@@ -664,7 +772,10 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         }
                     }
                     Action::EndReply => screen.end_reply(),
-                    Action::ShowStatus => status.show(&screen, store)?,
+                    Action::ShowStatus => {
+                        status.chatty = turns.chatty();
+                        status.show(&screen, store)?;
+                    }
                     Action::Say(text) => say_line(parts, &text, false),
                     Action::Remind(text) => say_reminder(parts, &text),
                     Action::CallOut(text) => {
@@ -672,8 +783,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         say_line(parts, &chatty::call_out(name.as_deref(), &text), true);
                     }
                     Action::PlanUnanswered(plan) => screen.note(&plan_unanswered(store, plan)?),
-                    Action::KeepGoing { asked } => {
-                        let went = keep_going(parts, &mut seen, asked, interrupted).await;
+                    Action::KeepGoing { asked, fresh } => {
+                        let went = keep_going(parts, &mut seen, asked, fresh, interrupted).await;
                         next_event = Some(Event::KeptGoing { asked, went: went.map_err(|e| format!("{e:#}")) });
                     }
                     Action::TakeBeat { asked } => {
@@ -683,14 +794,27 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     Action::Fetch(source) => {
                         let said = said_last(&seen.messages);
                         let told = seen.reading.as_ref().filter(|told| told.fresh()).map(|told| told.page(&said).to_string());
-                        let fetched = match &mouth {
-                            Some(_) if !turns.muted() => place::fetch(store, &lookups, told.as_deref(), source).await,
-                            _ => Err(Unread::Failed(aloud::NO_VOICE)),
+                        let kept = place::saved(store).ok().flatten();
+                        let in_library = kept.as_ref().and_then(|saved| library::saved_leaf(store, saved));
+                        let fetched = match (&mouth, source) {
+                            (Some(_), _) if turns.muted() => Err(Unread::Failed(aloud::NO_VOICE)),
+                            (None, _) => Err(Unread::Failed(aloud::NO_VOICE)),
+                            (Some(_), Source::Book(leaf)) => library::fetch(parts, &mut seen, leaf, None).await,
+                            (Some(_), Source::Here(leaf)) => {
+                                let leaf = library::here(&seen, leaf);
+                                library::fetch(parts, &mut seen, leaf, None).await
+                            }
+                            (Some(_), Source::Saved) if let Some(leaf) = in_library => {
+                                library::fetch(parts, &mut seen, leaf, kept.as_ref()).await
+                            }
+                            (Some(_), source) => place::fetch(store, &lookups, told.as_deref(), source).await.map(|fetched| {
+                                let opened = Opened { title: fetched.text.title.clone(), book: None };
+                                (fetched, opened)
+                            }),
                         };
-                        next_event = Some(Event::Fetched(fetched.map(|fetched| {
-                            let title = fetched.text.title.clone();
+                        next_event = Some(Event::Fetched(fetched.map(|(fetched, opened)| {
                             reader = Some(fetched);
-                            title
+                            opened
                         })));
                     }
                     Action::ReadOn => {
@@ -702,16 +826,21 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         }
                     }
                     Action::PauseReading => {
+                        if let Some(desk) = seen.desk.as_mut() {
+                            desk.stop_ahead();
+                        }
                         if let (Some(reader), Some(mouth)) = (reader.as_mut(), &mouth) {
                             // Nothing to hush means the voice had said all it was handed.
                             mouth.hush();
                             let stopped_in = reader.stopped(mouth.cut_off().as_deref());
                             seen.aloud = Some(reader.riding(stopped_in));
                             place::keep(store, &reader.saved(Timestamp::now().as_second()))?;
+                            library::stopped_at(parts, &mut seen, reader.place());
                         }
                     }
                     Action::EndReading => {
                         (reader, seen.aloud) = (None, None);
+                        *screen.lighting.lock().unwrap() = None;
                         place::forget(store)?;
                     }
                     Action::Mute => mute(true, &ears, &mouth, store, &mut status, &screen)?,
@@ -725,8 +854,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         Err(e) => screen.note(&format!("Couldn't list the Minds: {e:#}")),
                     },
                     Action::SwitchMind(asked) => {
-                        // A summary or the news would load the old Mind straight back.
-                        upkeep = None;
+                        // A summary, the news or a report would load the old Mind straight back.
+                        (upkeep, writing) = (None, None);
                         match switch_mind(parts, &seen, &asked).await {
                             Ok((next, minds)) => {
                                 screen.note(&format!(
@@ -799,7 +928,10 @@ fn since(at: i64) -> Duration {
 fn feed(reader: &mut Reader, mouth: &Mouth) -> bool {
     let (waiting, making) = mouth.queued();
     if let Some(piece) = reader.next_piece(waiting, making) {
-        mouth.say(&piece);
+        match reader.handed_shown() {
+            Some(shown) => mouth.say_shown(&piece, shown, false),
+            None => mouth.say(&piece),
+        }
     }
     reader.all_given() && !mouth.busy()
 }
@@ -887,10 +1019,18 @@ pub(super) async fn next<T>(channel: &mut Option<mpsc::UnboundedReceiver<T>>) ->
     }
 }
 
-/// The quiet spell's upkeep under way; with none, never done.
-async fn upkept<F: Future>(upkeep: &mut Option<(i64, Pin<Box<F>>)>) -> F::Output {
-    match upkeep {
-        Some((_, upkeep)) => upkeep.as_mut().await,
+/// The Library's quiet-time work under way; with none, never done.
+async fn worked<F: Future>(job: &mut Option<Pin<Box<F>>>) -> F::Output {
+    match job {
+        Some(job) => job.as_mut().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A quiet spell's work under way, upkeep's or a report's; with none, never done.
+async fn finished<F: Future>(work: &mut Option<(i64, Pin<Box<F>>)>) -> F::Output {
+    match work {
+        Some((_, work)) => work.as_mut().await,
         None => std::future::pending().await,
     }
 }

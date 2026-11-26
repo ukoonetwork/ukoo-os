@@ -32,13 +32,9 @@ const SHOW_EVERY: Duration = Duration::from_millis(250);
 pub async fn run(ollama: &Client, args: Args) -> Result<()> {
     let root = crate::ukoo_folder();
     std::fs::create_dir_all(&root)?;
-    let memory: u64 = sysctl("hw.memsize")?.parse().unwrap_or(0);
-    let check = plan::check_mac(std::env::consts::ARCH, &sysctl("kern.osproductversion")?, memory);
-    if let Some(stop) = check.stops.first() {
+    let memory: u64 = sysctl("hw.memsize")?.parse().context("can't tell how much memory this Mac has")?;
+    if let Some(stop) = plan::check_mac(std::env::consts::ARCH, &sysctl("kern.osproductversion")?, memory).first() {
         bail!("{stop}");
-    }
-    for warning in &check.warnings {
-        println!("{warning}");
     }
 
     println!("Looking at what's here…");
@@ -102,10 +98,11 @@ pub async fn run(ollama: &Client, args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Gets everything `plan` lists, in order: the voice models, the Mind, the training tools, Kokoro's examples, ffmpeg.
+/// Gets everything `plan` lists, in order: the voice and Library models, the Mind, the training tools, Kokoro's examples,
+/// ffmpeg.
 async fn get(root: &Path, ollama: &Client, plan: &plan::Plan<'_>, running: bool, app: Option<PathBuf>) -> Result<()> {
     let http = fetch::client()?;
-    for download in plan.downloads.iter().filter(|d| matches!(d.part, Part::Voice | Part::Learning)) {
+    for download in plan.downloads.iter().filter(|d| matches!(d.part, Part::Voice | Part::Learning | Part::Library)) {
         if download.is_archive() {
             let archive = fetch::archive(root, download);
             if !archive.is_file() {
@@ -133,16 +130,19 @@ async fn get(root: &Path, ollama: &Client, plan: &plan::Plan<'_>, running: bool,
         let mut show = shown(mind.name);
         // Only the model's big files: its small ones would each print a line.
         ollama
-            .pull(mind.name, |_, done, total| {
+            .pull(mind.from, |_, done, total| {
                 if total >= 1_000_000 {
                     show(done, total);
                 }
             })
             .await?;
+        if mind.from != mind.name {
+            ollama.copy(mind.from, mind.name).await?;
+        }
         if let MindFound::Other(digest) = plan::mind_found(&ollama.installed().await?, mind) {
             println!(
                 "  {} on ollama.com has changed since Fren was tested on it ({}… then, {}… now): Fren may talk a little differently.",
-                mind.name,
+                mind.from,
                 &mind.digest[..12],
                 &digest[..digest.len().min(12)]
             );

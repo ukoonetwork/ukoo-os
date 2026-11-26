@@ -79,8 +79,13 @@ enum Command {
         #[command(subcommand)]
         change: Option<memory::research::Command>,
     },
-    /// The plans Fren laid out and keeps, newest first; or one of them (d3) as Markdown
+    /// The plans and reports Fren keeps, newest first; or one of them (d3) as Markdown
     Docs { doc: Option<String> },
+    /// The Library: the documents in it; or add a PDF or Word file, forget one, or see what its readers get off a file
+    Library {
+        #[command(subcommand)]
+        command: Option<memory::library::Command>,
+    },
     /// Download and check what Fren needs on this Mac, or say that it's all here
     Setup(setup::Args),
 }
@@ -105,6 +110,10 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     if let Command::Memory(command) = cli.command {
         return memory::cli::run(&ollama, &cli.embedder, &db, command).await;
     }
+    // The Library's commands open the memory themselves, and trying its readers on a file opens none.
+    if let Command::Library { command } = cli.command {
+        return memory::library::command(&ollama, &cli.embedder, &db, command.unwrap_or(memory::library::Command::List)).await;
+    }
     // Setup needs no memory: it runs before there is one.
     if let Command::Setup(args) = cli.command {
         return setup::run(&ollama, args).await;
@@ -122,7 +131,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Chat, launch).await,
         Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Talk, launch).await,
         Command::Serve { port, args } => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Serve { port }, launch).await,
-        Command::Memory(_) | Command::Setup(_) => unreachable!("memory and setup returned above"),
+        Command::Memory(_) | Command::Library { .. } | Command::Setup(_) => unreachable!("memory, library and setup returned above"),
         Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
         Command::Culture { culture } => mind::culture::command(&store, culture),

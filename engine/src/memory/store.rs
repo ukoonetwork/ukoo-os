@@ -289,6 +289,11 @@ impl Store {
         self.dir.as_ref().map(|dir| dir.join("speech"))
     }
 
+    /// Where the Library keeps its copies of the files added to it, next to the memory file (LIBRARY.md, section 3).
+    pub fn library(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join("library"))
+    }
+
     /// Where the sound of one conversation's turns is kept.
     pub fn speech_of(&self, conversation: i64) -> Option<PathBuf> {
         self.speech().map(|speech| speech.join(format!("c{conversation}")))
@@ -401,6 +406,12 @@ impl Store {
             params![conversation, at, speaker, text, actions],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Writes a turn's words again: a name in it put right.
+    pub fn set_turn_text(&self, turn: i64, text: &str) -> Result<()> {
+        self.conn.execute("UPDATE turns SET text = ?2 WHERE id = ?1", params![turn, text])?;
+        Ok(())
     }
 
     /// Rewrites the conversation's last turn, when it's Fren's, to what was actually said of it; drops it when
@@ -579,6 +590,12 @@ impl Store {
     }
 
     /// Recall and the system prompt use only the newest of a chain of updates.
+    /// Writes a fact's words again, keeping its vectors: a name spelled right changes too little to move them.
+    pub fn set_fact_text(&self, id: i64, text: &str) -> Result<()> {
+        self.conn.execute("UPDATE facts SET text = ?2 WHERE id = ?1", params![id, text])?;
+        Ok(())
+    }
+
     pub fn replace_fact(&self, old: i64, new: i64) -> Result<()> {
         self.conn.execute("UPDATE facts SET replaced_by = ?2 WHERE id = ?1", [old, new])?;
         Ok(())

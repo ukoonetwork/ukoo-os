@@ -193,12 +193,7 @@ pub fn article_text(html: &str, most: usize) -> String {
 /// The page's title as its publisher gives it for sharing, else its `<title>` without the site's name after a bar.
 pub fn page_title(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
-    let shared = lower.find("property=\"og:title\"").and_then(|at| {
-        let tag = lower[..at].rfind('<')?;
-        let end = tag + lower[tag..].find('>')?;
-        let content = lower[tag..end].find("content=\"")? + tag + "content=\"".len();
-        Some(plain(&html[content..content + html[content..end].find('"')?]))
-    });
+    let shared = meta(html, &lower, "property=\"og:title\"");
     let titled = || {
         let open = lower.find("<title")?;
         let inside = open + lower[open..].find('>')? + 1;
@@ -206,6 +201,23 @@ pub fn page_title(html: &str) -> Option<String> {
         Some(title.split(" | ").next().unwrap_or_default().trim().to_string())
     };
     shared.filter(|title| !title.is_empty()).or_else(titled).filter(|title| !title.is_empty())
+}
+
+/// What the page says it's about, for search results and sharing.
+pub fn page_description(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    ["name=\"description\"", "property=\"og:description\""]
+        .iter()
+        .find_map(|named| meta(html, &lower, named).filter(|about| !about.is_empty()))
+}
+
+/// The content of the page's `<meta>` tag named so; `lower` is the page in lower case.
+fn meta(html: &str, lower: &str, named: &str) -> Option<String> {
+    let at = lower.find(named)?;
+    let tag = lower[..at].rfind('<')?;
+    let end = tag + lower[tag..].find('>')?;
+    let content = lower[tag..end].find("content=\"")? + tag + "content=\"".len();
+    Some(plain(&html[content..content + html[content..end].find('"')?]))
 }
 
 /// The longest `articleBody` in the page's JSON-LD blocks, as text.
@@ -405,6 +417,11 @@ impl Raised {
     /// What a lookup found, kept the same way: `note` rides, and "read me that" opens what Fren told of it (`page`).
     pub fn looked_up(query: &str, found: Found, note: String) -> Self {
         Self { topic: query.to_string(), link: found.link().to_string(), found: Some(found), note, turns: RIDES_FOR }
+    }
+
+    /// What a lookup found, when this is one.
+    pub fn found(&self) -> Option<&Found> {
+        self.found.as_ref()
     }
 
     /// The page "read me that" and "tell me more" open, given Fren's last words: a story's own; after a lookup, the

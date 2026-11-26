@@ -87,6 +87,9 @@ pub enum Heard {
     Trace(String),
     /// Its name, said while it was asleep.
     Called,
+    /// The line someone is saying, as heard so far, at each short pause while Fren is awake: the page shows it as they
+    /// talk. Empty when a line shown came to nothing.
+    Hearing(String),
     /// "Stop", said while it was talking or with a body connected; it has stopped, and `halted` the body if it was moving.
     Stopped {
         halted: bool,
@@ -122,6 +125,42 @@ impl Guess {
 
 /// The words Parakeet heard in a guess.
 type Guessed = oneshot::Receiver<Result<Transcript>>;
+
+/// The line someone is saying, as the page shows it while they talk: the words held for the rest of it, then the guess at
+/// what came since. Shared by the task that guesses and the one that hears whole pieces.
+#[derive(Default)]
+struct Live {
+    held: String,
+    shown: bool,
+}
+
+impl Live {
+    /// A guess at the piece being said: the line to show, none while it has no words.
+    fn guessed(&mut self, guess: &str) -> Option<String> {
+        let guess = guess.trim();
+        if guess.is_empty() {
+            return None;
+        }
+        self.shown = true;
+        Some(if self.held.is_empty() { guess.to_string() } else { format!("{} {guess}", self.held) })
+    }
+
+    /// Words that sounded unfinished, held for the rest of the line.
+    fn hold(&mut self, text: &str) {
+        self.held = text.to_string();
+    }
+
+    /// A piece came to nothing: what the page shows instead, the words held or nothing, if it showed any of the line.
+    fn dropped(&self) -> Option<String> {
+        self.shown.then(|| self.held.clone())
+    }
+
+    /// The line has ended, on its way as words or dropped with the words held: whether the page showed any of it.
+    fn ended(&mut self) -> bool {
+        self.held.clear();
+        std::mem::take(&mut self.shown)
+    }
+}
 
 /// Hands a moment to learn from to the chat, the oldest going past MOST_CAUGHT; with UKOO_TRACE set, says so.
 fn caught(examples: &Mutex<VecDeque<Example>>, example: Example, heard: &mpsc::UnboundedSender<Heard>) {
@@ -263,7 +302,8 @@ impl Ears {
         let (segments_in, mut segments) = mpsc::unbounded_channel::<(Vec<f32>, Instant, Option<Duration>, Option<Guessed>)>();
         let (guesses_in, mut guesses) = mpsc::unbounded_channel::<(Vec<f32>, oneshot::Sender<Result<Transcript>>)>();
         let (heard_in, heard) = mpsc::unbounded_channel();
-        let called = heard_in.clone();
+        let (called, live) = (heard_in.clone(), Arc::new(Mutex::new(Live::default())));
+        let (showing, live_words) = (heard_in.clone(), live.clone());
         let (awake, closing, talker) = (ears.awake.clone(), ears.closing.clone(), mouth.clone());
         let (strict, stop_try) = (ears.strict.clone(), ears.stop_try.clone());
         let asked = Arc::new(AtomicBool::new(false));
@@ -446,7 +486,8 @@ impl Ears {
             }
         }));
 
-        // Parakeet takes one piece at a time, so only the newest guess is worth its time.
+        // Parakeet takes one piece at a time, so only the newest guess is worth its time. Each goes on the page as they
+        // talk, unless the piece has ended without it or a newer guess has taken its place.
         let guessing = parakeet.clone();
         tokio::spawn(async move {
             while let Some(mut next) = guesses.recv().await {
@@ -455,7 +496,14 @@ impl Ears {
                 }
                 let (samples, words) = next;
                 if !words.is_closed() {
-                    words.send(listen(&guessing, samples).await).ok();
+                    let guessed = listen(&guessing, samples).await;
+                    if let Ok(guess) = &guessed
+                        && !words.is_closed()
+                        && let Some(line) = live_words.lock().unwrap().guessed(&guess.text)
+                    {
+                        showing.send(Heard::Hearing(line)).ok();
+                    }
+                    words.send(guessed).ok();
                 }
             }
         });
@@ -473,6 +521,7 @@ impl Ears {
                         Err(_) if still_talking.load(Ordering::SeqCst) => continue,
                         Err(_) => {
                             let Some(Held { text, over, began, ended, sound, unsure }) = held.take() else { continue };
+                            live.lock().unwrap().ended();
                             if over {
                                 mouth.hush();
                             }
@@ -490,6 +539,12 @@ impl Ears {
                 // Said over Fren, the words decide: it stops for a turn. For anything else the listening thread
                 // carries on, once they're quiet: a scrap like "wait, wait," can come before the rest.
                 let not_a_turn = || asking.store(false, Ordering::SeqCst);
+                // A piece that came to nothing leaves the page showing the words held, or nothing.
+                let unshown = || {
+                    if let Some(line) = live.lock().unwrap().dropped() {
+                        heard_in.send(Heard::Hearing(line)).ok();
+                    }
+                };
                 let trace = |what: String| {
                     if tracing {
                         heard_in.send(Heard::Trace(format!("trace: {what}"))).ok();
@@ -498,6 +553,7 @@ impl Ears {
                 let seconds = samples.len() as f64 / f64::from(RATE);
                 if echo_only(over, stop_try.load(Ordering::SeqCst)) {
                     not_a_turn();
+                    unshown();
                     trace(format!("{seconds:.1} s over Fren, too little of it loud: ignored"));
                     continue;
                 }
@@ -513,6 +569,7 @@ impl Ears {
                 match words {
                     Ok(heard) if heard.text.is_empty() => {
                         not_a_turn();
+                        unshown();
                         trace(format!("{seconds:.1} s of sound, no words from Parakeet: ignored"));
                     }
                     Ok(Transcript { text, unsure }) => {
@@ -530,6 +587,9 @@ impl Ears {
                         let strict = strict.load(Ordering::SeqCst);
                         if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict, stop_try.load(Ordering::SeqCst)) {
                             not_a_turn();
+                            if live.lock().unwrap().ended() {
+                                heard_in.send(Heard::Hearing(String::new())).ok();
+                            }
                             trace(format!("over Fren, not a turn (strict {strict}): \"{text}\""));
                             // What's left of Fren's own voice isn't someone talking over it.
                             if strict && wants_the_turn(&text, &mouth.saying()) {
@@ -553,6 +613,7 @@ impl Ears {
                             },
                         } {
                             // They want the turn: it stops now, even while the Mind is still writing.
+                            live.lock().unwrap().ended();
                             if over {
                                 mouth.hush();
                             }
@@ -562,11 +623,13 @@ impl Ears {
                                 .ok();
                         } else {
                             trace(format!("unfinished, waiting for the rest: \"{text}\""));
+                            live.lock().unwrap().hold(&text);
                             held = Some(Held { text, over, began, ended, sound, unsure });
                         }
                     }
                     Err(e) => {
                         not_a_turn();
+                        unshown();
                         heard_in.send(Heard::Failed(format!("{e:#}"))).ok();
                     }
                 }
@@ -1371,6 +1434,21 @@ mod tests {
         let expected = |i: usize| (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin();
         let worst = (1000..15_000).map(|i| (out[i] - expected(i)).abs()).fold(0.0, f32::max);
         assert!(worst < 0.15, "drifted by {worst}");
+    }
+
+    #[test]
+    fn the_page_shows_the_line_as_heard_so_far() {
+        let mut live = Live::default();
+        assert_eq!(live.guessed(" "), None, "no words yet");
+        assert_eq!(live.dropped(), None, "nothing shown, nothing to clear");
+        assert_eq!(live.guessed("What's the weather in"), Some("What's the weather in".into()));
+        live.hold("What's the weather in");
+        assert_eq!(live.guessed("Lamu"), Some("What's the weather in Lamu".into()), "the next piece after the words held");
+        assert_eq!(live.dropped(), Some("What's the weather in".into()), "a cough after it: back to the words held");
+        assert!(live.ended(), "on its way as words: `said` takes its place");
+        assert_eq!(live.guessed("Hi"), Some("Hi".into()), "a new line starts afresh");
+        assert!(live.ended());
+        assert!(!live.ended(), "shown once");
     }
 
     #[test]

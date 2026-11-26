@@ -236,39 +236,57 @@ pub fn asked_setting(question: usize) -> String {
 
 /// What to bring up with no news waiting, as the tests and evals ask.
 #[cfg(test)]
-pub fn pick(facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
+pub fn pick(facts: &[Kept], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
     pick_with(None, facts, asked, now, roll)
 }
 
-/// What to bring up, if anything: a fact due soon, then a story read lately and not told yet, then a fact learned lately,
-/// then a question. `facts` are (id, text, when learned), newest first, without the ones raised lately; `asked` is when
-/// each question last went out.
-pub fn pick_with(reading: Option<Reading>, facts: &[(i64, String, i64)], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
-    let (at, today) = (now.timestamp().as_second(), now.date());
-    let safe: Vec<&(i64, String, i64)> = facts.iter().filter(|(_, text, _)| !private(text)).collect();
-    let topic = |fact: &(i64, String, i64)| Topic::Fact { id: fact.0, text: fact.1.clone() };
+/// A fact as memory hands it over to raise: its id, its text and when it was learned.
+pub type Kept = (i64, String, i64);
 
-    let due = safe
-        .iter()
-        .filter_map(|fact| days_off(&fact.1, today).filter(|days| (0..=DUE_WITHIN_DAYS).contains(days)).map(|days| (days, *fact)))
-        .min_by_key(|(days, _)| *days);
-    if let Some((_, fact)) = due {
+/// What to bring up, if anything: a fact due soon, then a story read lately and not told yet, then a fact learned lately,
+/// then a question. `facts` are newest first, without the ones raised lately; `asked` is when each question last went
+/// out.
+pub fn pick_with(reading: Option<Reading>, facts: &[Kept], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
+    let topic = |fact: &Kept| Topic::Fact { id: fact.0, text: fact.1.clone() };
+    if let Some(fact) = due(facts, now) {
         return Some(topic(fact));
     }
     if let Some(reading) = reading {
         return Some(Topic::Reading(reading));
     }
-    // A date still to come waits for its day: raised early, the Mind asks as if it had passed.
-    let waits = |fact: &(i64, String, i64)| days_off(&fact.1, today).is_some_and(|days| days >= 0);
-    let fresh = safe.iter().find(|fact| FRESH_FOR.contains(&(at - fact.2)) && !waits(fact));
-    // Past its fortnight a fact is still about them, which beats the same six questions.
-    let older = || safe.iter().find(|fact| at - fact.2 >= FRESH_FOR.end && !waits(fact));
-    if let Some(fact) = fresh.or_else(older) {
+    if let Some(fact) = to_ask(facts, now) {
         return Some(topic(fact));
     }
-    let free: Vec<usize> =
-        (0..QUESTIONS.len()).filter(|&i| asked.get(i).copied().flatten().is_none_or(|last| at - last >= NOT_AGAIN)).collect();
+    let free = rested(asked, now);
     (!free.is_empty()).then(|| Topic::Question(free[roll as usize % free.len()]))
+}
+
+/// The fact whose date comes soonest, within DUE_WITHIN_DAYS; private ones stay out.
+pub(super) fn due<'a>(facts: &'a [Kept], now: &Zoned) -> Option<&'a Kept> {
+    let today = now.date();
+    facts
+        .iter()
+        .filter(|fact| !private(&fact.1))
+        .filter_map(|fact| days_off(&fact.1, today).filter(|days| (0..=DUE_WITHIN_DAYS).contains(days)).map(|days| (days, fact)))
+        .min_by_key(|(days, _)| *days)
+        .map(|(_, fact)| fact)
+}
+
+/// A fact to ask about: one learned lately, else an older one; private ones stay out.
+pub(super) fn to_ask<'a>(facts: &'a [Kept], now: &Zoned) -> Option<&'a Kept> {
+    let (at, today) = (now.timestamp().as_second(), now.date());
+    // A date still to come waits for its day: raised early, the Mind asks as if it had passed.
+    let waits = |fact: &Kept| days_off(&fact.1, today).is_some_and(|days| days >= 0);
+    let mut safe = facts.iter().filter(|fact| !private(&fact.1) && !waits(fact));
+    let fresh = safe.clone().find(|fact| FRESH_FOR.contains(&(at - fact.2)));
+    // Past its fortnight a fact is still about them, which beats the same six questions.
+    fresh.or_else(|| safe.find(|fact| at - fact.2 >= FRESH_FOR.end))
+}
+
+/// The questions that haven't gone out for NOT_AGAIN.
+pub(super) fn rested(asked: &[Option<i64>], now: &Zoned) -> Vec<usize> {
+    let at = now.timestamp().as_second();
+    (0..QUESTIONS.len()).filter(|&i| asked.get(i).copied().flatten().is_none_or(|last| at - last >= NOT_AGAIN)).collect()
 }
 
 /// How many days off a fact's next date is, if it has one: negative once it has gone.
@@ -652,6 +670,8 @@ mod tests {
         assert_eq!(note(false, &[], request), Some(contract::ASK_BACK), "a request, not telling");
         let typed = "what does it take for me to be a badass rust systems engineer";
         assert_eq!(note(false, &[], typed), Some(contract::ASK_BACK), "a question typed without its mark");
+        let need = "I'm not facing any challenge. I just need to know how to monetize it. You're not even helping.";
+        assert_ne!(note(false, &[], need), Some(contract::KEEP_GOING), "a need, not telling");
     }
 
     #[test]

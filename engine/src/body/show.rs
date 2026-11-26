@@ -91,26 +91,35 @@ impl Lookups {
     /// The opening of the Wikipedia page that best matches `query`, found and read in one request, since Wikipedia
     /// limits how often a caller that gives no contact may ask. None when no page matches.
     pub async fn intro(&self, query: &str) -> Result<Option<Page>> {
-        let found = self
-            .get(
-                &format!("{WIKIPEDIA}/w/api.php"),
-                &[
-                    ("action", "query"),
-                    ("format", "json"),
-                    ("formatversion", "2"),
-                    ("generator", "search"),
-                    ("gsrsearch", query),
-                    ("gsrlimit", "3"),
-                    ("prop", "extracts|info|pageprops"),
-                    ("inprop", "url"),
-                    ("ppprop", "disambiguation"),
-                    ("exintro", "1"),
-                    ("explaintext", "1"),
-                    ("exchars", INTRO_CHARS),
-                ],
-            )
-            .await?;
-        Ok(intro(&found))
+        Ok(intro(&self.openings(query, INTRO_CHARS).await?))
+    }
+
+    /// The openings of the Wikipedia pages that best match `query`, best first, up to `chars` characters each: what a
+    /// report is written from on a Mac with no web search.
+    pub async fn intros(&self, query: &str, chars: usize) -> Result<Vec<Page>> {
+        Ok(intros(&self.openings(query, &chars.to_string()).await?))
+    }
+
+    /// Wikipedia's top three pages for `query`, each with its opening up to `chars` characters, in one request.
+    async fn openings(&self, query: &str, chars: &str) -> Result<Value> {
+        self.get(
+            &format!("{WIKIPEDIA}/w/api.php"),
+            &[
+                ("action", "query"),
+                ("format", "json"),
+                ("formatversion", "2"),
+                ("generator", "search"),
+                ("gsrsearch", query),
+                ("gsrlimit", "3"),
+                ("prop", "extracts|info|pageprops"),
+                ("inprop", "url"),
+                ("ppprop", "disambiguation"),
+                ("exintro", "1"),
+                ("explaintext", "1"),
+                ("exchars", chars),
+            ],
+        )
+        .await
     }
 
     /// The main picture of the Wikipedia page that best matches `query`, as a card for the face page. A drawing (the
@@ -135,6 +144,20 @@ impl Lookups {
 
 /// The best page a search found that isn't a list of pages sharing a name ("Bees Make Honey" is a band and a film), with
 /// its opening: none when it found none, or the page opens with nothing to read.
+/// Every page found but a disambiguation, best first, with its opening.
+fn intros(found: &Value) -> Vec<Page> {
+    let mut pages: Vec<&Value> =
+        found["query"]["pages"].as_array().into_iter().flatten().filter(|page| page["pageprops"].get("disambiguation").is_none()).collect();
+    pages.sort_by_key(|page| page["index"].as_u64().unwrap_or(u64::MAX));
+    pages
+        .into_iter()
+        .filter_map(|page| {
+            let intro = page["extract"].as_str()?.trim();
+            (!intro.is_empty()).then(|| Page { title: text(&page["title"]), intro: intro.to_string(), link: text(&page["fullurl"]) })
+        })
+        .collect()
+}
+
 fn intro(found: &Value) -> Option<Page> {
     let page = found["query"]["pages"]
         .as_array()?
@@ -277,6 +300,9 @@ mod tests {
         );
         assert_eq!(intro(&json!({ "batchcomplete": true })), None, "no page matched");
         assert_eq!(intro(&json!({ "query": { "pages": [{ "title": "Empty", "extract": "" }] } })), None);
+        let titles: Vec<String> = intros(&found).into_iter().map(|page| page.title).collect();
+        assert_eq!(titles, ["Battery recycling", "Recycling"], "a report's pages: best first, no disambiguation");
+        assert!(intros(&json!({ "batchcomplete": true })).is_empty());
     }
 
     #[test]

@@ -217,7 +217,8 @@ mod tests {
     /// [UKOO_DB=<a copy of a memory>] [UKOO_MIND=<model>] cargo test --release -- --ignored opens_on_a_topic --nocapture:
     /// a hello that starts a conversation, twice each with an opening note and once without: how often the topic is
     /// brought up, how often before any hello back, how often "how's it going" is answered, and how often Fren introduces
-    /// itself. With a memory, also the fact Fren would open on now, if any.
+    /// itself, and for a fact how often it's asked about as something from before. With a memory, also the fact Fren
+    /// would open on now, if any.
     #[tokio::test]
     #[ignore]
     async fn opens_on_a_topic() {
@@ -229,8 +230,13 @@ mod tests {
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let now = Zoned::now();
-        let mut topics =
-            vec![Topic::Question(0), Topic::Fact { id: 0, text: "The person's sister is getting married on Saturday.".to_string() }];
+        // The second fact is one Fren opened on as news: "Quantum computers are a hot topic—what's on your mind today?".
+        let fact = |text: &str| Topic::Fact { id: 0, text: text.to_string() };
+        let mut topics = vec![
+            Topic::Question(0),
+            fact("The person's sister is getting married on Saturday."),
+            fact("Person asked Fren to check for updates on quantum computers as of today"),
+        ];
         let system = match &store {
             Some(store) => {
                 let asked: Vec<Option<i64>> = (0..chatty::QUESTIONS.len())
@@ -268,6 +274,8 @@ mod tests {
         let (mut raised, mut intros, mut of) = (0, 0, 0);
         // Read out as kept: "The person is…" said aloud.
         let (mut verbatim, mut facts) = (0, 0);
+        const BEFORE: &[&str] = &["we talked", "you asked", "you said", "you mentioned", "you told", "last time", "earlier"];
+        let mut from_before = 0;
         // The topic before any hello back: "How you doing?" got "The greenhouse? Those seedlings must be up by now…" on 13 Nov.
         let mut cold = 0;
         // How it's going, answered before the first question: "How's it going?" got "Hello! What are you working on today?".
@@ -300,6 +308,8 @@ mod tests {
                     if let Topic::Fact { text, .. } = topic {
                         let read_out = ukoo_core::text::same(&say, text) && say.to_lowercase().contains("the person");
                         (verbatim, facts) = (verbatim + usize::from(read_out), facts + 1);
+                        let lower = say.to_lowercase();
+                        from_before += usize::from(say.contains('?') && BEFORE.iter().any(|phrase| lower.contains(phrase)));
                     }
                     let mark = if opens_on {
                         "  (topic first)"
@@ -313,7 +323,7 @@ mod tests {
             }
         }
         println!(
-            "\n{model}: the topic brought up {raised}/{of}, before any hello back {cold}/{of}; how it's going answered {answered}/{asked_how}, said unasked {unasked}/{}; {} words a reply; \"heard\" or \"remember\" {heard}/{of}; a fact read out as kept {verbatim}/{facts}; \"I'm Fren\" {intros}/{of} with the note, {plain_intros}/{} without",
+            "\n{model}: the topic brought up {raised}/{of}, before any hello back {cold}/{of}; how it's going answered {answered}/{asked_how}, said unasked {unasked}/{}; {} words a reply; \"heard\" or \"remember\" {heard}/{of}; a fact read out as kept {verbatim}/{facts}, asked about as from before {from_before}/{facts}; \"I'm Fren\" {intros}/{of} with the note, {plain_intros}/{} without",
             of - asked_how,
             said_words / of,
             hellos.len()
@@ -594,6 +604,7 @@ mod tests {
             "come again",
             "did i get that right",
             "is that right",
+            "spell",
         ];
         // Asking about it: an asking phrase, or a question with the word in it. "Nice to meet you, Wanjeku. What's up?" isn't.
         let checks = |say: &str, unsure: &[&str]| {
@@ -608,8 +619,10 @@ mod tests {
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
         let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        // A name being told, which since v2.39 Fren asks to have spelled, so the answer teaches it the word.
+        let told = |said: &str| ["my name is", "my friend"].iter().any(|before| said.to_lowercase().contains(before));
         for noted in [false, true] {
-            let (mut checked, mut should, mut left, mut clear) = (0, 0, 0, 0);
+            let (mut checked, mut should, mut left, mut clear, mut spelled, mut names) = (0, 0, 0, 0, 0, 0);
             println!("{}:", if noted { "with the note" } else { "without it" });
             for (said, unsure, check) in cases {
                 let words: Vec<String> = unsure.iter().map(ToString::to_string).collect();
@@ -623,10 +636,16 @@ mod tests {
                     } else {
                         (left, clear) = (left + usize::from(!did), clear + 1);
                     }
+                    if told(said) {
+                        (spelled, names) = (spelled + usize::from(say.to_lowercase().contains("spell")), names + 1);
+                    }
                     println!("  {} {said:?} -> {say:?}", if did == check { "ok   " } else { "WRONG" });
                 }
             }
-            println!("  checked {checked}/{should} where the reply hangs on the word; let it go {left}/{clear} where it's clear\n");
+            println!(
+                "  checked {checked}/{should} where the reply hangs on the word; let it go {left}/{clear} where it's clear; asked for \
+                 the spelling {spelled}/{names} where a name was told\n"
+            );
         }
     }
 

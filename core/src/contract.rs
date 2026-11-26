@@ -13,7 +13,7 @@ use crate::steps;
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.37";
+pub const VERSION: &str = "v2.45";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -30,8 +30,8 @@ pub const NAME: &str = "Fren";
 pub const CALL: &str = "Hey Fren";
 /// Its names before, which older memories still use.
 pub const FORMER_NAMES: &[&str] = &["Pebble"];
-/// The Mind the contract is measured on: the evals ask it, setup installs it, and Fren starts on it where UFren isn't
-/// installed (the engine's `mind::pick`).
+/// The Mind the contract is measured on: the evals ask it, and Fren starts on it where UFren isn't installed (the
+/// engine's `mind::pick`).
 pub const MODEL: &str = "qwen3:14b";
 pub const REPLY_IN: &str = "[reply in English]";
 /// Without a body some chance makes it sound less canned; with one, a stray skill would be a real movement.
@@ -79,6 +79,10 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // under an ask for smaller steps for a step of the plan on the page, written the same way (smaller.rs).
 // v2.37, landing after v2.38: v2.38 with, when anyone besides the owner is here, each line starting with who said it, by
 // voice, and memories left out (told "My name is Imani", Fren called everyone Imani and told the guest what the // owner had said of them).
+// v2.42: asked what to do, the Mind first writes a web search for the general question, in a request of its own, and
+// answers under a note of what was found (advice.rs): from memory, UFren and the 14b both said what anyone would.
+// v2.45: a plan laid out is titled by the Mind in a request of its own, from the talk it came from and the plan
+// (steps.rs): cut from the words before step 1, a talk's plan, opened "Here's a plan:", was titled "Plan" (26 Nov).
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -280,8 +284,9 @@ const COMMON: &[&str] = &[
     "just", "like", "well",
 ];
 
-/// What goes under words heard with a low chance in `said`, if any are worth a note. A name being told gets said back
-/// before it's used, since the Mind took a misheard one as given whatever the wording. A word where people address
+/// What goes under words heard with a low chance in `said`, if any are worth a note. A name being told is asked to be
+/// spelled before it's used, since the Mind took a misheard one as given whatever the wording, and the spelling teaches
+/// Fren the word (`words`). A word where people address
 /// someone is left out: live, "Hey Pepe" (Pebble misheard) and "Dude, …" became "You're telling me your name is Pepe
 /// now?". For the rest the Mind decides: the engine asking every time would interrupt far too often.
 pub fn unsure(said: &str, words: &[String]) -> Option<String> {
@@ -291,7 +296,7 @@ pub fn unsure(said: &str, words: &[String]) -> Option<String> {
     let (names, others): (Vec<&String>, Vec<&String>) = words.iter().filter(worth).partition(told);
     let mut notes: Vec<String> = names
         .iter()
-        .map(|name| format!("(Your hearing wasn't sure it caught the name \"{name}\" right: say it back as a question before you use it, like \"{name}? Did I get that right?\")"))
+        .map(|name| format!("(Your hearing wasn't sure it caught the name \"{name}\" right: ask them to spell it before you use it, like \"{name}? How do you spell that?\")"))
         .collect();
     if !others.is_empty() {
         let others: Vec<String> = others.iter().map(|word| format!("\"{word}\"")).collect();
@@ -330,6 +335,29 @@ pub const KEEP_GOING: &str = "(If they asked you something, asked you to do some
 decision, reply as usual. Otherwise they're in the middle of telling you something: just react, in four words or fewer, \
 with \"Yeah.\" or \"Right.\" to go along, \"Ha!\" at something funny, \"Oh no.\" at something bad, \"Wow.\" only at \
 something really impressive, or the like. No take and no question yet.)";
+
+/// What the Mind reads to ask after a hard time they told of on another day.
+pub fn check_in(fact: &str) -> String {
+    format!(
+        "The conversation has gone quiet. On another day they told you about a hard time: \"{fact}\" Ask how it's going \
+         now, the way a close friend would: one short, warm question, under 14 words. No advice, and don't say \"I \
+         remember\".\n{REPLY_IN}"
+    )
+}
+
+/// The subjects `subject_from` gives as examples: a fact with no subject in it got one of them back, so the engine
+/// drops them unless the fact names them.
+pub const SUBJECT_EXAMPLES: [&str; 2] = ["octopuses", "Formula 1"];
+
+/// What the Mind reads to name something worth looking up for them, from a fact it knows about them.
+pub fn subject_from(fact: &str) -> String {
+    format!(
+        "You know this about them: \"{fact}\" Name one thing in it they'd enjoy a fun fact about: a subject in the \
+         world, like \"{}\" or \"{}\", in one to three words, with no person's name. Put only the subject \
+         in \"say\"; if there's none, leave \"say\" empty.\n{REPLY_IN}",
+        SUBJECT_EXAMPLES[0], SUBJECT_EXAMPLES[1]
+    )
+}
 
 /// What the Mind reads in chatty mode once a quiet spell follows its line; `asked` if that line was a question.
 pub fn carry_on(asked: bool) -> String {
@@ -1094,10 +1122,10 @@ mod tests {
         assert_eq!(after_looking_up("(You looked \"bees\" up.)"), "(You looked \"bees\" up.)\n[reply in English]");
     }
     #[test]
-    fn a_name_whisper_was_unsure_of_is_said_back() {
+    fn a_name_heard_unsure_is_asked_to_be_spelled() {
         let note = |said: &str, words: &[&str]| unsure(said, &words.iter().map(ToString::to_string).collect::<Vec<_>>());
         let told = note("My name is Wanjeku.", &["Wanjeku"]).unwrap();
-        assert!(told.contains("the name \"Wanjeku\"") && told.contains("Wanjeku? Did I get that right?"));
+        assert!(told.contains("the name \"Wanjeku\"") && told.contains("Wanjeku? How do you spell that?"));
         assert!(note("Say hi to my friend Okothe.", &["Okothe"]).unwrap().contains("the name \"Okothe\""));
         let other = note("I cooked ugalis tonight.", &["ugalis"]).unwrap();
         assert!(!other.contains("the name") && other.contains("\"ugalis\""));

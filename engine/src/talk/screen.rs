@@ -1,5 +1,7 @@
 //! What the terminal and the face page show.
 
+use crate::talk::aloud::READ_ALONG;
+use crate::talk::library::{Lighting, lit_at};
 use std::cell::Cell;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use ukoo_core::contract;
 use ukoo_core::face::Doing;
 use ukoo_protocol::{Card, Face, ToClient};
 
-use crate::audio::mouth::Mouth;
+use crate::audio::mouth::{Mouth, Reading, Shown};
 use crate::audio::voices::Voice;
 use crate::body::page::Page;
 use crate::memory::store::{Speaker, Store};
@@ -32,6 +34,8 @@ pub(super) struct Status {
     /// The voice it speaks in, as last shown; none without a voice.
     pub(super) speaks_as: Option<Voice>,
     pub(super) muted: bool,
+    /// Chatty mode is on, as last shown.
+    pub(super) chatty: bool,
 }
 
 impl Status {
@@ -49,6 +53,7 @@ impl Status {
             voices: if self.speaks_as.is_some() { Voice::names() } else { Vec::new() },
             speaks_as: self.speaks_as.map(|voice| voice.name().to_string()),
             muted: self.muted,
+            chatty: self.chatty,
         });
         Ok(())
     }
@@ -102,6 +107,30 @@ pub(super) fn watch_face(
     });
 }
 
+// Often enough that the page lights a sound's first word as its voice starts.
+const SAYING_CHECK: Duration = Duration::from_millis(25);
+
+/// Tells the face page how far each sound of the reply it shows goes, and for how long, as it starts. An earlier reply's
+/// sound, still playing once the page has moved on, isn't told, so wrong words never light.
+pub(super) fn watch_saying(page: Page, mouth: Arc<Mouth>, replies: Arc<AtomicU64>, lighting: Lighting) {
+    tokio::spawn(async move {
+        loop {
+            match mouth.reading() {
+                Some(Reading { shown, ms }) if shown.reply == READ_ALONG => {
+                    if let Some(at) = lit_at(&lighting, shown.upto, ms) {
+                        page.send(at);
+                    }
+                }
+                Some(Reading { shown, ms }) if shown.reply == replies.load(Ordering::SeqCst) => {
+                    page.send(ToClient::Saying { upto: shown.upto, ms });
+                }
+                _ => {}
+            }
+            tokio::time::sleep(SAYING_CHECK).await;
+        }
+    });
+}
+
 /// "09:12" today, "Tue 27 Oct 09:12" on other days.
 pub fn clock(at: i64) -> String {
     let Ok(at) = Timestamp::from_second(at) else {
@@ -123,6 +152,10 @@ pub(super) struct Screen {
     pub(super) looking: Arc<AtomicBool>,
     /// How many things have been shown, so the camp's map stops moving once something else is.
     pub(super) shown: Arc<AtomicU64>,
+    /// How many replies the page has been sent, the one it shows last, so what the voice says lights the right one.
+    pub(super) replies: Arc<AtomicU64>,
+    /// Where each piece of a Library page read aloud sits on it.
+    pub(super) lighting: Lighting,
     voiced: bool,
     spoke: Cell<bool>,
     /// While Fren starts, the terminal's last line is redrawn (`draw_starting`), so a line printed wipes it first.
@@ -138,6 +171,8 @@ impl Screen {
             replying: Arc::new(AtomicBool::new(false)),
             looking: Arc::new(AtomicBool::new(false)),
             shown: Arc::new(AtomicU64::new(0)),
+            replies: Arc::new(AtomicU64::new(0)),
+            lighting: Lighting::default(),
             voiced,
             spoke: Cell::new(false),
             starting: Cell::new(false),
@@ -262,9 +297,15 @@ impl Screen {
         print!("{text}");
         std::io::stdout().flush().ok();
         if !self.spoke.replace(true) {
+            self.replies.fetch_add(1, Ordering::SeqCst);
             self.state(Face::Speaking);
         }
         self.to_page(ToClient::Reply { piece: text.to_string() });
+    }
+
+    /// Where the reply the page shows now ends at `upto` characters, for the voice to light it as it's said.
+    pub(super) fn shown(&self, upto: usize) -> Shown {
+        Shown { reply: self.replies.load(Ordering::SeqCst), upto }
     }
 
     pub(super) fn end_reply(&self) {

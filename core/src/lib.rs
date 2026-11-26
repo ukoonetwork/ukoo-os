@@ -1,22 +1,27 @@
 //! Fren's decisions that need no microphone, model, network or database: what the Mind reads, which skills it may
 //! choose, how a reply's words come out, and which face shows. The engine and bench share them.
 
+pub mod advice;
 pub mod contract;
 pub mod corrections;
 pub mod culture;
 pub mod face;
 pub mod flourish;
 pub mod keeping;
+pub mod library;
 pub mod lookup;
 pub mod manners;
 pub mod music;
 pub mod numbers;
+pub mod report;
 pub mod research;
 pub mod skills;
 pub mod smaller;
+pub mod spelling;
 pub mod starting;
 pub mod steps;
 pub mod text;
+pub mod words;
 
 use serde::Serialize;
 

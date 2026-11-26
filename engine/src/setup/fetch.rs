@@ -116,7 +116,8 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
 }
 
 /// Unpacks a downloaded archive with macOS's tar into a folder beside `place`, then moves the folder it holds into
-/// place, so a stopped run never leaves half of one there. The archive is deleted after.
+/// place, or the files when it holds no folder of that name (PDFium's), so a stopped run never leaves half of one there.
+/// The archive is deleted after.
 pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result<()> {
     let (Some(parent), Some(name)) = (place.parent(), place.file_name()) else { bail!("nowhere to unpack {}", download.what) };
     let staging = parent.join(format!(".unpacking-{}", name.to_string_lossy()));
@@ -124,8 +125,7 @@ pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result
     std::fs::create_dir_all(&staging)?;
     let status = tokio::process::Command::new("/usr/bin/tar").arg("-xf").arg(archive).arg("-C").arg(&staging).status().await?;
     ensure!(status.success(), "tar couldn't unpack {}", download.what);
-    let inner = staging.join(name);
-    ensure!(inner.is_dir(), "{} didn't hold the folder {}", download.what, name.to_string_lossy());
+    let inner = if staging.join(name).is_dir() { staging.join(name) } else { staging.clone() };
     let (checked, wanted) = (inner.clone(), download.inside);
     let whole = tokio::task::spawn_blocking(move || unpacked_files(&checked, wanted)).await??;
     ensure!(whole, "{} doesn't hold the files Ukoo OS was tested with", download.what);
@@ -133,7 +133,9 @@ pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result
         std::fs::remove_dir_all(place)?;
     }
     std::fs::rename(&inner, place)?;
-    std::fs::remove_dir_all(&staging)?;
+    if inner != staging {
+        std::fs::remove_dir_all(&staging)?;
+    }
     std::fs::remove_file(archive)?;
     Ok(())
 }
@@ -159,6 +161,35 @@ pub async fn unzip(zip: &Path, into: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_archive_with_no_folder_of_its_own_is_unpacked_into_place() {
+        let root = std::env::temp_dir().join(format!("ukoo-flat-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let files = root.join("made");
+        std::fs::create_dir_all(files.join("lib")).unwrap();
+        std::fs::write(files.join("lib/libthing.dylib"), b"abc").unwrap();
+        let archive = root.join("thing.tgz");
+        let made = std::process::Command::new("/usr/bin/tar").arg("-czf").arg(&archive).arg("-C").arg(&files).arg("lib").status().unwrap();
+        assert!(made.success());
+        let download = Download {
+            what: "a library with no folder of its own",
+            part: crate::setup::plan::Part::Library,
+            url: "https://example.com/thing.tgz",
+            bytes: 1,
+            sha256: "",
+            licence: "MIT",
+            to: "models/thing/build-1",
+            inside: &[("lib/libthing.dylib", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")],
+        };
+        let place = root.join(download.to);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        unpack(&archive, &download, &place).await.unwrap();
+        assert_eq!(std::fs::read(place.join("lib/libthing.dylib")).unwrap(), b"abc");
+        assert!(!archive.exists(), "the archive goes once it's unpacked");
+        assert!(!place.parent().unwrap().join(".unpacking-build-1").exists(), "nothing half unpacked is left");
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn fingerprints_are_sha256_in_lowercase_hex() {

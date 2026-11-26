@@ -6,9 +6,12 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use ukoo_core::library::teach::How;
 use ukoo_core::research;
+use ukoo_protocol::Mode;
 
 use crate::audio::clauses::{Clauses, speakable};
+use crate::audio::mouth::Shown;
 use crate::talk::chatty::words;
 
 /// The most of a page that's read aloud: a long read, with room to spare.
@@ -39,7 +42,43 @@ pub enum Source {
     Told,
     /// The unfinished reading memory keeps.
     Saved,
+    /// A page of a document in the Library, read or taught.
+    Book(Leaf),
+    /// The Library document where it is now, read or taught as `Leaf` says: the part being read when it was stopped, or
+    /// the leaf's own part when nothing tells a later one.
+    Here(Leaf),
 }
+
+/// Where in a Library document to read or teach from: a page, from 1, and when teaching the part, from 1, and how it's
+/// explained.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leaf {
+    pub book: i64,
+    pub page: usize,
+    pub part: Option<usize>,
+    pub mode: Mode,
+    pub how: How,
+}
+
+/// Where a reading of a Library document is, as the floor needs it to move on: its page among `pages`, and when teaching
+/// the part among the page's `parts`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BookAt {
+    pub leaf: Leaf,
+    pub pages: usize,
+    pub parts: usize,
+}
+
+/// A reading in hand: its title, and where it is when it's a Library document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    pub title: String,
+    pub book: Option<BookAt>,
+}
+
+/// The `reply` of a piece of a document read aloud: its `upto` is the piece's number, which the Library turns into a
+/// place on the page.
+pub const READ_ALONG: u64 = u64::MAX;
 
 /// Why nothing is read.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +96,16 @@ pub struct Aloud {
     pub step: Step,
     /// The words are in hand; otherwise only memory has the place, and the page is fetched again to go on.
     pub loaded: bool,
+    /// Where it is, when it's a Library document.
+    pub book: Option<BookAt>,
+    /// What going on reads next, instead of the rest of this: the next page, once Fren has asked.
+    pub next: Option<Source>,
+}
+
+impl Aloud {
+    pub fn new(title: String, step: Step, loaded: bool) -> Self {
+        Self { title, step, loaded, book: None, next: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,6 +127,8 @@ pub struct Text {
     pieces: Vec<String>,
     /// Whether each piece begins a sentence.
     starts: Vec<bool>,
+    /// Where the page shows each piece, when it does.
+    shown: Vec<Option<Shown>>,
 }
 
 /// A page's words as a text to read, or what Fren says when there are none worth reading.
@@ -98,7 +149,43 @@ impl Text {
         pieces.extend(clauses.finish());
         let pieces: Vec<String> = pieces.iter().map(|piece| speakable(piece)).filter(|piece| !piece.is_empty()).collect();
         let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
-        Self { link: link.to_string(), title: title.map_or_else(|| site(link), str::to_string), pieces, starts }
+        let shown = vec![None; pieces.len()];
+        Self { link: link.to_string(), title: title.map_or_else(|| site(link), str::to_string), pieces, starts, shown }
+    }
+
+    /// A Library page's parts, `(part, words)`, read word for word, and where each piece ends among them: its part and
+    /// the character it ends at. The page shows each piece's place through READ_ALONG.
+    pub fn of_parts(link: &str, title: &str, parts: &[(usize, String)]) -> (Self, Vec<(usize, usize)>) {
+        let (mut pieces, mut ends) = (Vec::new(), Vec::new());
+        for (part, words) in parts {
+            let mut clauses = Clauses::default();
+            let mut cut = clauses.clauses(words);
+            cut.extend(clauses.rest());
+            for clause in cut {
+                let piece = speakable(&clause.words);
+                if !piece.is_empty() {
+                    pieces.push(piece);
+                    ends.push((*part, clause.end));
+                }
+            }
+        }
+        let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
+        let shown = (0..pieces.len()).map(|upto| Some(Shown { reply: READ_ALONG, upto })).collect();
+        (Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown }, ends)
+    }
+
+    /// Fren's own words, shown on the page as reply `reply` and lit there as they're said.
+    pub fn spoken(link: &str, title: &str, words: &str, reply: u64) -> Self {
+        let mut clauses = Clauses::default();
+        let mut cut = clauses.clauses(words);
+        cut.extend(clauses.rest());
+        let (pieces, shown): (Vec<String>, Vec<Option<Shown>>) = cut
+            .into_iter()
+            .map(|clause| (speakable(&clause.words), Some(Shown { reply, upto: clause.end })))
+            .filter(|(piece, _)| !piece.is_empty())
+            .unzip();
+        let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
+        Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown }
     }
 
     pub fn len(&self) -> usize {
@@ -151,13 +238,20 @@ pub struct Reader {
     next: usize,
     /// A line to say before the first piece, and whether the voice has it.
     lead: Option<(String, bool)>,
+    /// The piece last handed to the voice; none when it was the lead.
+    handed: Option<usize>,
 }
 
 impl Reader {
     /// Ready to read from the start of the sentence `place` is in, saying `lead` first.
     pub fn new(text: Text, place: usize, lead: Option<&str>) -> Self {
         let place = text.sentence_of(place);
-        Self { text, place, from: place, next: place, lead: lead.map(|lead| (lead.to_string(), false)) }
+        Self { text, place, from: place, next: place, lead: lead.map(|lead| (lead.to_string(), false)), handed: None }
+    }
+
+    /// The piece it goes on from: the first of the sentence the last stop came in.
+    pub fn place(&self) -> usize {
+        self.place
     }
 
     /// Starts the voice again at the place: what it had been handed was dropped with the stop.
@@ -172,11 +266,18 @@ impl Reader {
         }
         if let Some((lead, given)) = self.lead.as_mut().filter(|(_, given)| !given) {
             *given = true;
+            self.handed = None;
             return Some(lead.clone());
         }
         let piece = self.text.pieces.get(self.next)?.clone();
+        self.handed = Some(self.next);
         self.next += 1;
         Some(piece)
+    }
+
+    /// Where the page shows the piece last handed to the voice, when it does.
+    pub fn handed_shown(&self) -> Option<Shown> {
+        self.handed.and_then(|piece| self.text.shown.get(piece).copied().flatten())
     }
 
     /// Everything has been handed to the voice.
@@ -228,7 +329,8 @@ impl Reader {
 
     /// The note that goes with their next turns, after a stop in `piece`.
     pub fn riding(&self, piece: usize) -> Riding {
-        Riding { note: paused(&self.text.title, &site(&self.text.link), &self.text.just_read(piece)), turns: RIDES_FOR }
+        let read = self.text.just_read(piece);
+        Riding { note: paused(&self.text.title, &site(&self.text.link), &read), turns: RIDES_FOR, read }
     }
 }
 
@@ -259,9 +361,15 @@ impl Saved {
 pub struct Riding {
     note: String,
     turns: u8,
+    read: String,
 }
 
 impl Riding {
+    /// What was just read when it stopped.
+    pub fn read(&self) -> &str {
+        &self.read
+    }
+
     pub fn this_turn(&mut self) -> Option<String> {
         (self.turns > 0).then(|| {
             self.turns -= 1;
@@ -297,6 +405,9 @@ pub fn opening(saved: &Saved, start: &str, hello: &str) -> String {
 
 /// The site a link is on, as people say it: "bbc.com" for "https://www.bbc.com/news/…".
 fn site(link: &str) -> String {
+    if link.starts_with("library:") {
+        return "their Library".to_string();
+    }
     let host = link.split("://").nth(1).unwrap_or(link).split(['/', '?', '#']).next().unwrap_or_default();
     host.trim_start_matches("www.").to_string()
 }
@@ -366,6 +477,11 @@ const BACK_TO_READING: &[&str] = &[
     "finish reading",
     "where did we stop reading",
     "pick up the reading",
+    "go on with my reading",
+    "go on with the reading",
+    "carry on with my reading",
+    "continue my reading",
+    "back to my reading",
 ];
 const STOP_READING: &[&str] = &[
     "stop reading",

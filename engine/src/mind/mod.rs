@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use ukoo_core::Message;
+use ukoo_core::advice;
 use ukoo_core::contract::{self, Abilities, Body, Contract, NUM_CTX, NUM_PREDICT, OPENING, REPLY_IN, carry_on, message, quiet, say_so_far};
 use ukoo_core::culture::Culture;
 use ukoo_core::research;
 use ukoo_core::skills::{self, Skill};
+use ukoo_core::steps;
 
 use crate::memory::store::{Speaker, Turn};
 use crate::mind::ollama::{ChatOpts, Client};
@@ -25,14 +27,18 @@ use crate::talk::chatty::{QUESTIONS, Topic};
 /// the project it knew about. A fact it knows goes into its own words (asked to bring one up as it was kept, it read
 /// "The person is considering…" aloud); one of chatty mode's questions is asked as written. Contract v2.16: the hello is
 /// answered first ("How you doing?" got "The greenhouse? Those seedlings must be up by now."), and the fact still comes
-/// before the instructions: after them, the Mind asked about something else it knew in 14 of 30 openings.
+/// before the instructions: after them, the Mind asked about something else it knew in 14 of 30 openings. Contract
+/// v2.40: a fact opens with "We talked about", the one lead-in true of any of them.
 pub fn opening(topic: &Topic) -> String {
     let start = "(A new conversation with someone you've talked with before, so no introductions.";
     let hello = "Answer their hello first, in a word or two, saying how you are only if they asked. Then, in the same reply,";
     match topic {
+        // With no word of where it came from, a fact came out as news of the world; given example lead-ins, they were
+        // said as written, true or not.
         Topic::Fact { text, .. } => format!(
-            "{start} You have been thinking about this: \"{text}\" {hello} bring it up the way a friend would, as a short \
-             question to them, under 12 words. Don't say \"I heard\" or \"I remember\".)"
+            "{start} You two talked about this before: \"{text}\" {hello} say \"We talked about\" and what it was in a few \
+             words, then ask them one short question about it. Under 18 words in all. Don't say \"I heard\" or \"I \
+             remember\".)"
         ),
         Topic::Question(i) => format!("{start} {hello} ask them: \"{}\")", QUESTIONS[*i]),
         Topic::Plan { said, due } => format!(
@@ -70,6 +76,11 @@ pub async fn minds(ollama: &Client) -> Result<Vec<String>> {
     minds.sort();
     Ok(minds)
 }
+
+// A search of ten words, with room to spare.
+const SEARCH_TOKENS: i32 = 60;
+// A title of six words, with room to spare.
+const TITLE_TOKENS: i32 = 40;
 
 pub struct Mind {
     pub contract: Contract,
@@ -148,6 +159,41 @@ impl Mind {
              would, as a short question to them, under 12 words. Don't say \"I remember\".\n{REPLY_IN}"
         );
         self.line(ollama, system, asked).await
+    }
+
+    /// Asks after a hard time they told of, once a conversation goes quiet. It can't move anything.
+    pub async fn check_in(&self, ollama: &Client, system: &str, fact: &str) -> Result<String> {
+        self.line(ollama, system, contract::check_in(fact)).await
+    }
+
+    /// A subject worth looking up for them, drawn from a fact; none when the Mind finds none in it.
+    pub async fn subject(&self, ollama: &Client, system: &str, fact: &str) -> Result<Option<String>> {
+        self.after_quiet(ollama, system, &[], contract::subject_from(fact)).await
+    }
+
+    /// The web search behind an ask for advice, written from the talk so far (`advice::talk`) in a request of its own;
+    /// none when the Mind wrote none.
+    pub async fn search(&self, ollama: &Client, talk: &str) -> Result<Option<String>> {
+        self.write_one(ollama, advice::SEARCH, talk, "search", SEARCH_TOKENS).await
+    }
+
+    /// A plan's title, written from the talk it came from and the plan (`steps::title_talk`) in a request of its own; none
+    /// when the Mind wrote none.
+    pub async fn title(&self, ollama: &Client, talk: &str) -> Result<Option<String>> {
+        self.write_one(ollama, steps::TITLE, talk, "title", TITLE_TOKENS).await
+    }
+
+    /// The one text `field` the Mind writes from `talk`, told what to write by `system`, in a request of its own.
+    async fn write_one(&self, ollama: &Client, system: &str, talk: &str, field: &str, tokens: i32) -> Result<Option<String>> {
+        let messages = [Message::system(system.to_string()), Message::user(talk.to_string())];
+        let schema = json!({ "type": "object", "properties": { field: { "type": "string" } }, "required": [field] });
+        let generated = ollama.chat(&self.contract.model, &messages, &self.opts(tokens, schema), |_| {}).await?;
+        Ok(serde_json::from_str::<Value>(&generated.text).ok().and_then(|reply| reply[field].as_str().map(str::to_string)))
+    }
+
+    /// Tells the best of what Fren looked up in a quiet spell, from the note of what it found. It can't move anything.
+    pub async fn tell(&self, ollama: &Client, system: &str, found: &str) -> Result<String> {
+        self.line(ollama, system, format!("{found}\n{REPLY_IN}")).await
     }
 
     /// The line Fren starts when a plan's time comes, from the coach's note (`contract::nudge`). Like any line Fren

@@ -9,15 +9,19 @@ use ukoo_core::contract::{self, Abilities, Body};
 use ukoo_core::lookup::{Found, Headline, WebPage};
 use ukoo_core::manners::{GOING_IN_CIRCLES, said_last};
 use ukoo_core::numbers;
+use ukoo_core::report::Read;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
 use ukoo_core::{smaller, steps};
 
 use crate::body::eyes::Eyes;
 use crate::body::show::Lookups;
+use crate::body::web::Web;
 use crate::memory::aloud as place;
+use crate::memory::docs::Kept;
 use crate::memory::plans::{NewPlan, State};
 use crate::memory::store::{Speaker, Store};
+use crate::memory::words as taught_words;
 use crate::mind::Mind;
 use crate::mind::ollama::Client;
 use crate::talk::aloud::{Reader, Saved, Text};
@@ -25,6 +29,7 @@ use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED};
 use crate::talk::chatty::Topic;
 use crate::talk::quiet::{after_upkeep, opening_topic, upkeep_when_quiet};
 use crate::talk::reply::take_turn;
+use crate::talk::report::{self, Came, Step};
 use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
 
@@ -293,32 +298,85 @@ async fn a_missed_plan_is_asked_about_at_the_next_hello() {
 }
 
 #[tokio::test]
-async fn a_plan_asked_for_is_kept_and_put_on_the_face_page() {
-    let plan = r#"{"say": "For your bakery: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May. I'm guessing weekends.", "do": []}"#;
+async fn a_plan_asked_for_is_titled_kept_and_put_on_the_face_page() {
+    let plan = r#"{"say": "Here's a plan: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May. I'm guessing weekends.", "do": []}"#;
+    let title = r#"{"title": "Opening a small bakery"}"#;
     let flours = r#"{"say": "1. Bread flour. 2. Rye. 3. Spelt.", "do": []}"#;
-    let mut room = Room::new("plan", Abilities::default(), &[plan, flours]).await;
+    let mut room = Room::new("plan", Abilities::default(), &[plan, title, flours]).await;
     room.says("Make me a plan for my bakery.").await;
     assert!(room.asked()[0].contains(steps::NOTE), "the note to lay it out goes under the ask");
+    let titling = &room.requests()[1];
+    assert_eq!(titling[0], ("system", steps::TITLE.to_string()), "titled in a request of its own");
+    assert!(
+        titling[1].1.starts_with("They ask now: Make me a plan for my bakery.\n\nThe plan: Here's a plan: 1. Bake"),
+        "{}",
+        titling[1].1
+    );
     let kept = room.store.docs().unwrap();
-    assert_eq!((kept.len(), kept[0].plan.topic.as_str(), kept[0].plan.steps.len()), (1, "Your bakery", 3));
-    assert_eq!(kept[0].plan.after, "I'm guessing weekends.");
+    let Some(Kept::Plan(doc)) = kept.first() else { panic!("a plan: {kept:?}") };
+    assert_eq!((kept.len(), doc.plan.topic.as_str(), doc.plan.steps.len()), (1, "Opening a small bakery", 3));
+    assert_eq!(doc.plan.after, "I'm guessing weekends.");
     assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1, "its card goes on the face page");
     room.says("What are three good flours for bread?").await;
     assert_eq!(room.store.docs().unwrap().len(), 1, "a list nobody asked to lay out isn't kept");
 }
 
 #[tokio::test]
+async fn a_report_asked_for_is_written_in_a_pause_then_kept_told_and_shown() {
+    let on_it = r#"{"say": "On it: a report on how bees make honey.", "do": []}"#;
+    let written = r#"{"title": "How Bees Make Honey", "sections": [
+        {"heading": "Nectar", "lead": "", "points": [{"text": "Honey bees turn nectar into honey inside the hive.", "source": 1}]},
+        {"heading": "The hive", "lead": "", "points": [
+            {"text": "A hive holds one queen and up to 60,000 worker bees.", "source": 2},
+            {"text": "Workers fan their wings to dry the nectar.", "source": 2}
+        ]}
+    ]}"#;
+    let found = r#"{"say": "Bees turn nectar into honey in the hive, and a hive can hold 60,000 workers.", "do": []}"#;
+    let mut room = Room::new("report", Abilities::default(), &[on_it, written, found]).await;
+    room.says("Write me a report on how bees make honey.").await;
+    assert!(room.asked()[0].contains(&ukoo_core::report::on_it("how bees make honey")), "{:?}", room.asked());
+    assert!(room.store.docs().unwrap().is_empty(), "nothing written during the turn");
+    let Some(Step::Read { query }) = room.seen.reports.step() else { panic!("it reads first, in a pause") };
+    let page = |title: &str, text: &str| Read {
+        title: title.into(),
+        site: "example.org".into(),
+        link: format!("https://example.org/{title}"),
+        text: text.into(),
+    };
+    let read = vec![
+        page("Honey", "Honey bees turn nectar into honey inside the hive. A strong colony makes about 25 kilograms of honey a year."),
+        page("Hive", "A hive holds one queen and up to 60,000 worker bees. Workers fan their wings to dry the nectar."),
+    ];
+    assert!(room.seen.reports.came(Came::Read { query, read: Ok(read) }).is_none(), "read, it waits to be written");
+    let Some(Step::Write { topic, said, query, read }) = room.seen.reports.step() else { panic!("then it writes") };
+    let written = report::write(&room.ollama, &room.mind, &topic, &said, &read, &query).await;
+    assert!(room.asked()[1].starts_with("Sources:\n[1] Honey: Honey bees"), "{}", room.asked()[1]);
+    let mut seen = std::mem::take(&mut room.seen);
+    report::came(room.parts(), &mut seen, Came::Written(written), true).unwrap();
+    room.seen = seen;
+    let kept = room.store.docs().unwrap();
+    let Some(Kept::Report(doc)) = kept.first() else { panic!("a report: {kept:?}") };
+    assert_eq!((doc.topic.as_str(), doc.report.title.as_str(), doc.report.points()), ("how bees make honey", "How Bees Make Honey", 3));
+    assert_eq!(room.kept().last(), Some(&(Speaker::Ukoo, ukoo_core::report::ready("how bees make honey"))), "said, and kept with the talk");
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1, "its card goes on the face page");
+    room.says("What did you find?").await;
+    assert!(room.asked()[2].contains("(The report on the screen is \"How Bees Make Honey\"."), "{}", room.asked()[2]);
+}
+
+#[tokio::test]
 async fn smaller_steps_asked_for_go_under_their_step() {
     let plan = r#"{"say": "For your bakery: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May.", "do": []}"#;
     let parts = r#"{"say": "Start here: 1. List what bakeries nearby charge. 2. Work out what each loaf costs you. 3. Price a little under them.", "do": []}"#;
-    let mut room = Room::new("smaller", Abilities::default(), &[plan, parts]).await;
+    let mut room = Room::new("smaller", Abilities::default(), &[plan, r#"{"title": "Your bakery"}"#, parts]).await;
     room.says("Make me a plan for my bakery.").await;
     room.says("How do I do the second one?").await;
     let asked = room.asked();
-    assert!(asked[1].contains(smaller::SMALLER) && asked[1].contains("\"Price them\""), "the note names the step: {}", asked[1]);
-    assert!(!asked[1].contains(steps::NOTE), "not a new plan");
-    let doc = &room.store.docs().unwrap()[0];
-    assert_eq!((room.store.docs().unwrap().len(), doc.parts[&2].steps.len()), (1, 3), "under step 2 of the one plan");
+    assert!(asked[2].contains(smaller::SMALLER) && asked[2].contains("\"Price them\""), "the note names the step: {}", asked[2]);
+    assert!(!asked[2].contains(steps::NOTE), "not a new plan");
+    assert_eq!(asked.len(), 3, "smaller steps aren't titled");
+    let kept = room.store.docs().unwrap();
+    let Some(Kept::Plan(doc)) = kept.first() else { panic!("a plan: {kept:?}") };
+    assert_eq!((kept.len(), doc.parts[&2].steps.len()), (1, 3), "under step 2 of the one plan");
     assert_eq!(room.screen.shown.load(Ordering::SeqCst), 2, "the plan's card again, with them");
 }
 
@@ -473,6 +531,28 @@ async fn asked_to_look_it_up_with_nothing_said_before_it_asks_what() {
     let asked = room.asked();
     assert!(asked[0].contains("asked you to look something up, but you didn't catch what"), "{asked:?}");
     assert!(!asked[0].contains(ukoo_core::contract::ASK_BACK), "a lookup's note goes without the ask-back note: {asked:?}");
+}
+
+#[tokio::test]
+async fn asked_what_to_do_the_mind_writes_a_search_first() {
+    let search = r#"{"search": "how to respond to a rent increase you can't afford"}"#;
+    let mut room = Room::new("advice", Abilities::default(), &[search, OK]).await;
+    room.lookups = Lookups::unreachable().unwrap().with_web(Some(Web::unreachable().unwrap()));
+    room.says("My landlord wants to raise my rent by a third, what should I do?").await;
+    let requests = room.requests();
+    assert_eq!(requests[0][0].1, ukoo_core::advice::SEARCH);
+    assert_eq!(requests[0][1].1, "They ask now: My landlord wants to raise my rent by a third, what should I do?");
+    // Nothing came back, so the reply is the one it would have been.
+    assert_eq!(requests.len(), 2);
+    assert!(!room.asked()[1].contains("They want your advice"), "{:?}", room.asked());
+}
+
+#[tokio::test]
+async fn with_no_web_search_advice_is_asked_for_without_one() {
+    let mut room = Room::new("advice-no-web", Abilities::default(), &[OK]).await;
+    room.lookups = Lookups::unreachable().unwrap();
+    room.says("My landlord wants to raise my rent by a third, what should I do?").await;
+    assert_eq!(room.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -706,4 +786,196 @@ async fn a_correction_doesnt_look_up_the_misheard_words_again() {
     let asked = room.asked();
     assert!(asked[0].contains("\"Kisumo\" up online"), "{asked:?}");
     assert!(asked[1].starts_with("Look up Kisumo. I meant Kisumu.") && !asked[1].contains("up online"), "{asked:?}");
+}
+
+impl Room {
+    /// What Fren's hearing wrote of what was said.
+    async fn hears(&mut self, text: &str) -> Chose {
+        let mut seen = std::mem::take(&mut self.seen);
+        let chose = take_turn(self.parts(), &mut seen, &Said::heard(text.to_string()), None, false).await.unwrap();
+        self.seen = seen;
+        chose
+    }
+}
+
+#[tokio::test]
+async fn asked_to_say_or_spell_it_does_just_that() {
+    let mut room = Room::new("letters", Abilities::default(), &[]).await;
+    room.says("Say A").await;
+    room.says("Repeat after me. B").await;
+    room.says("Spell jumbo.").await;
+    let fren: Vec<String> = room.kept().into_iter().filter(|(who, _)| *who == Speaker::Ukoo).map(|(_, said)| said).collect();
+    assert_eq!(fren, ["A.", "B.", "J-U-M-B-O. Jumbo."]);
+    assert!(room.asked().is_empty(), "the Mind isn't asked: {:?}", room.asked());
+}
+
+#[tokio::test]
+async fn a_word_spelled_after_a_mishearing_is_said_back_and_heard_right_after() {
+    let replies = [r#"{"say": "Surrey sounds solid.", "do": []}"#, r#"{"say": "Nairobi suits Zuri.", "do": []}"#];
+    let mut room = Room::new("spelled", Abilities::default(), &replies).await;
+    room.hears("My company is Surrey.").await;
+    room.hears("No, it's spelled Z, U, R, I.").await;
+    assert_eq!(room.kept()[3], (Speaker::Ukoo, "Z-U-R-I. Zuri. Got it, I'll remember that.".to_string()));
+    let taught = taught_words::taught(&room.store).unwrap();
+    assert_eq!((taught[0].word.as_str(), taught[0].heard.as_slice()), ("Zuri", ["Surrey".to_string()].as_slice()));
+    room.hears("We moved Surrey to Nairobi.").await;
+    assert_eq!(room.kept()[4], (Speaker::Person, "We moved Zuri to Nairobi.".to_string()), "memory keeps it as taught");
+    let asked = room.asked();
+    assert!(asked.last().unwrap().starts_with("We moved Zuri to Nairobi."), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_name_typed_after_a_mishearing_is_learned_and_the_mind_answers_as_usual() {
+    let replies = [
+        r#"{"say": "Surrey sounds solid.", "do": []}"#,
+        r#"{"say": "Zuri, got it.", "do": []}"#,
+        r#"{"say": "Big week for Zuri.", "do": []}"#,
+    ];
+    let mut room = Room::new("typed-name", Abilities::default(), &replies).await;
+    room.hears("My company is Surrey.").await;
+    room.says("It's Zuri, not Surrey.").await;
+    room.hears("Surrey just hit ten million.").await;
+    let asked = room.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[2].starts_with("Zuri just hit ten million."), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_word_heard_right_is_left_as_heard_and_teaches_nothing() {
+    let mut room = Room::new("heard-name", Abilities::default(), &[r#"{"say": "Nice.", "do": []}"#]).await;
+    room.hears("I went to see Imani today.").await;
+    assert!(taught_words::taught(&room.store).unwrap().is_empty(), "a heard name may be a mishearing");
+}
+
+#[tokio::test]
+async fn a_spelling_taken_wrong_is_put_right_by_spelling_it_again() {
+    let mut room = Room::new("respelled", Abilities::default(), &[]).await;
+    room.hears("My name is spelled A A M A R A.").await;
+    room.hears("No, A M A R A.").await;
+    let taught: Vec<String> = taught_words::taught(&room.store).unwrap().into_iter().map(|taught| taught.word).collect();
+    assert_eq!(taught, ["Amara"]);
+    assert!(room.kept()[3].1.starts_with("A-M-A-R-A. Amara."), "{:?}", room.kept());
+}
+
+#[tokio::test]
+async fn asked_to_forget_a_word_it_forgets_it_or_says_it_was_never_taught() {
+    let mut room = Room::new("forget-word", Abilities::default(), &[r#"{"say": "Surrey sounds solid.", "do": []}"#]).await;
+    room.hears("My company is Surrey.").await;
+    room.hears("No, it's spelled Z, U, R, I.").await;
+    room.says("Forget the word Zuri.").await;
+    room.says("Forget the word Ukoo.").await;
+    let fren: Vec<String> = room.kept().into_iter().filter(|(who, _)| *who == Speaker::Ukoo).map(|(_, said)| said).collect();
+    assert_eq!(fren[2..], ["Okay, I've forgotten Zuri.", "You haven't taught me Ukoo."]);
+    assert!(taught_words::taught(&room.store).unwrap().is_empty());
+    assert_eq!(room.asked().len(), 1, "only the first line went to the Mind: {:?}", room.asked());
+}
+
+#[tokio::test]
+async fn taught_how_a_word_is_said_it_says_it_back_to_check() {
+    let mut room = Room::new("pronounced", Abilities::default(), &[r#"{"say": "Surrey sounds solid.", "do": []}"#]).await;
+    room.hears("My company is Surrey.").await;
+    room.hears("No, it's spelled Z, U, R, I.").await;
+    room.hears("And it's pronounced zoo-ree.").await;
+    room.says("Say Imani like ee-MAH-nee.").await;
+    let fren: Vec<String> = room.kept().into_iter().filter(|(who, _)| *who == Speaker::Ukoo).map(|(_, said)| said).collect();
+    assert_eq!(fren[2..], ["Zuri. Like that?", "Imani. Like that?"]);
+    let said = taught_words::said(&room.store).unwrap();
+    assert_eq!(said, [("Zuri".to_string(), "zoo-ree".to_string()), ("Imani".to_string(), "ee-MAH-nee".to_string())]);
+    let taught = taught_words::taught(&room.store).unwrap();
+    assert_eq!(taught[1].how, ukoo_core::words::How::Typed, "typed, the word is theirs: {taught:?}");
+}
+
+#[tokio::test]
+async fn with_no_document_open_and_none_on_the_shelf_the_library_adds_nothing() {
+    // Contract v2.44 is the Library's, and its notes and answers need a document open or a title on the shelf: these lines,
+    // which look like its asks, go to the Mind as they did under v2.43, so the skill-choice evals and the reference call read
+    // the same prompts.
+    let lines = [
+        "Read me the news.",
+        "Open the window.",
+        "Show me the weather in Lamu.",
+        "Quiz me.",
+        "Note that I owe Wanjiru lunch.",
+        "Next page.",
+    ];
+    let mut room = Room::new("library-quiet", Abilities::default(), &[OK; 6]).await;
+    for line in lines {
+        room.says(line).await;
+    }
+    let asked = room.asked();
+    assert_eq!(asked.len(), lines.len(), "every line went to the Mind: {asked:?}");
+    for (line, message) in lines.iter().zip(&asked) {
+        assert!(message.starts_with(line), "{message}");
+        assert!(!message.contains("open in their Library"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_quiz_on_the_same_pages_again_gives_the_same_questions() {
+    use crate::memory::library;
+    use crate::memory::library::shelf::QUIZ;
+
+    let words = "Markets fail when prices leave out costs that fall on other people, such as smoke from a factory that harms the \
+                 health of everyone living downwind, so the factory makes more than is good for everyone.";
+    let question = format!(
+        r#"{{"question": "When do markets fail?", "options": ["When prices leave out costs that fall on other people", "When every price is right", "When factories close"], "right": 0, "sentence": "{words}"}}"#
+    );
+    let mut room = Room::new("library-quiz", Abilities::default(), &[question.as_str(), question.as_str()]).await;
+    let file = library::word_file(&room.folder, "failure.docx", "Market failure", &[words]);
+    let book = library::add(&room.store, &file, now()).unwrap().book;
+    room.says("Open market failure.").await;
+    room.says("Quiz me.").await;
+    let first = room.kept().last().map(|(_, said)| said.clone()).unwrap();
+    assert!(first.starts_with("Question 1 of 1. When do markets fail?"), "{first}");
+    room.says("A").await;
+    assert!(room.kept().last().is_some_and(|(_, said)| said.contains("1 of 1 right")), "{:?}", room.kept().last());
+    room.says("Quiz me.").await;
+    assert_eq!(room.kept().last().map(|(_, said)| said.clone()), Some(first), "the same question, taken again");
+    let written = room.asked().iter().filter(|asked| asked.contains("multiple-choice question")).count();
+    assert_eq!(written, 1, "written once: {:?}", room.asked());
+    assert_eq!(room.store.marks(book, &[QUIZ]).unwrap().len(), 1, "and kept once");
+}
+
+#[tokio::test]
+async fn a_document_opened_by_voice_takes_its_questions_and_moves_until_its_closed() {
+    use crate::memory::library;
+    use crate::memory::library::shelf::TALK;
+    use crate::talk::aloud::Source;
+    use ukoo_protocol::Mode;
+
+    let mut room = Room::new("library-desk", Abilities::default(), &[OK; 4]).await;
+    let words = ["Markets fail when prices leave out costs.", "A tax on pollution puts the cost back into the price."];
+    let file = library::word_file(&room.folder, "failure.docx", "Market failure", &words);
+    let failure = library::add(&room.store, &file, now()).unwrap().book;
+    let file = library::word_file(&room.folder, "power.docx", "Market power", &["A monopoly sets its own price."]);
+    let power = library::add(&room.store, &file, now()).unwrap().book;
+    library::embed_some(&room.store, &room.ollama, "scripted", library::EMBED_BATCH).await.unwrap();
+
+    room.says("Open market.").await;
+    // In the shelf's order: the latest added first.
+    assert_eq!(room.kept().last().map(|(_, said)| said.as_str()), Some("Which one: \"Market power\" or \"Market failure\"?"));
+    room.says("The second one.").await;
+    assert_eq!(room.seen.desk.as_ref().map(|desk| desk.book), Some(failure));
+    assert_ne!(Some(power), room.seen.desk.as_ref().map(|desk| desk.book));
+
+    let read = room.says("Read it to me.").await;
+    assert!(matches!(read.read, Some(Source::Book(leaf)) if leaf.book == failure && leaf.mode == Mode::Read), "{:?}", read.read);
+    room.says("Remember that I park on level 3.").await;
+    room.says("Why do markets fail?").await;
+    room.says("Close the book.").await;
+    assert!(room.seen.desk.is_none());
+    room.says("Why do markets fail?").await;
+
+    let asked = room.asked();
+    assert_eq!(asked.len(), 3, "the Library answered the rest: {asked:?}");
+    assert!(
+        asked[0].starts_with("Remember that I park") && !asked[0].contains("open in their Library"),
+        "memory's, not a note: {}",
+        asked[0]
+    );
+    assert!(asked[1].contains("open in their Library") && asked[1].contains("prices leave out costs"), "{}", asked[1]);
+    assert!(!asked[2].contains("open in their Library"), "closed: {}", asked[2]);
+    let talks = room.store.marks(failure, &[TALK]).unwrap();
+    assert_eq!(talks.len(), 1, "the question asked with it open is kept on its page");
+    assert_eq!(talks[0].body["asked"], "Why do markets fail?");
 }

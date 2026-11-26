@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use sherpa_onnx::{GenerationConfig, LinearResampler};
 
-use crate::audio::mouth::kokoro;
+use crate::audio::mouth::{KOKORO, kokoro};
 
 // The name ends each, or nearly: the detector learns from the second that ends just after the last word.
 const CALLS: &[&str] = &[
@@ -169,7 +169,7 @@ fn whole(folder: &Path, each: usize) -> bool {
 /// A set already whole is kept, and the paces and picks come out as in one run. Each set is written under another
 /// name and renamed once whole, so a stopped run leaves none half made; `made_one` hears its name and minutes of speech.
 pub fn make(models: &Path, out: &Path, mut made_one: impl FnMut(&str, f64)) -> Result<()> {
-    let kokoro = kokoro(&models.join("tts/kokoro-multi-lang-v1_0"), "model.onnx", THREADS).context("Kokoro didn't load")?;
+    let kokoro = kokoro(&models.join(KOKORO), "model.onnx", THREADS).context("Kokoro didn't load")?;
     ensure!(kokoro.num_speakers() as usize == VOICES, "Kokoro has {} voices, not {VOICES}", kokoro.num_speakers());
     let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).context("no resampler for Kokoro's rate")?;
     let mut seed = 0x2545_f491_4f6c_dd1du64;

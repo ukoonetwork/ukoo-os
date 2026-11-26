@@ -65,6 +65,8 @@ const ASKING: &[&str] = &[
     "i want you to",
     "i need you to",
     "i'd like you to",
+    // As speech recognition writes it: on 25 Nov "I would like you to create a report…" was taken for telling, and got "Yeah.".
+    "i would like you to",
     "please",
 ];
 
@@ -83,9 +85,22 @@ const AFTER_ASKING: &[&str] = &[
 const ASKING_FIRST: &[&str] = &["do", "does", "did", "is", "are", "was", "were", "should", "can", "could", "would", "will", "has", "have"];
 const ASKED_OF: &[&str] = &["i", "you", "we", "they", "he", "she", "it", "there", "this", "that", "anyone", "anybody", "someone"];
 
-/// Whether a line asks Fren for something, by how it starts: someone asking isn't in the middle of telling.
+// A need said anywhere in a line asks for an answer, with no question in it: on 25 Nov "I just need to know how to
+// monetize it. You're not even helping." was taken for telling, and got "Yeah.".
+const NEEDS: &[&str] =
+    &["i need to know", "i want to know", "i'd like to know", "i need help", "i need your", "what do you think", "help me", "not helping"];
+// Words inside a need that leave it one: "I just need to know", "you're not even helping".
+const INSIDE_A_NEED: &[&str] = &["just", "really", "even", "still", "honestly", "actually"];
+
+/// Whether a line asks Fren for something, by how it starts or by a need said in it: someone asking isn't in the middle
+/// of telling.
 pub fn asks(line: &str) -> bool {
     let words = text::words(line);
+    let said = words.iter().map(|word| word.lower.as_str()).filter(|word| !INSIDE_A_NEED.contains(word));
+    let whole = format!(" {} ", said.collect::<Vec<_>>().join(" "));
+    if NEEDS.iter().any(|need| whole.contains(&format!(" {need} "))) || crate::advice::asked(line) {
+        return true;
+    }
     let start = words.iter().position(|word| !BEFORE_ASKING.contains(&word.lower.as_str())).unwrap_or(words.len());
     let rest: Vec<&str> = words[start..].iter().map(|word| word.lower.as_str()).collect();
     let spaced = format!(" {} ", rest.join(" "));
@@ -558,9 +573,19 @@ mod tests {
         assert!(asks("So how long would it take me to learn enough Rust to write a small operating system"));
         assert!(asks("what's the fastest way for someone like me to get good at systems programming"));
         assert!(asks("should I learn C first or go straight into Rust if I want to write drivers"));
+        assert!(asks("I would like you to create a report on building AI-powered drones using ROS."));
         assert!(!asks("What I did yesterday was walk all the way to the market and back with no shoes"));
         assert!(!asks("When we got there the whole place was shut and nobody could tell us why at all"));
         assert!(!asks("Did the laundry this morning and then the power went out for the rest of the day"));
+    }
+
+    #[test]
+    fn a_need_said_anywhere_asks_for_an_answer() {
+        assert!(asks("I'm not facing any challenge. I just need to know how to monetize it. You're not even helping."));
+        assert!(asks("People can crack the application and make it free forever, so I don't know how I'm going to monetize it"));
+        assert!(asks("My landlord put the rent up by a third last week and honestly what should I do about it"));
+        assert!(!asks("I didn't know how to get home so we walked all the way from the market in the rain"));
+        assert!(!asks("She said she needed to know by Friday and then never picked up when I called her back"));
     }
 
     #[test]

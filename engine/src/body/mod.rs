@@ -3,7 +3,6 @@
 pub mod eyes;
 pub mod guardian;
 pub mod page;
-pub mod phones;
 pub mod rover;
 pub mod show;
 pub mod web;
