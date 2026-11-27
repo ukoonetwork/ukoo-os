@@ -4,8 +4,10 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -82,8 +84,14 @@ pub(crate) fn random(bytes: &mut [u8]) {
     unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) }
 }
 
+/// Bytes from Windows' random generator.
+#[cfg(windows)]
+pub(crate) fn random(bytes: &mut [u8]) {
+    crate::windows::random(bytes)
+}
+
 /// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU (ENGINEERING.md, Testing).
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn random(bytes: &mut [u8]) {
     use std::io::Read;
     std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(bytes)).expect("Linux's /dev/urandom answers");
@@ -181,8 +189,14 @@ impl Files {
     /// A file's name in the memory's folder, as it's sealed in: speech/c12/t34.wav.
     fn name(&self, path: &Path) -> Result<String> {
         let name = path.strip_prefix(&self.folder).with_context(|| format!("{} isn't in the memory's folder", path.display()))?;
-        Ok(name.to_string_lossy().into_owned())
+        Ok(slashed(name))
     }
+}
+
+/// A file's name below the memory's folder with `/` between its parts on every system, so a memory sealed on one system
+/// opens on another.
+pub(crate) fn slashed(path: &Path) -> String {
+    path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
 /// Writes a file under a temporary name and renames it into place, so a crash leaves the old file or the new one, never
@@ -190,12 +204,11 @@ impl Files {
 pub fn write_whole(path: &Path, bytes: &[u8], synced: bool) -> Result<()> {
     let temporary = beside(path, "tmp");
     remove_file(&temporary)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .with_context(|| format!("writing {}", temporary.display()))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary).with_context(|| format!("writing {}", temporary.display()))?;
     file.write_all(bytes)?;
     if synced {
         file.sync_all()?;
@@ -213,11 +226,18 @@ pub trait Keys {
 }
 
 const SERVICE: &str = "Ukoo OS memory";
+#[cfg(not(windows))]
 const SECURITY: &str = "/usr/bin/security";
 // What `security` exits with when the keychain has no such entry.
+#[cfg(not(windows))]
 const NOT_FOUND: i32 = 44;
+/// Where the key is kept, as the person is told.
+#[cfg(not(windows))]
+pub const KEY_STORE: &str = "this Mac's keychain";
+#[cfg(windows)]
+pub const KEY_STORE: &str = "this computer's Credential Manager";
 
-/// The memory's key in the macOS keychain, read and written through Apple's `security` tool rather than by ukoo itself,
+/// The memory's key in the macOS keychain or, on Windows, the Credential Manager. On the Mac it's read and written through Apple's `security` tool rather than by ukoo itself,
 /// so a rebuilt ukoo isn't a stranger to the keychain (MEMORY-PRIVACY.md, section 4). `UKOO_KEYCHAIN` names another
 /// keychain file, to try ukoo out without touching the real key.
 pub struct Keychain {
@@ -230,6 +250,7 @@ impl Keychain {
         Keychain { account: ACCOUNT.to_string(), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
     }
 
+    #[cfg(not(windows))]
     fn security(&self, verb: &str) -> Command {
         let mut command = Command::new(SECURITY);
         command.args([verb, "-s", SERVICE, "-a", &self.account]);
@@ -237,6 +258,7 @@ impl Keychain {
     }
 }
 
+#[cfg(not(windows))]
 impl Keys for Keychain {
     fn get(&self) -> Result<Option<MemoryKey>> {
         let output = self.security("find-generic-password").arg("-w").args(&self.file).output().context("running security")?;
@@ -290,8 +312,48 @@ impl Keys for Keychain {
     }
 }
 
+/// The key's entry in the Credential Manager; `UKOO_KEYCHAIN` makes another, to try ukoo out without touching the real key.
+#[cfg(windows)]
+impl Keychain {
+    fn target(&self) -> String {
+        let trial = self.file.as_ref().map_or(String::new(), |file| format!(":{}", file.display()));
+        format!("{SERVICE}:{}{trial}", self.account)
+    }
+}
+
+#[cfg(windows)]
+impl Keys for Keychain {
+    fn get(&self) -> Result<Option<MemoryKey>> {
+        let Some(secret) = crate::windows::credential(&self.target())? else { return Ok(None) };
+        let text = Zeroizing::new(String::from_utf8(secret.to_vec()).context("the memory's key in the Credential Manager isn't text")?);
+        Ok(Some(MemoryKey::from_hex(&text)?))
+    }
+
+    fn put(&self, key: &MemoryKey) -> Result<()> {
+        let comment = format!("Encrypts the memory of {}. Without it, the memory cannot be read.", contract::NAME);
+        crate::windows::keep_credential(&self.target(), &self.account, &comment, key.hex().as_bytes())?;
+        match self.get()? {
+            Some(kept) if kept.same(key) => Ok(()),
+            _ => bail!("the Credential Manager didn't keep the memory's key"),
+        }
+    }
+
+    fn delete(&self) -> Result<()> {
+        crate::windows::delete_credential(&self.target())
+    }
+}
+
+/// Another secret the Credential Manager keeps for Ukoo OS, under "<service>:<account>"; none when there's no such entry.
+#[cfg(windows)]
+pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+    let Some(secret) = crate::windows::credential(&format!("{service}:{account}"))? else { return Ok(None) };
+    let text = String::from_utf8(secret.to_vec()).with_context(|| format!("\"{service}\" in the Credential Manager isn't text"))?;
+    Ok(Some(Zeroizing::new(text.trim().to_string())))
+}
+
 /// Another secret the keychain keeps for Ukoo OS, such as the web search's key (README.md, Looking things up); none when it has no such
 /// entry. Read through `security` as the memory's key is.
+#[cfg(not(windows))]
 pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
     let output =
         Command::new(SECURITY).args(["find-generic-password", "-s", service, "-a", account, "-w"]).output().context("running security")?;
@@ -311,7 +373,7 @@ const ACCOUNT: &str = "memory";
 
 fn missing_key(db: &Path) -> anyhow::Error {
     anyhow!(
-        "{} is encrypted, and its key isn't in this Mac's keychain (\"{SERVICE}\"). A memory moves between Macs with `ukoo \
+        "{} is encrypted, and its key isn't in {KEY_STORE} (\"{SERVICE}\"). A memory moves between computers with `ukoo \
          memory export` and `import`; without its key it can't be read, and `ukoo memory forget everything` starts again",
         db.display()
     )
@@ -456,11 +518,18 @@ fn make_private(db: &Path, own: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
     match fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         done => done.with_context(|| format!("making {} private", path.display())),
     }
+}
+
+/// Nothing to do on Windows: the memory's folder is in the person's own AppData, which only they and the system can read.
+#[cfg(windows)]
+pub fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
+    Ok(())
 }
 
 /// Deletes the memory, everything kept beside it, and, given `keys`, its key, which leaves every encrypted copy
@@ -520,6 +589,7 @@ pub fn remove_folder(path: &Path) -> Result<()> {
 /// that can't be entered can't be emptied. Forgetting doesn't open the memory, so it can't count on start-up's repair.
 fn open_up(path: &Path) {
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        #[cfg(unix)]
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).ok();
         for entry in fs::read_dir(path).into_iter().flatten().flatten() {
             open_up(&entry.path());
@@ -609,13 +679,16 @@ mod tests {
         drop(store);
         assert_eq!(encrypted(&db).unwrap(), Some(true));
         assert!(!holds(&db, "blue pot") && !holds(&beside(&db, "-wal"), "blue pot"));
-        assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         let store = open_with(&db, &keys, true).unwrap();
         assert_eq!(store.turns(c).unwrap()[0].text, "The spare key is under the blue pot.");
         drop(store);
         let missing = open_with(&db, &FakeKeys::default(), true).err().expect("it opened without its key");
-        assert!(missing.to_string().contains("keychain"));
+        assert!(missing.to_string().contains(KEY_STORE));
         let wrong = FakeKeys::default();
         wrong.put(&MemoryKey::new()).unwrap();
         assert!(open_with(&db, &wrong, true).is_err());
@@ -628,8 +701,11 @@ mod tests {
         fs::create_dir_all(folder.join("keywords/heard")).unwrap();
         fs::write(folder.join("keywords/stop.wav"), b"").unwrap();
         make_private(&folder.join("memory.sqlite"), true).unwrap();
-        let mode = |path: &str| fs::metadata(folder.join(path)).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode("keywords/heard"), mode("keywords/stop.wav")), (0o700, 0o600));
+        #[cfg(unix)]
+        {
+            let mode = |path: &str| fs::metadata(folder.join(path)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode("keywords/heard"), mode("keywords/stop.wav")), (0o700, 0o600));
+        }
         fs::create_dir_all(folder.join("keywords/heard/call")).expect("a folder for the call's examples");
         fs::remove_dir_all(folder).ok();
     }
@@ -732,6 +808,7 @@ mod tests {
     /// Apple's `security`, in a throwaway keychain file, never the login keychain.
     #[test]
     #[ignore]
+    #[cfg(not(windows))]
     fn keeps_a_key_in_a_keychain_file() {
         /// Deleted however the test ends.
         struct Throwaway(PathBuf);

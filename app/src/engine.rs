@@ -15,6 +15,10 @@ use tokio::sync::Notify;
 
 /// How long Quit waits for Fren to finish before its whole process group is killed.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// How often the app asks again whether setup is done, while its window is open.
+const SETUP_CHECK_EVERY: Duration = Duration::from_secs(5);
+/// What `ukoo setup --check` exits with when something is missing (setup::NEEDS_SETUP in the engine).
+const NEEDS_SETUP: i32 = 2;
 /// How long a log is kept, for support.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -41,13 +45,14 @@ struct State {
 impl Engine {
     /// `ukoo`, beside the app's own program in Contents/MacOS.
     pub fn new(args: Vec<String>) -> Result<Self> {
-        let program = std::env::current_exe()?.with_file_name("ukoo");
+        let program = std::env::current_exe()?.with_file_name(format!("ukoo{}", std::env::consts::EXE_SUFFIX));
         Ok(Self { program, args, state: Mutex::default(), ended: Condvar::new(), again: Notify::new() })
     }
 
     /// Runs Fren until Quit, handing each start's page address to `show`.
     pub async fn keep_running(&self, show: impl Fn(Url)) {
         let mut log = Log::open();
+        self.set_up(&mut log).await;
         let mut restarts = Restarts::default();
         loop {
             if self.state.lock().unwrap().quitting {
@@ -72,19 +77,78 @@ impl Engine {
         }
     }
 
+    /// On a computer that doesn't have what Fren needs yet, opens `ukoo setup` in a window of its own, where it says what
+    /// it will download and asks first, and waits until it's done: a person never needs a terminal for it.
+    async fn set_up(&self, log: &mut Log) {
+        match self.checked().await {
+            Some(true) => return,
+            Some(false) => log.line("Fren needs downloads first: opening ukoo setup"),
+            None => log.line("ukoo setup --check didn't answer: opening ukoo setup, which says why"),
+        }
+        if let Err(e) = self.open_setup() {
+            log.line(&format!("Couldn't open ukoo setup: {e:#}"));
+            return;
+        }
+        while self.checked().await != Some(true) {
+            if self.state.lock().unwrap().quitting {
+                return;
+            }
+            tokio::time::sleep(SETUP_CHECK_EVERY).await;
+        }
+        log.line("Setup is done");
+    }
+
+    /// Whether this computer has what Fren needs to talk; none when the check itself failed, such as on a computer too
+    /// small for Fren.
+    async fn checked(&self) -> Option<bool> {
+        let mut command = Command::new(&self.program);
+        command.args(["setup", "--check"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        match command.status().await.ok()?.code()? {
+            0 => Some(true),
+            NEEDS_SETUP => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `ukoo setup` in a console window of its own.
+    #[cfg(windows)]
+    fn open_setup(&self) -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        std::process::Command::new(&self.program).arg("setup").creation_flags(CREATE_NEW_CONSOLE).spawn()?;
+        Ok(())
+    }
+
+    /// `ukoo setup` in Terminal, through a script Terminal opens.
+    #[cfg(not(windows))]
+    fn open_setup(&self) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let program = self.program.display().to_string();
+        anyhow::ensure!(!program.contains('\''), "the app's folder has a quotation mark in its name");
+        let script = std::env::temp_dir().join("ukoo-setup.command");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\n'{program}' setup\necho\necho 'Ukoo starts by itself once this is done. This window can close.'\n"),
+        )?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        std::process::Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).spawn()?;
+        Ok(())
+    }
+
     /// One run of `ukoo serve`, from its start to its end.
     async fn run(&self, log: &mut Log, show: &impl Fn(Url)) -> Result<()> {
         log.line(&format!("Starting {} serve {}", self.program.display(), self.args.join(" ")));
-        let mut child = Command::new(&self.program)
-            .arg("serve")
-            .args(&self.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(log.file()?)
-            // Its own process group, so Quit reaches whatever it started too.
-            .process_group(0)
-            .spawn()
-            .with_context(|| format!("can't run {}", self.program.display()))?;
+        let mut command = Command::new(&self.program);
+        command.arg("serve").args(&self.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log.file()?);
+        // Its own process group, so Quit reaches whatever it started too.
+        #[cfg(unix)]
+        command.process_group(0);
+        // And on Windows no console window of its own.
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        let mut child = command.spawn().with_context(|| format!("can't run {}", self.program.display()))?;
         {
             let mut state = self.state.lock().unwrap();
             (state.pid, state.input) = (child.id(), child.stdin.take());
@@ -123,10 +187,21 @@ impl Engine {
         state.input = None;
         let Some(pid) = state.pid else { return };
         drop(self.ended.wait_timeout_while(state, QUIT_WAIT, |state| state.pid.is_some()).unwrap());
+        #[cfg(unix)]
         // SAFETY: killpg only sends a signal; the group is the one Fren leads, and no group at all is harmless.
-        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL)
+        };
+        // Windows' own tool ends Fren and everything it started.
+        #[cfg(windows)]
+        std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &pid.to_string()]).output().ok();
     }
 }
+
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// When Fren dies, it starts again after 2 s, at most three times in ten minutes; then it stays stopped.
 #[derive(Default)]

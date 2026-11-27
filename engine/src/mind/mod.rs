@@ -1,5 +1,6 @@
 //! The Mind: the Ollama client and the requests it sends; what it reads is `ukoo_core::contract`.
 
+pub mod budget;
 pub mod culture;
 #[cfg(test)]
 pub mod guard;

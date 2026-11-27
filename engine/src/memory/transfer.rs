@@ -65,7 +65,7 @@ fn write_export(store: &Store, files: &Files) -> Result<Summary> {
     store.atomically(|| {
         for path in speech.iter().chain(&keywords) {
             let (bytes, sealed) = files.read_any(path)?;
-            let name = path.strip_prefix(files.folder())?.to_string_lossy();
+            let name = vault::slashed(path.strip_prefix(files.folder())?);
             conn.execute("INSERT INTO out.files (path, bytes, sealed) VALUES (?1, ?2, ?3)", params![name, bytes, sealed])?;
         }
         let about = [
@@ -98,7 +98,7 @@ pub fn keyword_files(folder: &Path) -> Result<Vec<PathBuf>> {
             let path = entry?.path();
             if path.is_dir() {
                 folders.push(path);
-            } else if allowed(&path.strip_prefix(folder)?.to_string_lossy()) {
+            } else if allowed(&vault::slashed(path.strip_prefix(folder)?)) {
                 found.push(path);
             }
         }

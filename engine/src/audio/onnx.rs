@@ -14,7 +14,11 @@ const BINS: usize = WINDOW / 2 + 1;
 pub const MELS: usize = 80;
 
 // The copy macOS loaded beside sherpa-onnx when ukoo started, wherever the program's rpath found it.
+#[cfg(not(windows))]
 const RUNTIME: &str = "@rpath/libonnxruntime.dylib";
+// On Windows the one beside the program, which Windows looks in first.
+#[cfg(windows)]
+const RUNTIME: &str = "onnxruntime.dll";
 
 /// The model at `path`, on one thread of the ONNX Runtime sherpa-onnx ships.
 pub fn session(path: &Path) -> Result<Session> {

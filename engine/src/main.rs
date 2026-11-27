@@ -12,6 +12,8 @@ mod mind;
 mod record;
 mod setup;
 mod talk;
+#[cfg(windows)]
+mod windows;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -106,6 +108,11 @@ fn main() -> Result<()> {
 async fn run(cli: Cli, launch: Instant) -> Result<()> {
     let db = cli.db;
     let ollama = Client::new(&cli.ollama)?;
+    // Windows has no Ollama app keeping the Mind's server running, so Fren starts the one setup installed.
+    #[cfg(windows)]
+    if !matches!(cli.command, Command::Setup(_)) {
+        setup::serve_ollama(&ollama).await?;
+    }
     // Memory commands open it themselves: forgetting everything has to work on a memory that can't be opened.
     if let Command::Memory(command) = cli.command {
         return memory::cli::run(&ollama, &cli.embedder, &db, command).await;
@@ -142,8 +149,15 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
 }
 
 /// Where Ukoo OS lives on this computer: the program, its libraries, models, training tools and memory (INSTALL.md).
+#[cfg(not(windows))]
 pub(crate) fn ukoo_folder() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".ukoo")
+}
+
+/// On Windows, the person's own AppData, which only they and the system can read.
+#[cfg(windows)]
+pub(crate) fn ukoo_folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Ukoo")
 }
 
 /// Named after no one, so neither an update of Ukoo OS nor a new name moves what it remembers (RELEASES.md).

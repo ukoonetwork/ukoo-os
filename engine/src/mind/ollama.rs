@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ukoo_core::Message;
 
+use crate::mind::budget::Budget;
+
 // Long enough that a pause in the conversation doesn't unload the model.
 const KEEP_ALIVE: &str = "30m";
 const CONNECT_WITHIN: Duration = Duration::from_secs(5);
@@ -285,7 +287,7 @@ impl Client {
         let resp = self
             .http
             .post(self.url("/api/embed"))
-            .json(&json!({ "model": model, "input": inputs, "keep_alive": KEEP_ALIVE }))
+            .json(&json!({ "model": model, "input": inputs, "keep_alive": Budget::here().embedder_keep_alive(KEEP_ALIVE) }))
             .send()
             .await?;
         if !resp.status().is_success() {

@@ -1,6 +1,7 @@
 //! Fren's face in the browser: one page, and a WebSocket that carries the conversation both ways.
 
 use std::mem::discriminant;
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use crate::memory::vault;
 /// Where `ukoo chat` and `ukoo talk` serve the page; `ukoo serve` takes any free port.
 pub const PORT: u16 = 7700;
 /// The Ukoo app's bundle identifier: the same as `app/tauri.conf.json`'s.
+#[cfg_attr(windows, allow(dead_code))]
 pub const APP: &str = "network.ukoo.Ukoo";
 const PAGE: &str = include_str!("page.html");
 // The first of the close codes WebSocket leaves to applications: the client speaks another protocol.
@@ -224,7 +226,7 @@ impl Page {
     /// Unless a page connects in the next moment, as one left open does, opens the face in the Ukoo app when it's
     /// installed, or else in the browser.
     pub fn open_soon(&self) {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             return;
         }
         let page = self.clone();
@@ -234,11 +236,17 @@ impl Page {
                 return;
             }
             let address = page.address();
-            let open = |args: &[&str]| Command::new("/usr/bin/open").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
-            // `--page` tells the app to show this Fren instead of starting its own.
-            if !open(&["-b", APP, "--args", "--page", &address]).await.is_ok_and(|status| status.success()) {
-                open(&[&address]).await.ok();
+            #[cfg(not(windows))]
+            {
+                let open = |args: &[&str]| Command::new("/usr/bin/open").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                // `--page` tells the app to show this Fren instead of starting its own.
+                if !open(&["-b", APP, "--args", "--page", &address]).await.is_ok_and(|status| status.success()) {
+                    open(&[&address]).await.ok();
+                }
             }
+            // In the default browser: Explorer opens an address the way a click on a link does.
+            #[cfg(windows)]
+            Command::new("explorer.exe").arg(&address).status().await.ok();
         });
     }
 

@@ -1,0 +1,128 @@
+name: windows
+
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-lib
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust as rust-toolchain.toml pins it
+        run: rustup component add rustfmt clippy
+
+      # The engine links sherpa-onnx's shared libraries, which aren't in git (ENGINEERING.md, Known debt 2).
+      - name: sherpa-onnx's Windows libraries
+        shell: bash
+        run: |
+          # Relative paths: Git Bash's tar reads the D: of a Windows path as a remote host.
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o "$SHERPA.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$SHERPA.tar.bz2"
+          echo "3c43d1efba780d7ae7f5d64cae08803dcecf417109a5f593684e536f3cbd5cf1  $SHERPA.tar.bz2" | sha256sum -c
+          mkdir -p sherpa && tar -xjf "$SHERPA.tar.bz2" -C sherpa --strip-components=1
+          ls sherpa/lib
+          echo "SHERPA_ONNX_LIB_DIR=$(cygpath -w "$PWD/sherpa/lib")" >> "$GITHUB_ENV"
+          cygpath -w "$PWD/sherpa/lib" >> "$GITHUB_PATH"
+
+      # Restored and saved apart, so a build that fails a later step still keeps what it compiled.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ github.run_id }}
+          restore-keys: windows-
+
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: tests
+        run: cargo test --release
+      # The app isn't one of the workspace's default members (check.sh).
+      - name: the app
+        run: |
+          cargo clippy --release -p ukoo-app --all-targets -- -D warnings
+          cargo test --release -p ukoo-app
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ github.run_id }}
+
+  installer:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-lib
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-tauri.exe
+            target
+          key: windows-installer-${{ github.run_id }}
+          restore-keys: windows-installer-
+
+      # What the installer packs that isn't in git: sherpa-onnx's libraries, the any-voice detector (this repository's
+      # windows-parts release) and Microsoft's C++ runtime, which may not be on a fresh PC.
+      - name: The parts the installer packs
+        shell: bash
+        run: |
+          mkdir -p windows-parts && cd "$RUNNER_TEMP"
+          curl -fsSL -o "$SHERPA.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$SHERPA.tar.bz2"
+          echo "3c43d1efba780d7ae7f5d64cae08803dcecf417109a5f593684e536f3cbd5cf1  $SHERPA.tar.bz2" | sha256sum -c
+          mkdir -p sherpa && tar -xjf "$SHERPA.tar.bz2" -C sherpa --strip-components=1
+          echo "SHERPA_ONNX_LIB_DIR=$(cygpath -w "$PWD/sherpa/lib")" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE"
+          cp "$RUNNER_TEMP"/sherpa/lib/{sherpa-onnx-c-api,onnxruntime,onnxruntime_providers_shared}.dll windows-parts/
+          gh release download windows-parts --pattern any-voice.onnx --dir windows-parts
+          echo "d8cb31d07a96c64b2caf65fb516ff0be220bf8d633d2fb6ceb60c50f8a0db212  windows-parts/any-voice.onnx" | sha256sum -c
+          for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do cp "/c/Windows/System32/$dll" windows-parts/; done
+          ls -la windows-parts
+
+      - name: The engine
+        run: cargo build --release -p ukoo-engine
+
+      - name: Tauri's command line
+        shell: bash
+        run: cargo tauri --version 2>/dev/null | grep -q 2.12.6 || cargo install tauri-cli --version 2.12.6 --locked
+
+      - name: The installer
+        working-directory: app
+        # The files it packs are named only here: Tauri checks they exist whenever the app compiles.
+        run: cargo tauri build --bundles nsis --config tauri.installer.windows.json
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-tauri.exe
+            target
+          key: windows-installer-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ukoo-windows-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error

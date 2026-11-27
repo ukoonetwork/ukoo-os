@@ -33,6 +33,7 @@ use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Ruled};
 use crate::memory::words as taught_words;
 use crate::mind::Reply;
+use crate::mind::budget::Budget;
 use crate::talk::act::{self, Effects};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, profile, remembered};
 use crate::talk::chatty::{self, OWNER_NAME};
@@ -387,6 +388,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     let mut looked = None;
     if let Some(eyes) = eyes.filter(|_| reply.actions.iter().any(|skill| matches!(skill, Skill::Look { .. }))) {
         screen.looking(true);
+        // On a computer with little memory the Mind leaves while sight looks, and loads again to answer from what it saw.
+        if Budget::here().mind_steps_aside_for_sight() {
+            ollama.unload(&mind.contract.model).await.ok();
+        }
         let look = eyes.look(ollama, said).await;
         screen.looking(false);
         let look = match look {

@@ -1,5 +1,8 @@
+#[cfg(not(windows))]
 use std::ffi::CString;
-use std::io::{IsTerminal, Write};
+#[cfg(not(windows))]
+use std::io::IsTerminal;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -447,16 +450,35 @@ fn confirmed(prompt: &str, word: &str) -> Result<bool> {
     Ok(answer.trim().eq_ignore_ascii_case(word))
 }
 
+#[cfg(not(windows))]
 // From macOS's <readpassphrase.h>, which the libc crate doesn't have. On Linux, libbsd has it with the same flags.
 const RPP_ECHO_OFF: libc::c_int = 0x00;
+#[cfg(not(windows))]
 const RPP_STDIN: libc::c_int = 0x20;
 
+#[cfg(not(windows))]
 #[cfg_attr(target_os = "linux", link(name = "bsd"))]
 unsafe extern "C" {
     fn readpassphrase(prompt: *const libc::c_char, buffer: *mut libc::c_char, size: libc::size_t, flags: libc::c_int) -> *mut libc::c_char;
 }
 
 /// Reads a passphrase without showing it as it's typed, or from the input when that isn't a terminal.
+#[cfg(windows)]
+fn passphrase(prompt: &str) -> Result<Zeroizing<String>> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = Zeroizing::new(String::new());
+    {
+        let _hidden = crate::windows::EchoOff::new();
+        std::io::stdin().read_line(&mut line)?;
+    }
+    println!();
+    ensure!(!line.is_empty(), "no passphrase was given");
+    Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string()))
+}
+
+/// Reads a passphrase without showing it as it's typed, or from the input when that isn't a terminal.
+#[cfg(not(windows))]
 fn passphrase(prompt: &str) -> Result<Zeroizing<String>> {
     let prompt = CString::new(prompt)?;
     let mut buffer = Zeroizing::new(vec![0u8; 1024]);

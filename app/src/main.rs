@@ -13,9 +13,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
-use tauri::{
-    AppHandle, DragDropEvent, LogicalPosition, Manager, RunEvent, TitleBarStyle, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, TitleBarStyle};
 use tokio::sync::{mpsc, watch};
 use ukoo_protocol::FromClient;
 
@@ -80,6 +80,8 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Ukoo's window and menu start");
     app.run(|app, event| match event {
+        // The Dock's icon, clicked: macOS only.
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open(app),
         RunEvent::Exit => {
             if let Some(engine) = &app.state::<Shell>().engine {
@@ -176,13 +178,14 @@ fn show(app: &AppHandle, address: Url) {
     }
     // The page words its offline line for the app: "serve" when this app runs Fren, "talk" when it shows `ukoo talk`'s.
     let runs = if app.state::<Shell>().engine.is_some() { "serve" } else { "talk" };
-    let made = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(address))
+    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(address))
         .title("Ukoo")
         .inner_size(1180.0, 760.0)
-        .min_inner_size(720.0, 520.0)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(LogicalPosition::new(22.0, 33.0))
+        .min_inner_size(720.0, 520.0);
+    // The page runs under macOS's window buttons; Windows keeps its own title bar.
+    #[cfg(target_os = "macos")]
+    let window = window.title_bar_style(TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(LogicalPosition::new(22.0, 33.0));
+    let made = window
         .background_color(Color(5, 5, 5, 255))
         .initialization_script(format!("window.ukooApp = {runs:?};"))
         // The window shows only Fren's page; a link out opens in the browser.
@@ -209,7 +212,10 @@ fn own(url: &Url) -> bool {
 /// Opens a web link in the browser; always false, since the window itself never goes there.
 fn outside(url: &Url) -> bool {
     if matches!(url.scheme(), "http" | "https") {
+        #[cfg(not(windows))]
         std::process::Command::new("/usr/bin/open").arg(url.as_str()).spawn().ok();
+        #[cfg(windows)]
+        std::process::Command::new("explorer.exe").arg(url.as_str()).spawn().ok();
     }
     false
 }

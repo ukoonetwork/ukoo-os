@@ -118,12 +118,18 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
 /// Unpacks a downloaded archive with macOS's tar into a folder beside `place`, then moves the folder it holds into
 /// place, or the files when it holds no folder of that name (PDFium's), so a stopped run never leaves half of one there.
 /// The archive is deleted after.
+/// The tar that comes with the system: macOS's, or Windows' own since Windows 10, which unpacks zips too.
+#[cfg(not(windows))]
+const TAR: &str = "/usr/bin/tar";
+#[cfg(windows)]
+const TAR: &str = "tar.exe";
+
 pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result<()> {
     let (Some(parent), Some(name)) = (place.parent(), place.file_name()) else { bail!("nowhere to unpack {}", download.what) };
     let staging = parent.join(format!(".unpacking-{}", name.to_string_lossy()));
     std::fs::remove_dir_all(&staging).ok();
     std::fs::create_dir_all(&staging)?;
-    let status = tokio::process::Command::new("/usr/bin/tar").arg("-xf").arg(archive).arg("-C").arg(&staging).status().await?;
+    let status = tokio::process::Command::new(TAR).arg("-xf").arg(archive).arg("-C").arg(&staging).status().await?;
     ensure!(status.success(), "tar couldn't unpack {}", download.what);
     let inner = if staging.join(name).is_dir() { staging.join(name) } else { staging.clone() };
     let (checked, wanted) = (inner.clone(), download.inside);
@@ -150,11 +156,23 @@ fn unpacked_files(folder: &Path, inside: &'static [(&'static str, &'static str)]
     Ok(true)
 }
 
+/// Unpacks a tar or, on Windows, a zip into `into`.
+pub async fn untar(archive: &Path, into: &Path) -> Result<()> {
+    std::fs::create_dir_all(into)?;
+    let status = tokio::process::Command::new(TAR).arg("-xf").arg(archive).arg("-C").arg(into).status().await?;
+    ensure!(status.success(), "tar couldn't unpack {}", archive.display());
+    Ok(())
+}
+
 /// Unzips `zip` into `into` with macOS's ditto, which keeps an app's signature as it was.
 pub async fn unzip(zip: &Path, into: &Path) -> Result<()> {
     std::fs::create_dir_all(into)?;
+    // ditto keeps what a Mac app needs (its links and attributes); Windows' tar is enough there.
+    #[cfg(not(windows))]
     let status = tokio::process::Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(zip).arg(into).status().await?;
-    ensure!(status.success(), "ditto couldn't unzip {}", zip.display());
+    #[cfg(windows)]
+    let status = tokio::process::Command::new(TAR).arg("-xf").arg(zip).arg("-C").arg(into).status().await?;
+    ensure!(status.success(), "couldn't unzip {}", zip.display());
     Ok(())
 }
 
@@ -170,7 +188,7 @@ mod tests {
         std::fs::create_dir_all(files.join("lib")).unwrap();
         std::fs::write(files.join("lib/libthing.dylib"), b"abc").unwrap();
         let archive = root.join("thing.tgz");
-        let made = std::process::Command::new("/usr/bin/tar").arg("-czf").arg(&archive).arg("-C").arg(&files).arg("lib").status().unwrap();
+        let made = std::process::Command::new(TAR).arg("-czf").arg(&archive).arg("-C").arg(&files).arg("lib").status().unwrap();
         assert!(made.success());
         let download = Download {
             what: "a library with no folder of its own",

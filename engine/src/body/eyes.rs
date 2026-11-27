@@ -117,7 +117,7 @@ impl Eyes {
             format: None,
             temperature: 0.0,
             repeat_penalty: Some(REPEAT_PENALTY),
-            keep_alive: Some(KEEP_ALIVE),
+            keep_alive: Some(crate::mind::budget::Budget::here().sight_keep_alive(KEEP_ALIVE)),
         };
         let generated = ollama.chat(&self.model, &[Message::showing(note_prompt(asked), image)], &opts, |_| {}).await?;
         let note = without_skin(generated.text.trim());
@@ -145,8 +145,9 @@ fn card(photo: &str) -> Card {
 /// One frame from the first camera once its exposure has settled: the camera is on for about 1.3 s.
 async fn take_photo() -> Result<Vec<u8>> {
     let ffmpeg = Command::new(ffmpeg())
-        .args(["-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720"])
-        .args(["-i", "0", "-vf", SETTLED, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(camera().await?)
+        .args(["-vf", SETTLED, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -160,9 +161,34 @@ async fn take_photo() -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// ffmpeg as `ukoo setup` installs it when the Mac has none, or else the one on the PATH.
+/// The first camera as ffmpeg's input: AVFoundation's first device on the Mac.
+#[cfg(not(windows))]
+async fn camera() -> Result<Vec<String>> {
+    Ok(["-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720", "-i", "0"].map(String::from).to_vec())
+}
+
+/// On Windows, DirectShow's first camera, which ffmpeg knows only by name.
+#[cfg(windows)]
+async fn camera() -> Result<Vec<String>> {
+    let listed = Command::new(ffmpeg())
+        .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .context("ffmpeg didn't start; `ukoo setup` installs it")?;
+    let name = first_camera(&String::from_utf8_lossy(&listed.stderr)).context("no camera is plugged in")?;
+    Ok(vec!["-f".into(), "dshow".into(), "-i".into(), format!("video={name}")])
+}
+
+/// The first video device in ffmpeg's DirectShow list: lines like `[dshow @ 0x…] "Integrated Camera" (video)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn first_camera(listing: &str) -> Option<String> {
+    listing.lines().filter(|line| line.trim_end().ends_with("(video)")).find_map(|line| Some(line.split('"').nth(1)?.to_string()))
+}
+
+/// ffmpeg as `ukoo setup` installs it when the computer has none, or else the one on the PATH.
 pub fn ffmpeg() -> PathBuf {
-    let ours = crate::ukoo_folder().join("bin/ffmpeg");
+    let ours = crate::ukoo_folder().join("bin").join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
     if ours.is_file() { ours } else { PathBuf::from("ffmpeg") }
 }
 
@@ -200,6 +226,14 @@ fn without_skin(note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_camera_is_found_by_name_in_ffmpegs_list() {
+        let listing = "[dshow @ 000001] \"Microphone (Realtek Audio)\" (audio)\n[dshow @ 000001]   Alternative name \"@device_cm_{33D9A762}\"\n\
+                       [dshow @ 000001] \"Integrated Camera\" (video)\n[dshow @ 000001] \"OBS Virtual Camera\" (video)\n";
+        assert_eq!(first_camera(listing).as_deref(), Some("Integrated Camera"));
+        assert_eq!(first_camera("[dshow @ 0] \"Mic\" (audio)"), None);
+    }
 
     #[test]
     fn notes_leave_out_skin_colour() {

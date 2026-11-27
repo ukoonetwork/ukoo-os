@@ -341,7 +341,7 @@ pub fn any_voice_in_use(keywords: &Path, models: &Path) -> bool {
 /// this computer hasn't the training tools or Kokoro's examples (learn/README.md).
 pub fn learning(keywords: &Path, speech: &Path) -> Option<tokio::process::Command> {
     let learn = crate::learn_folder();
-    let python = learn.join(".venv/bin/python");
+    let python = crate::setup::venv_python(&learn.join(".venv"));
     if !python.exists() || !learn.join("made/call").is_dir() {
         return None;
     }
@@ -561,12 +561,16 @@ fn now_ms() -> u128 {
 /// Whether there's room to learn without stacking a heavy job on Fren: LEAST_FREE or more of memory free, by macOS's
 /// own count; elsewhere, yes.
 pub fn room_to_learn() -> bool {
+    #[cfg(windows)]
+    return crate::windows::memory().map_or(true, |(_, free)| free >= LEAST_FREE);
+    #[cfg(not(windows))]
     match std::process::Command::new("memory_pressure").output() {
         Ok(report) => free_share(&String::from_utf8_lossy(&report.stdout)).is_none_or(|free| free >= LEAST_FREE),
         Err(_) => true,
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn free_share(report: &str) -> Option<u32> {
     report.lines().find_map(|line| line.split_once("free percentage:")?.1.trim().trim_end_matches('%').parse().ok())
 }

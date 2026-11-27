@@ -41,7 +41,7 @@ impl Parakeet {
         config.model_config.transducer =
             sys::OfflineTransducerModelConfig { encoder: encoder.as_ptr(), decoder: decoder.as_ptr(), joiner: joiner.as_ptr() };
         config.model_config.tokens = tokens.as_ptr();
-        config.model_config.num_threads = THREADS;
+        config.model_config.num_threads = crate::mind::budget::Budget::here().hearing_threads(THREADS);
         config.model_config.provider = provider.as_ptr();
         config.model_config.model_type = kind.as_ptr();
         config.decoding_method = method.as_ptr();

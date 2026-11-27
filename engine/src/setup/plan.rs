@@ -153,16 +153,7 @@ pub const DOWNLOADS: &[Download] = &[
         to: "models/tagging/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/class_labels_indices.csv",
         inside: &[],
     },
-    Download {
-        what: "PDFium chromium/8125, which reads the Library's PDFs",
-        part: Part::Library,
-        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-arm64.tgz",
-        bytes: 3_540_999,
-        sha256: "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
-        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
-        to: "models/pdfium/chromium-8125-mac-arm64",
-        inside: &[("lib/libpdfium.dylib", "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a")],
-    },
+    PDFIUM,
     Download {
         what: "PaddleOCR PP-OCRv3's line finder, for scanned pages",
         part: Part::Library,
@@ -203,7 +194,27 @@ pub const DOWNLOADS: &[Download] = &[
         to: "models/whisper/hf-tiny-en/config.json",
         inside: &[],
     },
-    Download {
+    UV,
+    OLLAMA,
+    FFMPEG,
+];
+
+// The programs setup fetches for this system: the rest of DOWNLOADS is the same everywhere.
+#[cfg(not(windows))]
+mod system {
+    use super::{Download, Mind, Part};
+
+    pub const PDFIUM: Download = Download {
+        what: "PDFium chromium/8125, which reads the Library's PDFs",
+        part: Part::Library,
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-arm64.tgz",
+        bytes: 3_540_999,
+        sha256: "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
+        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
+        to: "models/pdfium/chromium-8125-mac-arm64",
+        inside: &[("lib/libpdfium.dylib", "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a")],
+    };
+    pub const UV: Download = Download {
         what: "uv 0.13.6, which installs Python and the training packages",
         part: Part::Python,
         url: "https://github.com/astral-sh/uv/releases/download/0.13.6/uv-aarch64-apple-darwin.tar.gz",
@@ -212,8 +223,8 @@ pub const DOWNLOADS: &[Download] = &[
         licence: "MIT or Apache-2.0",
         to: "downloads/uv-aarch64-apple-darwin.tar.gz",
         inside: &[],
-    },
-    Download {
+    };
+    pub const OLLAMA: Download = Download {
         what: "Ollama 0.40.13, which runs the Mind",
         part: Part::Ollama,
         url: "https://github.com/ollama/ollama/releases/download/v0.40.13/Ollama-darwin.zip",
@@ -222,8 +233,8 @@ pub const DOWNLOADS: &[Download] = &[
         licence: "MIT",
         to: "downloads/Ollama-darwin.zip",
         inside: &[],
-    },
-    Download {
+    };
+    pub const FFMPEG: Download = Download {
         what: "ffmpeg 9.0.2, for sight's photo",
         part: Part::Camera,
         url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip",
@@ -232,11 +243,86 @@ pub const DOWNLOADS: &[Download] = &[
         licence: "GPL-3.0",
         to: "downloads/ffmpeg.zip",
         inside: &[],
-    },
-];
+    };
 
-/// uv's own archive holds the program in this folder.
-pub const UV_IN_ARCHIVE: &str = "uv-aarch64-apple-darwin/uv";
+    /// UFren in Ollama's MLX format, which runs on Apple's chips.
+    pub const UFREN: Mind = Mind {
+        name: "ufren:0.1-4b",
+        from: "ukoo/ufren:0.1-4b",
+        what: "the Mind",
+        digest: "9ea2fc1d4ff64fa9a686b5197da6e63ccd6846c8eaa5ed3a3b6abdfc9ceebdd7",
+        bytes: 3_376_235_398,
+        licence: "Apache-2.0",
+    };
+
+    /// uv's own archive holds the program in this folder.
+    pub const UV_IN_ARCHIVE: &str = "uv-aarch64-apple-darwin/uv";
+    /// And ffmpeg's, the program.
+    pub const FFMPEG_IN_ARCHIVE: &str = "ffmpeg";
+}
+
+#[cfg(windows)]
+mod system {
+    use super::{Download, Mind, Part};
+
+    pub const PDFIUM: Download = Download {
+        what: "PDFium chromium/8125, which reads the Library's PDFs",
+        part: Part::Library,
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-win-x64.tgz",
+        bytes: 3_904_987,
+        sha256: "9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b",
+        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
+        to: "models/pdfium/chromium-8125-win-x64",
+        inside: &[("bin/pdfium.dll", "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994")],
+    };
+    pub const UV: Download = Download {
+        what: "uv 0.13.6, which installs Python and the training packages",
+        part: Part::Python,
+        url: "https://github.com/astral-sh/uv/releases/download/0.13.6/uv-x86_64-pc-windows-msvc.zip",
+        bytes: 15_239_500,
+        sha256: "a2a8820d5eea32f08ef467ef3b7f66883a9b076d5737a2fc2fbb5f458d1bb50f",
+        licence: "MIT or Apache-2.0",
+        to: "downloads/uv-x86_64-pc-windows-msvc.zip",
+        inside: &[],
+    };
+    // The standalone server, which Fren starts itself; Ollama's installer would add its own tray icon and updater.
+    pub const OLLAMA: Download = Download {
+        what: "Ollama 0.40.16, which runs the Mind",
+        part: Part::Ollama,
+        url: "https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-windows-amd64.zip",
+        bytes: 1_618_244_995,
+        sha256: "50fcf5ad54277f2fa5d173ebfc93bcb017adbc0c9ef2314daabc96ca9e6aa64e",
+        licence: "MIT",
+        to: "downloads/ollama-windows-amd64.zip",
+        inside: &[],
+    };
+    pub const FFMPEG: Download = Download {
+        what: "ffmpeg 9.0.2, for sight's photo",
+        part: Part::Camera,
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
+        bytes: 114_768_076,
+        sha256: "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+        licence: "GPL-3.0",
+        to: "downloads/ffmpeg.zip",
+        inside: &[],
+    };
+
+    /// UFren as GGUF, which Ollama runs on any processor; it passed every choice bar (SMALL-MIND-LORA.md).
+    pub const UFREN: Mind = Mind {
+        name: "ufren:0.1-4b",
+        from: "ukoo/ufren:0.1-4b-q4km",
+        what: "the Mind",
+        digest: "e74e9afa65687874ddffafc4eef255d9cc521eae7f7a2b97b7efb5a4c5f34b92",
+        bytes: 2_497_291_999,
+        licence: "Apache-2.0",
+    };
+
+    pub const UV_IN_ARCHIVE: &str = "uv.exe";
+    pub const FFMPEG_IN_ARCHIVE: &str = "ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe";
+}
+
+use system::{FFMPEG, OLLAMA, PDFIUM, UFREN, UV};
+pub use system::{FFMPEG_IN_ARCHIVE, UV_IN_ARCHIVE};
 /// The Python the training tools run on, as `learn/requirements.txt` was compiled for.
 pub const PYTHON: &str = "3.14.7";
 /// What uv fetches beside its own download: Python and the training packages, PyTorch most of it.
@@ -269,14 +355,7 @@ impl Mind {
 }
 
 pub const MINDS: &[Mind] = &[
-    Mind {
-        name: "ufren:0.1-4b",
-        from: "ukoo/ufren:0.1-4b",
-        what: "the Mind",
-        digest: "9ea2fc1d4ff64fa9a686b5197da6e63ccd6846c8eaa5ed3a3b6abdfc9ceebdd7",
-        bytes: 3_376_235_398,
-        licence: "Apache-2.0",
-    },
+    UFREN,
     Mind {
         name: crate::EMBEDDER,
         from: crate::EMBEDDER,
@@ -323,6 +402,11 @@ pub fn mind_found(installed: &[(String, String)], mind: &Mind) -> MindFound {
         Some((_, digest)) if digest == mind.digest => MindFound::Tested,
         Some((_, digest)) => MindFound::Other(digest.clone()),
     }
+}
+
+/// Whether Ollama has the two Minds Fren can't talk without, the Mind and memory search, whatever their digests.
+pub fn can_talk(installed: &[(String, String)]) -> bool {
+    [UFREN.name, crate::EMBEDDER].iter().all(|needed| installed.iter().any(|(name, _)| same(name, needed)))
 }
 
 /// What to do with a part file of `have` bytes, for a file of `bytes`.
@@ -431,9 +515,11 @@ impl Plan<'_> {
 }
 
 /// The least memory Fren runs in: Apple's 16 GB, which macOS counts in gigabytes of 2^30 bytes.
+#[cfg_attr(windows, allow(dead_code))]
 const LEAST_MEMORY: u64 = 16 << 30;
 
 /// Why this Mac can't run Fren, from its chip, macOS version and memory: none when it can.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
     let mut stops = Vec::new();
     if arch != "aarch64" {
@@ -448,6 +534,24 @@ pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
             "Ukoo OS needs 16 GB of memory or more: Fren uses about 7 GB as it talks, and this Mac has {} GB.",
             memory >> 30
         ));
+    }
+    stops
+}
+
+/// The least memory Fren runs in on a PC: 8 GB, of which Windows reports a little less as the graphics take their share.
+#[cfg_attr(not(windows), allow(dead_code))]
+const LEAST_PC_MEMORY: u64 = 15 << 29;
+
+/// Why this PC can't run Fren, from its processor and memory: none when it can. UFren runs on the processor at 8 GB,
+/// slower than on a Mac (SMALL-MIND-LORA.md).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn check_windows(arch: &str, memory: u64) -> Vec<String> {
+    let mut stops = Vec::new();
+    if arch != "x86_64" {
+        stops.push("Ukoo OS runs on 64-bit Intel and AMD PCs for now.".to_string());
+    }
+    if memory < LEAST_PC_MEMORY {
+        stops.push(format!("Ukoo OS needs 8 GB of memory or more: Fren uses about 5 GB as it talks, and this PC has {} GB.", memory >> 30));
     }
     stops
 }
@@ -503,6 +607,14 @@ mod tests {
         for mind in MINDS {
             assert_eq!(mind.digest.len(), 64, "{}", mind.name);
         }
+    }
+
+    #[test]
+    fn fren_can_talk_once_the_mind_and_memory_search_are_installed() {
+        let pair = |name: &str| (name.to_string(), "abc".to_string());
+        assert!(can_talk(&[pair("ufren:0.1-4b"), pair("embeddinggemma:latest"), pair("qwen3:14b")]));
+        assert!(!can_talk(&[pair("embeddinggemma:latest")]));
+        assert!(!can_talk(&[]));
     }
 
     #[test]
@@ -579,14 +691,18 @@ mod tests {
         assert!(plan.listing().is_empty());
     }
 
+    // Windows' Ollama carries NVIDIA's libraries, 1.6 GB against the Mac app's 0.2 GB.
+    const MOST_DISK: u64 = if cfg!(windows) { 12_000_000_000 } else { 10_000_000_000 };
+
     #[test]
-    fn a_new_mac_needs_10_gb_free_at_most() {
+    fn a_new_computer_needs_10_gb_free_at_most_or_12_on_windows() {
         let found: Vec<_> = DOWNLOADS.iter().map(|d| (d, Found::Missing { have: 0 })).collect();
         let minds: Vec<_> = MINDS.iter().map(|mind| (mind, MindFound::Missing)).collect();
         let everything = plan(&found, &minds, Have::default());
         assert!(
-            everything.disk_needed() <= 10_000_000_000,
-            "the site asks for 10 GB free, and this needs {}",
+            everything.disk_needed() <= MOST_DISK,
+            "the site asks for {} free, and this needs {}",
+            size(MOST_DISK),
             size(everything.disk_needed())
         );
     }
@@ -605,7 +721,7 @@ mod tests {
         let lines = plan.listing();
         assert_eq!(lines[0], " 652.3 MB  Parakeet TDT 0.6B v2, hearing, from huggingface.co/csukuangfj (CC-BY-4.0)");
         assert!(lines[1].contains("Python 3.14.7") && lines[1].contains("~200.0 MB"), "{}", lines[1]);
-        assert_eq!(lines[2], "  3.38 GB  ufren:0.1-4b, the Mind, from ollama.com/ukoo (Apache-2.0)");
+        assert_eq!(lines[2], format!("{:>9}  ufren:0.1-4b, the Mind, from ollama.com/ukoo (Apache-2.0)", size(MINDS[0].bytes)));
         assert!(lines[3].contains("about 9 minutes"));
         assert_eq!(MINDS[1].host(), "ollama.com");
     }
@@ -622,6 +738,9 @@ mod tests {
 
     #[test]
     fn a_mac_without_an_apple_chip_an_old_macos_or_16_gb_stops() {
+        assert!(check_windows("x86_64", 8_465_000_000).is_empty(), "an 8 GB laptop with some given to its graphics");
+        assert_eq!(check_windows("aarch64", 16 << 30).len(), 1);
+        assert_eq!(check_windows("x86_64", 4 << 30).len(), 1);
         assert!(check_mac("aarch64", "26.5", 24 << 30).is_empty());
         assert!(check_mac("aarch64", "15.0", 17_179_869_184).is_empty(), "macOS's count for a 16 GB Mac");
         assert_eq!(check_mac("x86_64", "15.1", 32 << 30).len(), 1);

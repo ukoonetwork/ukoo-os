@@ -1,0 +1,2 @@
+# Every text file keeps LF on every system: tests compare kept files byte for byte (core/tests/contract.txt).
+* text=auto eol=lf
