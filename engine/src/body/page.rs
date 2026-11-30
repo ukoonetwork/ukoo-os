@@ -61,6 +61,11 @@ pub enum FromPage {
         halted: bool,
     },
     Unmute,
+    /// The microphone alone switched on, or off; `halted` if switching it off stopped a body that was moving, as Mute does.
+    Mic {
+        on: bool,
+        halted: bool,
+    },
     /// Chatty mode switched on, or off.
     Chatty(bool),
     /// The documents Fren keeps, for the page's list.
@@ -88,6 +93,8 @@ pub enum FromPage {
     ForgetWord(String),
     /// Anything asked of the Library: its shelf, a file added, a document opened, read, marked, filed or studied.
     Library(FromClient),
+    /// Anything asked of the Memory view: everything remembered, one conversation, a search, or one memory forgotten.
+    Memory(FromClient),
     /// A file sent for the Library from the page's Add a file, under its own name.
     Upload {
         name: String,
@@ -165,8 +172,8 @@ impl Replay {
             },
             ToClient::Started { .. } => self.latest.retain(|kept| !matches!(kept, ToClient::Starting { .. })),
             ToClient::Said { .. } | ToClient::Meant { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
-            // The documents, the settings and the taught words answer one page's ask; a page opened later asks for its
-            // own, so the kept speech's size is never an old one.
+            // The documents, the settings, the taught words and the memory answer one page's ask; a page opened later
+            // asks for its own, so the kept speech's size is never an old one, nor is what was forgotten.
             ToClient::Hello { .. }
             | ToClient::Pose(_)
             | ToClient::Docs { .. }
@@ -176,7 +183,10 @@ impl Replay {
             | ToClient::Book { .. }
             | ToClient::Page { .. }
             | ToClient::FromPage { .. }
-            | ToClient::Found { .. } => {}
+            | ToClient::Found { .. }
+            | ToClient::Memory { .. }
+            | ToClient::Conversation { .. }
+            | ToClient::Recalled { .. } => {}
             // Live words and read-along only make sense as they happen.
             ToClient::Hearing { .. } | ToClient::Saying { .. } | ToClient::At { .. } => {}
         }
@@ -456,6 +466,9 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Sleep => FromPage::Sleep,
                         FromClient::Mute => FromPage::Mute { halted: page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) },
                         FromClient::Unmute => FromPage::Unmute,
+                        FromClient::Mic { on } => {
+                            FromPage::Mic { on, halted: !on && page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) }
+                        }
                         FromClient::Chatty { on } => FromPage::Chatty(on),
                         FromClient::Docs => FromPage::Docs,
                         FromClient::Open { doc } => FromPage::Open(doc),
@@ -480,6 +493,12 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         | FromClient::Find { .. }
                         | FromClient::CloseBook { .. }
                         | FromClient::Hear { .. } => FromPage::Library(message),
+                        FromClient::Memory
+                        | FromClient::OpenConversation { .. }
+                        | FromClient::Recall { .. }
+                        | FromClient::ForgetFact { .. }
+                        | FromClient::ForgetConversation { .. }
+                        | FromClient::ForgetReminder { .. } => FromPage::Memory(message),
                         // Closed on one page, it closes on all of them; the chat needn't know.
                         FromClient::Hide => {
                             page.send(ToClient::Hide);
@@ -597,6 +616,9 @@ mod tests {
             ToClient::At { .. } => "at",
             ToClient::FromPage { .. } => "from_page",
             ToClient::Found { .. } => "found",
+            ToClient::Memory { .. } => "memory",
+            ToClient::Conversation { .. } => "conversation",
+            ToClient::Recalled { .. } => "recalled",
         }
     }
 
@@ -616,6 +638,7 @@ mod tests {
             voices: Vec::new(),
             speaks_as: None,
             muted: false,
+            mic_off: false,
             chatty: false,
         };
         let every = [
@@ -652,6 +675,16 @@ mod tests {
             ToClient::At { book: 0, page: 0, part: 0, mode: ukoo_protocol::Mode::Read, upto: None, ms: None },
             ToClient::FromPage { book: 0, cites: Vec::new() },
             ToClient::Found { text: String::new(), hits: Vec::new() },
+            ToClient::Memory {
+                profile: Vec::new(),
+                profile_at: None,
+                called: None,
+                facts: Vec::new(),
+                reminders: Vec::new(),
+                conversations: Vec::new(),
+            },
+            ToClient::Conversation { conversation: 0, lines: Vec::new(), facts: Vec::new(), reminders: Vec::new(), docs: Vec::new() },
+            ToClient::Recalled { text: String::new(), facts: Vec::new(), conversations: Vec::new(), docs: Vec::new() },
         ];
         for event in &every {
             let kind = kind(event);

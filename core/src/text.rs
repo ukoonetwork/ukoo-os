@@ -185,6 +185,71 @@ pub fn says_any(said: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| lower.contains(&format!(" {phrase} ")))
 }
 
+// Said around an ask, whoever catches it: "anyways, let's carry on".
+const AROUND_ASKS: &[&str] = &["let's", "lets", "anyway", "anyways"];
+// What a reading ask is about, said after it: "continue reading the book".
+const ASKED_ABOUT: &[&[&str]] = &[
+    &["the", "book"],
+    &["this", "book"],
+    &["my", "book"],
+    &["the", "lesson"],
+    &["this", "lesson"],
+    &["the", "document"],
+    &["this", "document"],
+];
+
+/// An ask as it may have been said, in the forms a catcher matches its phrases against: lower case, without the words
+/// around it that don't change it (`beside`). The whole line; what follows a word or two said to call someone ("Frank,
+/// continue", its name misheard); the last sentence ("…, anyways. Let's continue reading the book."); a phrase said
+/// twice said once ("go on, go on"); "continued" as the "continue" it was; and without what it's about at its end.
+pub fn ask_forms(said: &str, beside: &[&str]) -> Vec<String> {
+    let all = words(said);
+    let lower = |words: &[Word]| -> Vec<String> { words.iter().map(|word| word.lower.clone()).collect() };
+    let last = said.trim().trim_end_matches(['.', '!', '?']).rsplit(['.', '!', '?']).next().unwrap_or_default();
+    let mut spans = vec![lower(&all), lower(&words(last))];
+    if let Some(called) = all.iter().take(2).position(|word| word.ends_clause)
+        && called + 1 < all.len()
+    {
+        spans.push(lower(&all[called + 1..]));
+    }
+    let mut forms: Vec<String> = Vec::new();
+    for form in spans.into_iter().flat_map(|span| ask_form(span, beside)) {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+/// A span of words as an ask: whole, and without what it's about at its end when it ends on that.
+fn ask_form(span: Vec<String>, beside: &[&str]) -> Vec<String> {
+    let around = |word: &String| beside.contains(&word.as_str()) || AROUND_ASKS.contains(&word.as_str());
+    let trimmed = |mut words: Vec<String>| {
+        while words.first().is_some_and(around) {
+            words.remove(0);
+        }
+        while words.last().is_some_and(around) {
+            words.pop();
+        }
+        words
+    };
+    let mut words = trimmed(span);
+    let half = words.len() / 2;
+    if half > 0 && words.len() % 2 == 0 && words[..half] == words[half..] {
+        words.truncate(half);
+    }
+    if let Some(first) = words.first_mut().filter(|first| *first == "continued") {
+        *first = "continue".to_string();
+    }
+    let ends_on =
+        |about: &[&str]| words.len() > about.len() && words[words.len() - about.len()..].iter().zip(about).all(|(word, own)| word == own);
+    let mut forms = vec![words.clone()];
+    if let Some(about) = ASKED_ABOUT.iter().find(|about| ends_on(about)) {
+        forms.push(trimmed(words[..words.len() - about.len()].to_vec()));
+    }
+    forms.into_iter().filter(|form| !form.is_empty()).map(|form| form.join(" ")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +280,18 @@ mod tests {
         assert!(!adds_nothing("The blue tent is broken", "The red tent is broken"));
         assert!(!adds_nothing("The demo moved to 13 November", "The demo moved to 12 November"));
         assert!(!adds_nothing("Baraka loves pilau but hates rice", "Baraka loves pilau"));
+    }
+    #[test]
+    fn an_ask_is_read_as_it_was_said() {
+        let beside = &["fren", "friend", "yeah", "please", "okay"];
+        let forms = |said: &str| ask_forms(said, beside);
+        assert!(forms("Frank, continue.").contains(&"continue".to_string()), "called by a name misheard");
+        assert!(forms("Friend continued reading.").contains(&"continue reading".to_string()));
+        assert!(forms("Go on, go on.").contains(&"go on".to_string()));
+        assert!(forms("Yeah, continue reading the book.").contains(&"continue reading".to_string()));
+        let last = forms("There's a lot of things wrong with Dolingo, anyways. Anyways, let's continue reading the book.");
+        assert!(last.contains(&"continue reading".to_string()), "{last:?}");
+        assert_eq!(forms("okay please"), Vec::<String>::new());
+        assert_eq!(forms("Read me the book."), ["read me the book", "read me"], "whole, and without what it's about");
     }
 }

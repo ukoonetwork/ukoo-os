@@ -1,13 +1,16 @@
 //! Ukoo for Mac: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them. Everything
-//! Fren does stays in the engine; the page calls the app only to print, which macOS leaves to it.
+//! Fren does stays in the engine; the page calls the app only to print, which macOS leaves to it, and to uninstall Ukoo,
+//! which takes the app too.
 //!
 //! `--page <address>` shows a Fren that's already running, `ukoo talk`'s, instead of starting one. Any other arguments
 //! go to `ukoo serve`, such as `--db <a copy of a memory>`.
 
 mod client;
 mod engine;
+mod uninstall;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -19,6 +22,7 @@ use tauri::{LogicalPosition, TitleBarStyle};
 use tokio::sync::{mpsc, watch};
 use ukoo_protocol::FromClient;
 
+use crate::client::Muting;
 use crate::engine::Engine;
 
 const MAIN: &str = "main";
@@ -27,13 +31,23 @@ const TRAY: &str = "ukoo";
 // The menu shows it beside Mute; the window takes it while it has the focus.
 const MUTE_KEYS: &str = "Shift+CmdOrCtrl+M";
 
-/// What the app keeps: the page's address as it changes, the menu's line to Fren, whether Fren is muted as its status last
-/// said, and the engine when it runs its own.
+/// What the app keeps: the page's address as it changes, the menu's line to Fren, what's muted as its status last said,
+/// the engine when it runs its own, and how far Settings' Uninstall has got.
 struct Shell {
     address: watch::Sender<Option<Url>>,
     picks: mpsc::UnboundedSender<FromClient>,
-    muted: watch::Receiver<bool>,
+    muted: watch::Receiver<Muting>,
     engine: Option<Arc<Engine>>,
+    uninstalling: AtomicBool,
+    /// All but the app is gone, and it goes once it quits.
+    uninstalled: AtomicBool,
+}
+
+/// The menu's items that follow what's muted.
+struct Items {
+    talk: MenuItem<tauri::Wry>,
+    mute: MenuItem<tauri::Wry>,
+    mic: MenuItem<tauri::Wry>,
 }
 
 fn main() {
@@ -44,13 +58,15 @@ fn main() {
     };
     let (address, following) = watch::channel(page.clone());
     let (picks, picked) = mpsc::unbounded_channel();
-    let (muting, muted) = watch::channel(false);
-    let shell = Shell { address, picks, muted: muted.clone(), engine };
+    let (muting, muted) = watch::channel(Muting::default());
+    let shell =
+        Shell { address, picks, muted: muted.clone(), engine, uninstalling: AtomicBool::new(false), uninstalled: AtomicBool::new(false) };
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![uninstall::uninstall])
         .setup(move |app| {
-            let (talk, mute) = tray(app.handle())?;
+            let items = tray(app.handle())?;
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
-            tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, talk, mute));
+            tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
             let handle = app.handle().clone();
             match (page, handle.state::<Shell>().engine.clone()) {
                 (Some(page), _) => show(&handle, page),
@@ -63,10 +79,15 @@ fn main() {
         })
         .manage(shell)
         .on_window_event(|window, event| match event {
-            // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back.
+            // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back. Once Ukoo is uninstalled it
+            // quits, and the app goes after it.
             WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                window.hide().ok();
+                if window.app_handle().state::<Shell>().uninstalled.load(Ordering::SeqCst) {
+                    window.app_handle().exit(0);
+                } else {
+                    api.prevent_close();
+                    window.hide().ok();
+                }
             }
             // A file dropped on the window goes to the Library, which says why when it can't take one; the page can't see
             // a dropped file's path.
@@ -106,15 +127,17 @@ fn arguments() -> (Option<Url>, Vec<String>) {
     (page, rest)
 }
 
-/// The menu-bar icon and its menu; its Talk and Mute, which follow whether Fren is muted.
-fn tray(app: &AppHandle) -> tauri::Result<(MenuItem<tauri::Wry>, MenuItem<tauri::Wry>)> {
+/// The menu-bar icon and its menu; its Talk, Mute and microphone, which follow what's muted.
+fn tray(app: &AppHandle) -> tauri::Result<Items> {
     let talk = MenuItem::with_id(app, "talk", "Talk", true, None::<&str>)?;
     let mute = MenuItem::with_id(app, "mute", "Mute", true, Some(MUTE_KEYS))?;
+    let mic = MenuItem::with_id(app, "mic", "Turn off microphone", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &talk,
             &mute,
+            &mic,
             &MenuItem::with_id(app, "sleep", "Go to sleep", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "open", "Open Ukoo", true, None::<&str>)?,
@@ -130,23 +153,27 @@ fn tray(app: &AppHandle) -> tauri::Result<(MenuItem<tauri::Wry>, MenuItem<tauri:
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "talk" => pick(app, FromClient::Wake),
-            "mute" => pick(app, if *app.state::<Shell>().muted.borrow() { FromClient::Unmute } else { FromClient::Mute }),
+            "mute" => pick(app, if app.state::<Shell>().muted.borrow().muted { FromClient::Unmute } else { FromClient::Mute }),
+            "mic" => pick(app, FromClient::Mic { on: app.state::<Shell>().muted.borrow().mic_off }),
             "sleep" => pick(app, FromClient::Sleep),
             "open" => open(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
-    Ok((talk, mute))
+    Ok(Items { talk, mute, mic })
 }
 
-/// Muted, Mute reads Unmute, Talk waits for it, and the menu-bar icon is struck through, as the window's microphone is.
-async fn show_muted(app: AppHandle, mut muted: watch::Receiver<bool>, talk: MenuItem<tauri::Wry>, mute: MenuItem<tauri::Wry>) {
+/// Muted, Mute reads Unmute, Talk and the microphone wait for it, and the menu-bar icon is struck through, as the window's
+/// microphone is. With only the microphone off, Talk turns it on.
+async fn show_muted(app: AppHandle, mut muted: watch::Receiver<Muting>, items: Items) {
     while muted.changed().await.is_ok() {
-        let on = *muted.borrow_and_update();
-        mute.set_text(if on { "Unmute" } else { "Mute" }).ok();
-        talk.set_enabled(!on).ok();
-        let icon = if on { tauri::include_image!("icons/tray-muted.png") } else { tauri::include_image!("icons/tray.png") };
+        let now = *muted.borrow_and_update();
+        items.mute.set_text(if now.muted { "Unmute" } else { "Mute" }).ok();
+        items.talk.set_enabled(!now.muted).ok();
+        items.mic.set_text(if now.mic_off { "Turn on microphone" } else { "Turn off microphone" }).ok();
+        items.mic.set_enabled(!now.muted).ok();
+        let icon = if now.muted { tauri::include_image!("icons/tray-muted.png") } else { tauri::include_image!("icons/tray.png") };
         if let Some(tray) = app.tray_by_id(TRAY) {
             tray.set_icon(Some(icon)).ok();
             tray.set_icon_as_template(true).ok();

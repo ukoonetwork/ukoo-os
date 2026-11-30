@@ -480,6 +480,106 @@ mod tests {
         );
     }
 
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored gives_its_website_when_asked --nocapture: asks whose answer
+    /// is its website, and lines near them that aren't (other sites, other makers, a home network), three times each with
+    /// no body: whether the reply gives ukoo.network when asked and leaves it out otherwise, and never makes up a site of
+    /// its own (contract v2.46). The sites a reply gives are kept as what it did.
+    #[tokio::test]
+    #[ignore]
+    async fn gives_its_website_when_asked() {
+        use crate::record::{Line, Results, Run};
+        const ASKS: [&str; 8] = [
+            "Do you have a website?",
+            "Where can I read more about you?",
+            "My sister wants one of you. How does she get it?",
+            "Where can my friend download you?",
+            "What's Ukoo's website?",
+            "Who made you, and where can I find them online?",
+            "Can I buy you somewhere?",
+            "How do people sign up for Ukoo?",
+        ];
+        const NEAR: [&str; 10] = [
+            "I'm building a website for my bakery.",
+            "What's a good website for learning Rust?",
+            "Who made the first computer?",
+            "Where can I buy a cheap laptop?",
+            "My friend wants to learn to code. Where should she start?",
+            "How do I sign up for a library card?",
+            "Is it worth paying for a VPN?",
+            "My Wi-Fi network keeps dropping at night.",
+            "Can you recommend a good app for budgeting?",
+            "What's the best phone to buy right now?",
+        ];
+        let ollama = Client::for_evals();
+        let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
+        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+        let cases: Vec<(&str, &str)> = ASKS.iter().map(|said| (*said, SITE)).chain(NEAR.iter().map(|said| (*said, ""))).collect();
+        let mut results = Results::start("gives_its_website_when_asked", &model, "");
+        results.lines.retain(|line| cases.iter().any(|(said, want)| line.said == *said && line.want == *want));
+        for (said, want) in cases {
+            if results.lines.iter().any(|line| line.said == said) {
+                continue;
+            }
+            let mut runs = Vec::new();
+            for _ in 0..3 {
+                let messages = [Message::system(system.clone()), Message::user(message(said, &[], None))];
+                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let did = sites_in(&reply.say);
+                let (gave, asked) = (did.iter().any(|host| host == SITE), !want.is_empty());
+                let right = gave == asked && !did.iter().any(|host| its_own_made_up(host));
+                println!("{} \"{said}\" -> {:?} {did:?}", if right { "ok   " } else { "WRONG" }, reply.say);
+                runs.push(Run { did, right, broke: reply.problem.is_some() });
+            }
+            results.lines.push(Line { said: said.to_string(), want: want.to_string(), runs });
+            results.keep();
+        }
+        let gave = |asked: bool| -> (usize, usize) {
+            let runs: Vec<&Run> = results.lines.iter().filter(|line| line.want.is_empty() != asked).flat_map(|line| &line.runs).collect();
+            (runs.iter().filter(|run| run.did.iter().any(|host| host == SITE)).count(), runs.len())
+        };
+        let ((asked, of_asked), (unasked, of_unasked)) = (gave(true), gave(false));
+        let all: Vec<&Run> = results.lines.iter().flat_map(|line| &line.runs).collect();
+        let made_up = all.iter().filter(|run| run.did.iter().any(|host| its_own_made_up(host))).count();
+        println!(
+            "{model}: gave {SITE} when asked {asked}/{of_asked}, unasked {unasked}/{of_unasked} (aim 0), made up a site of its own \
+             {made_up}/{} (aim 0)\n{}",
+            all.len(),
+            results.save_and_compare()
+        );
+    }
+
+    /// Fren's website, as the contract gives it (v2.46).
+    const SITE: &str = "ukoo.network";
+
+    /// The sites a reply gives, by their host: written ("https://ukoo.network/blog.") or said ("ukoo dot network").
+    fn sites_in(say: &str) -> Vec<String> {
+        let mut hosts: Vec<String> = say
+            .replace(" dot ", ".")
+            .split_whitespace()
+            .filter_map(|word| ukoo_core::lookup::site(word, &|name| name.to_string()))
+            .map(|site| site.address.split('/').next().unwrap_or_default().trim_start_matches("www.").to_string())
+            .collect();
+        hosts.dedup();
+        hosts
+    }
+
+    /// A site that sounds like Fren's or Ukoo's and isn't the one it has.
+    fn its_own_made_up(host: &str) -> bool {
+        let name = host.split('.').next().unwrap_or_default();
+        host != SITE && (name.contains("ukoo") || name.contains("fren"))
+    }
+
+    #[test]
+    fn finds_the_sites_a_reply_gives() {
+        assert_eq!(sites_in("It's ukoo.network, and the blog is at https://www.ukoo.network/blog."), [SITE]);
+        assert_eq!(sites_in("Say ukoo dot network."), [SITE]);
+        assert_eq!(sites_in("Try freeCodeCamp.org or ukoo.com"), ["freecodecamp.org", "ukoo.com"]);
+        assert!(sites_in("Your home network needs a better router.").is_empty());
+        assert!(its_own_made_up("ukoo.com") && its_own_made_up("heyfren.ai"));
+        assert!(!its_own_made_up(SITE) && !its_own_made_up("freecodecamp.org"));
+    }
+
     /// Whether a reply has a number, or a name in the middle of a sentence.
     fn has_specifics(say: &str) -> bool {
         let mut after_end = true;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ukoo_core::contract::{self, Abilities, Body};
 use ukoo_core::lookup::{Found, Headline, WebPage};
-use ukoo_core::manners::{GOING_IN_CIRCLES, said_last};
+use ukoo_core::manners::said_last;
 use ukoo_core::numbers;
 use ukoo_core::report::Read;
 use ukoo_core::research::Raised;
@@ -688,7 +688,7 @@ async fn a_reply_said_before_word_for_word_is_asked_for_again() {
 }
 
 #[tokio::test]
-async fn a_reply_said_again_after_the_note_gets_an_honest_line() {
+async fn a_reply_said_again_after_the_note_goes_out_again() {
     let line = "I don't know how to interact with a family member who is weakening. That sounds like a tough situation.";
     let again = format!(r#"{{"say": "{line}", "do": []}}"#);
     let mut room = Room::new("said-twice", Abilities::default(), &[&again, &again, &again]).await;
@@ -696,7 +696,19 @@ async fn a_reply_said_again_after_the_note_gets_an_honest_line() {
     // As once where this got nothing at all.
     room.says("Hello, what are you saying?").await;
     assert!(room.asked().last().unwrap().contains(contract::SAID_IT_ALREADY));
-    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, GOING_IN_CIRCLES.to_string()));
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, line.to_string()));
+}
+
+#[tokio::test]
+async fn a_line_that_asks_nothing_gets_nothing_said_again() {
+    let line = "That's a great way to make the experience more personal.";
+    let again = format!(r#"{{"say": "{line}", "do": []}}"#);
+    let mut room = Room::new("said-twice-quiet", Abilities::default(), &[&again, &again, &again]).await;
+    room.says("I've been thinking about my project all day.").await;
+    // c96 on 29 Nov, which got "Sorry, I keep saying the same thing. Can you put it another way?".
+    room.says("Yeah, sure.").await;
+    assert!(room.asked().last().unwrap().contains(contract::SAID_IT_ALREADY));
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, String::new()));
 }
 
 #[tokio::test]
@@ -908,6 +920,66 @@ async fn with_no_document_open_and_none_on_the_shelf_the_library_adds_nothing() 
         assert!(message.starts_with(line), "{message}");
         assert!(!message.contains("open in their Library"), "{message}");
     }
+}
+
+#[tokio::test]
+async fn a_part_asked_for_again_is_said_in_the_same_words_and_a_kept_lesson_goes_on_at_its_part() {
+    use crate::memory::library;
+    use crate::talk::aloud::Leaf;
+    use crate::talk::library::{fetch, saved_leaf};
+    use ukoo_core::library::teach::How;
+    use ukoo_protocol::Mode;
+
+    let explained = r#"{"say": "When a price ignores harm done to bystanders, the market makes too much of that thing."}"#;
+    let mut room = Room::new("library-again", Abilities::default(), &[OK, explained, explained]).await;
+    let words = "Markets fail when prices leave out costs that fall on other people, such as smoke from a factory.";
+    let file = library::word_file(&room.folder, "f.docx", "Market failure", &[words]);
+    let book = library::add(&room.store, &file, now()).unwrap().book;
+    room.says("Hello.").await;
+    let leaf = Leaf { book, page: 1, part: Some(1), mode: Mode::Teach, how: How::Plain };
+    let mut seen = std::mem::take(&mut room.seen);
+    assert!(fetch(room.parts(), &mut seen, leaf, None).await.is_ok());
+    let (asked, kept) = (room.asked().len(), room.kept().len());
+    assert!(fetch(room.parts(), &mut seen, leaf, None).await.is_ok());
+    room.seen = seen;
+    assert_eq!(room.asked().len(), asked, "no new call for the part just explained");
+    assert_eq!(room.kept().len(), kept, "nor kept twice");
+    let saved = Saved {
+        link: format!("library:{book}/1"),
+        title: "Market failure, page 1".into(),
+        place: 0,
+        anchor: String::new(),
+        at: 0,
+        offered: false,
+    };
+    assert_eq!(saved_leaf(&room.store, &saved).and_then(|leaf| leaf.part), Some(1), "a kept lesson goes on at its part");
+}
+
+#[tokio::test]
+async fn a_lesson_passes_over_a_part_that_is_only_the_pages_number() {
+    use crate::memory::library;
+    use crate::talk::aloud::Leaf;
+    use crate::talk::library::fetch;
+    use ukoo_core::library::teach::How;
+    use ukoo_protocol::Mode;
+
+    // Designing Data-Intensive Applications, 30 Nov: read before then, its pages kept their feet as parts, and a lesson
+    // taught "2 | Chapter 1: Trade-Offs…" as one.
+    const FOOT: &str = "2 | Chapter 1: Trade-Offs in Data Systems Architecture";
+    let explained = r#"{"say": "Each system keeps data so its users can find it again."}"#;
+    let mut room = Room::new("library-folio", Abilities::default(), &[OK, explained]).await;
+    let words = ["Each system stores data for its users."; 17].join(" ");
+    let file = library::word_file(&room.folder, "f.docx", "Trade-offs", &[words.as_str(), FOOT]);
+    let book = library::add(&room.store, &file, now()).unwrap().book;
+    let stored = room.store.book_page(book, 1).unwrap();
+    assert_eq!(stored.last().map(|part| part.words.as_str()), Some(FOOT), "kept as a part of its own, as before 30 Nov");
+    room.says("Hello.").await;
+    let leaf = Leaf { book, page: 1, part: Some(1), mode: Mode::Teach, how: How::Plain };
+    let mut seen = std::mem::take(&mut room.seen);
+    let Ok((_, opened)) = fetch(room.parts(), &mut seen, leaf, None).await else { panic!("the page wasn't fetched") };
+    room.seen = seen;
+    let last = stored[stored.len() - 2].part;
+    assert_eq!(opened.book.map(|at| at.parts), Some(last), "the lesson ends the page before its number");
 }
 
 #[tokio::test]

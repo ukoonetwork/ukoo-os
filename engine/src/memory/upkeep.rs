@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::audio::speakers;
 use crate::memory::recall::{self, as_document, pieces, unit};
 use crate::memory::speech;
-pub use crate::memory::store::PROFILE;
+pub use crate::memory::store::{PROFILE, PROFILE_AT};
 use crate::memory::words as taught_words;
 use crate::talk::chatty;
 use ukoo_core::Message;
@@ -131,6 +131,7 @@ pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Resul
         .collect();
     // An old profile would keep what's since been forgotten.
     if notes.is_empty() {
+        store.remove_setting(PROFILE_AT)?;
         return store.remove_setting(PROFILE);
     }
     let messages = [Message::system(PROFILE_INSTRUCTIONS.replace("{name}", NAME)), Message::user(format!("Notes:\n{}", notes.join("\n")))];
@@ -143,8 +144,10 @@ pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Resul
     let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
     let written: Written = serde_json::from_str(generated.text.trim()).context("the profile wasn't the JSON asked for")?;
     let lines: Vec<&str> = written.lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
-    store.set_setting(PROFILE, &serde_json::to_string(&lines)?)?;
-    Ok(())
+    store.atomically(|| {
+        store.set_setting(PROFILE, &serde_json::to_string(&lines)?)?;
+        store.set_setting(PROFILE_AT, &Timestamp::now().as_second().to_string())
+    })
 }
 
 /// Writes a finished conversation's summary, vectors and facts, worked out first and written in one transaction,

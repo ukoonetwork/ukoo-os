@@ -239,9 +239,13 @@ pub fn jumped_in(messages: &[Message]) -> bool {
         && said["do"].as_array().is_none_or(|did| did.is_empty())
 }
 
-/// What Fren says when, asked again, the Mind still says only what it had said before: a talk's "Hello, what are you
-/// saying?" got nothing (16 Nov), and the line again would have answered nothing either.
-pub const GOING_IN_CIRCLES: &str = "Sorry, I keep saying the same thing. Can you put it another way?";
+// The most words in a line that asks for nothing: "Yeah, sure.", its name.
+const ASKS_NOTHING: usize = 3;
+
+/// Whether a line is short enough that, when the Mind still has only what it said before, Fren says nothing.
+pub fn quiet_after(said: &str) -> bool {
+    text::words(said).len() <= ASKS_NOTHING
+}
 
 // How many of a sentence's first words, matching the start of one already said, get it held and checked.
 const LIKE_BEFORE: usize = 3;
@@ -258,12 +262,14 @@ pub struct NoRepeat {
     /// Whether `sentence` is held to be checked, once that's known.
     holding: Option<bool>,
     pub said: String,
+    /// The sentences left out, as written.
+    pub left_out: String,
     pub dropped: bool,
 }
 
 impl NoRepeat {
     pub fn new(before: Vec<String>) -> Self {
-        Self { before, sentence: String::new(), sent: 0, holding: None, said: String::new(), dropped: false }
+        Self { before, sentence: String::new(), sent: 0, holding: None, said: String::new(), left_out: String::new(), dropped: false }
     }
 
     /// What of the reply can go out now.
@@ -300,6 +306,7 @@ impl NoRepeat {
         // Most words the same isn't enough: Once, a reminder for a new time was left out as said before.
         if holding && self.before.iter().any(|before| text::same(&whole, before) && text::adds_nothing(&whole, before)) {
             self.dropped = true;
+            self.left_out.push_str(&whole);
             return String::new();
         }
         self.before.push(whole.trim().to_string());
@@ -676,6 +683,26 @@ mod tests {
             assert_eq!(run(line), (line.to_string(), false));
         }
         assert_eq!(run("You'll be reminded to call Esther in Ap twelve."), (String::new(), true), "the same line again is still left out");
+    }
+
+    #[test]
+    fn keeps_what_it_left_out() {
+        let said = "It's the kind of thing that makes me want to build a drone that can fly to the moon.";
+        let mut guard = NoRepeat::new(vec![said.to_string()]);
+        let out = guard.push(&format!("{said} Wild, right?")) + &guard.finish().unwrap_or_default();
+        assert_eq!((out.as_str(), guard.left_out.trim()), ("Wild, right?", said));
+    }
+
+    #[test]
+    fn stays_quiet_only_after_a_line_that_asks_nothing() {
+        // a talk's "Yeah, sure." (29 Nov) and the like.
+        for line in ["Yeah, sure.", "Friend?", "Message.", "choose and But"] {
+            assert!(quiet_after(line), "{line}");
+        }
+        // Asked again, the same answer is mostly the honest one: a talk's selfie, after "I can't show pictures of people".
+        for line in ["Take me a selfie.", "Hello, what are you saying?"] {
+            assert!(!quiet_after(line), "{line}");
+        }
     }
 
     #[test]

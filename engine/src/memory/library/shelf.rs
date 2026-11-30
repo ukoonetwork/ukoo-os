@@ -304,6 +304,12 @@ impl Store {
         Ok(())
     }
 
+    /// A document's title.
+    pub fn retitle_book(&self, book: i64, title: &str) -> Result<()> {
+        self.library_tables()?.execute("UPDATE library SET title = ?2 WHERE id = ?1", params![book, title])?;
+        Ok(())
+    }
+
     /// A document's folder, or none, and its tags.
     pub fn file_book(&self, book: i64, folder: Option<&str>, tags: &[String]) -> Result<bool> {
         let folder = folder.map(str::trim).filter(|folder| !folder.is_empty());
@@ -350,6 +356,15 @@ impl Store {
             Ok((row.get(0)?, row.get::<_, i64>(1)? as usize, row.get::<_, i64>(2)? as usize, row.get(3)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A part's words read again: its vector goes, to be made again for the new words.
+    pub fn set_part_words(&self, book: i64, page: usize, part: usize, words: &str) -> Result<()> {
+        self.library_tables()?.execute(
+            "UPDATE library_parts SET words = ?4, vector = NULL WHERE book = ?1 AND page = ?2 AND part = ?3",
+            params![book, page as i64, part as i64, words],
+        )?;
+        Ok(())
     }
 
     pub fn set_part_vector(&self, book: i64, page: usize, part: usize, vector: &[f32]) -> Result<()> {

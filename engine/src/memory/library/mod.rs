@@ -175,7 +175,7 @@ pub fn add(store: &Store, path: &Path, at: i64) -> Result<Added> {
         _ if scans.len() * 2 > pages.len() => "scan",
         _ => "pdf",
     };
-    let title = title_of(path, &pages);
+    let title = (kind == "pdf").then(|| files::pdf_title(path)).flatten().unwrap_or_else(|| title_of(path, &pages));
     std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
     // An import keeps a document's words and marks but not its file: the same file added again goes back to it.
     let without_file = store
@@ -287,7 +287,39 @@ fn kept(pages: &[Page]) -> Vec<Kept> {
         .collect()
 }
 
-/// Takes a document off the shelf, with its copy.
+/// The PDFs on the shelf whose words came off their pages, not off a scan: each document's number, its copy and title.
+pub fn shelved_pdfs(store: &Store) -> Result<Vec<(i64, PathBuf, String)>> {
+    Ok(store
+        .books()?
+        .into_iter()
+        .filter(|book| book.format == "pdf")
+        .filter_map(|book| Some((book.id, file_of(store, &book).ok()?, book.title)))
+        .collect())
+}
+
+/// A PDF's parts as the reader reads them now, for a document read before a change to it.
+pub fn read_again(path: &Path) -> Result<Vec<Kept>> {
+    Ok(kept(&files::pages(path)?))
+}
+
+/// What reading a document again changes, kept where its pages cut into the same parts: (page, part, new words). A page
+/// cut differently keeps its old words, so marks and places on it still point where they did.
+pub fn changed_words(kept: &[Kept], fresh: &[Kept]) -> Vec<(usize, usize, String)> {
+    let page = |parts: &[Kept], n: usize| -> Vec<Kept> { parts.iter().filter(|part| part.page == n).cloned().collect() };
+    let pages = fresh.iter().map(|part| part.page).max().unwrap_or(0);
+    (1..=pages)
+        .flat_map(|n| {
+            let (was, now) = (page(kept, n), page(fresh, n));
+            let same_cut = was.len() == now.len() && was.iter().zip(&now).all(|(was, now)| was.kind == now.kind);
+            was.into_iter()
+                .zip(now)
+                .filter(move |(was, now)| same_cut && was.words != now.words)
+                .map(|(_, now)| (now.page, now.part, now.words))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub fn remove(store: &Store, book: i64) -> Result<bool> {
     let Some(file) = store.remove_book(book)? else { return Ok(false) };
     if let Some(folder) = store.library() {
@@ -347,6 +379,8 @@ pub fn shelf(store: &Store) -> Result<ToClient> {
                 talks,
                 caption: caption(book),
                 read_pages: book.pages - book.unread.len(),
+                opened: book.opened_at,
+                heading: book.heading_on(book.place.page).map(str::to_string),
             })
         })
         .collect::<Result<_>>()?;
@@ -607,6 +641,21 @@ mod tests {
     }
 
     #[test]
+    fn the_shelf_says_when_a_document_was_opened_and_the_section_its_page_is_in() {
+        let (store, dir) = memory("opened");
+        let added = add(&store, &word_file(&dir, "n.docx", "Market failure", &["Markets fail."]), 1_700_000_000).unwrap();
+        let first = |store: &Store| {
+            let ToClient::Library { mut books, .. } = shelf(store).unwrap() else { panic!("a shelf") };
+            books.remove(0)
+        };
+        let never = first(&store);
+        assert_eq!((never.opened, never.heading.as_deref()), (None, Some("Market failure")), "added, not opened");
+        store.leave_at(added.book, shelf::Place::default(), 1_700_000_500).unwrap();
+        assert_eq!(first(&store).opened, Some(1_700_000_500));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn a_file_the_library_cant_take_leaves_nothing_behind() {
         let (store, dir) = memory("refuse");
         let sheet = dir.join("grades.xlsx");
@@ -647,6 +696,18 @@ mod tests {
         assert!(!dir.parent().unwrap().join("lecture 4.docx").exists(), "a name from the page writes nowhere outside");
         assert!(add_bytes(&store, ".hidden.docx", &bytes, 1).is_err());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn read_again_only_a_page_cut_the_same_takes_its_new_words() {
+        let part = |page, part, words: &str| Kept { page, part, kind: Kind::Text, words: words.into(), area: None, unsure: false };
+        let kept = [part(1, 1, "are decided by developers. NOTE"), part(1, 2, "Why tokens?"), part(2, 1, "Two kinds."), part(2, 2, "NOTE")];
+        let fresh = [part(1, 1, "are decided by developers."), part(1, 2, "Note: Why tokens?"), part(2, 1, "Two kinds.")];
+        assert_eq!(
+            changed_words(&kept, &fresh),
+            [(1, 1, "are decided by developers.".to_string()), (1, 2, "Note: Why tokens?".to_string())],
+            "page 2 now cuts into fewer parts, so it keeps its words and its marks"
+        );
     }
 
     #[test]

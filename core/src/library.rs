@@ -96,6 +96,28 @@ fn union(a: Option<Area>, b: Option<Area>) -> Option<Area> {
     }
 }
 
+// A note a converter leaves at a title's end: "AI Engineering (for True Epub)".
+const CONVERTED: &[&str] = &["epub", "pdf", "mobi", "kindle", "ebook", "e-book", "retail", "converted", "scan"];
+// Titles a file is given when it has none of its own.
+const NO_TITLE: &[&str] = &["untitled", "document", "title", "unknown", "book", "presentation"];
+const TITLE_MOST: usize = 120;
+
+/// A title a file keeps for itself, fit to put on the shelf; none when it's empty, a file's name, a word processor's
+/// placeholder or too long to be a title.
+pub fn stored_title(stored: &str) -> Option<String> {
+    let mut title = stored.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.ends_with(')')
+        && let Some(open) = title.rfind('(')
+        && CONVERTED.iter().any(|note| title[open..].to_lowercase().contains(note))
+    {
+        title = title[..open].trim_end().to_string();
+    }
+    let lower = title.to_lowercase();
+    let file = [".pdf", ".doc", ".docx", ".epub"].iter().any(|kind| lower.ends_with(kind)) || lower.starts_with("microsoft word -");
+    let fits = title.chars().count() >= 2 && title.chars().count() <= TITLE_MOST && title.chars().any(char::is_alphabetic);
+    (fits && !file && !NO_TITLE.contains(&lower.as_str())).then_some(title)
+}
+
 /// The paragraphs of a Word file, from its `word/document.xml`.
 ///
 /// A heading is told by its style's name (Title, Heading1…) or its outline level; a style of another name that only
@@ -294,6 +316,16 @@ fn by_sentences(paragraph: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_own_title_is_kept_without_a_converters_note() {
+        assert_eq!(stored_title("AI Engineering (for True Epub)").as_deref(), Some("AI Engineering"));
+        assert_eq!(stored_title(" Flash Boys. A Wall Street Revolt ").as_deref(), Some("Flash Boys. A Wall Street Revolt"));
+        assert_eq!(stored_title("Microeconomics (2nd edition)").as_deref(), Some("Microeconomics (2nd edition)"));
+        for none in ["", "Untitled", "lecture4.pdf", "Microsoft Word - notes.docx", "1234", "x"] {
+            assert_eq!(stored_title(none), None, "{none}");
+        }
+    }
 
     fn docx(body: &str) -> String {
         format!(

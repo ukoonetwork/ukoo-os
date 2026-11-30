@@ -4,17 +4,19 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use tauri::Url;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{ChildStdin, Command};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 /// How long Quit waits for Fren to finish before its whole process group is killed.
 const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// How long Uninstall waits for the app to stop watching over a Fren that has stopped, which closes its log.
+const OVER_WITHIN: Duration = Duration::from_secs(15);
 /// How often the app asks again whether setup is done, while its window is open.
 const SETUP_CHECK_EVERY: Duration = Duration::from_secs(5);
 /// What `ukoo setup --check` exits with when something is missing (setup::NEEDS_SETUP in the engine).
@@ -30,6 +32,8 @@ pub struct Engine {
     ended: Condvar,
     /// Open Ukoo, after Fren stopped for good.
     again: Notify,
+    /// Set once `keep_running` has returned, with its log closed.
+    over: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -46,11 +50,16 @@ impl Engine {
     /// `ukoo`, beside the app's own program in Contents/MacOS.
     pub fn new(args: Vec<String>) -> Result<Self> {
         let program = std::env::current_exe()?.with_file_name(format!("ukoo{}", std::env::consts::EXE_SUFFIX));
-        Ok(Self { program, args, state: Mutex::default(), ended: Condvar::new(), again: Notify::new() })
+        Ok(Self { program, args, state: Mutex::default(), ended: Condvar::new(), again: Notify::new(), over: watch::Sender::new(false) })
     }
 
     /// Runs Fren until Quit, handing each start's page address to `show`.
     pub async fn keep_running(&self, show: impl Fn(Url)) {
+        self.run_until_quit(show).await;
+        self.over.send_replace(true);
+    }
+
+    async fn run_until_quit(&self, show: impl Fn(Url)) {
         let mut log = Log::open();
         self.set_up(&mut log).await;
         let mut restarts = Restarts::default();
@@ -185,6 +194,8 @@ impl Engine {
         let mut state = self.state.lock().unwrap();
         state.quitting = true;
         state.input = None;
+        // A Fren that stopped for good waits for Open Ukoo no more.
+        self.again.notify_one();
         let Some(pid) = state.pid else { return };
         drop(self.ended.wait_timeout_while(state, QUIT_WAIT, |state| state.pid.is_some()).unwrap());
         #[cfg(unix)]
@@ -196,6 +207,49 @@ impl Engine {
         #[cfg(windows)]
         std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &pid.to_string()]).output().ok();
     }
+
+    /// Uninstall: Fren stops as at Quit, and this returns once the app has stopped watching over it, so the app's log is
+    /// closed too and Windows lets its folder go.
+    pub async fn stop_for_good(self: Arc<Self>) {
+        let engine = self.clone();
+        tauri::async_runtime::spawn_blocking(move || engine.stop()).await.ok();
+        let mut over = self.over.subscribe();
+        tokio::time::timeout(OVER_WITHIN, over.wait_for(|over| *over)).await.ok();
+    }
+
+    /// `ukoo uninstall`, without asking: what it couldn't remove, a line each, or why it removed nothing.
+    pub async fn uninstall(&self, everything: bool) -> Result<Vec<String>> {
+        let mut command = Command::new(&self.program);
+        command.args(["uninstall", "--yes"]).args(everything.then_some("--everything")).args(shared(&self.args)).stdin(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let output = command.output().await.with_context(|| format!("can't run {}", self.program.display()))?;
+        let said = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<String> = said.lines().map(str::trim).filter(|line| !line.is_empty()).map(String::from).collect();
+        // A command that fails says why in its first line, after "Error: ".
+        ensure!(
+            output.status.success(),
+            "{}",
+            lines.first().map_or("it stopped without saying why", |line| line.trim_start_matches("Error: "))
+        );
+        Ok(lines)
+    }
+}
+
+/// What every `ukoo` command takes of the arguments given to the app, such as `--ollama`: `ukoo uninstall` needs them as
+/// `ukoo serve` does, and would refuse the rest, which are `ukoo serve`'s own.
+fn shared(args: &[String]) -> Vec<String> {
+    const SHARED: [&str; 3] = ["--db", "--ollama", "--embedder"];
+    let (mut kept, mut args) = (Vec::new(), args.iter());
+    while let Some(arg) = args.next() {
+        if SHARED.contains(&arg.as_str()) {
+            kept.push(arg.clone());
+            kept.extend(args.next().cloned());
+        } else if SHARED.iter().any(|name| arg.strip_prefix(name).is_some_and(|rest| rest.starts_with('='))) {
+            kept.push(arg.clone());
+        }
+    }
+    kept
 }
 
 #[cfg(windows)]
@@ -274,5 +328,16 @@ mod tests {
         assert_eq!(restarts.after_stop(at(120)), Some(Restarts::WAIT));
         assert_eq!(restarts.after_stop(at(180)), None, "a fourth stop in ten minutes");
         assert_eq!(restarts.after_stop(at(601)), Some(Restarts::WAIT), "the first stop is over ten minutes ago");
+    }
+
+    #[test]
+    fn uninstall_gets_the_arguments_every_command_takes_and_no_others() {
+        let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            shared(&args("--ollama http://127.0.0.1:11435 --mind qwen3:14b --db=/tmp/copy.sqlite")),
+            args("--ollama http://127.0.0.1:11435 --db=/tmp/copy.sqlite")
+        );
+        assert_eq!(shared(&args("--dbx 1 --mind ufren")), Vec::<String>::new());
+        assert_eq!(shared(&args("--embedder")), args("--embedder"), "a name at the end with no value");
     }
 }

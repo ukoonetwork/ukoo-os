@@ -312,18 +312,12 @@ fn forget(store: &Store, id: MemoryId) -> Result<()> {
         MemoryId::Conversation(n) => (store.conversation(n)?.map_or(0, |c| c.turns), None, aloud::saved(store)?.is_some()),
         MemoryId::Fact(n) => (0, store.fact(n)?.and_then(|f| f.conversation), false),
     };
+    let profiled = store.setting(upkeep::PROFILE)?.is_some();
     let Some(facts) = store.forget(id)? else {
         bail!("there's no {id}");
     };
-    match (id, facts) {
-        (MemoryId::Conversation(_), 0) => println!("Forgot {id} and its {turns} turns."),
-        (MemoryId::Conversation(_), 1) => println!("Forgot {id}, its {turns} turns and the fact learned from it."),
-        (MemoryId::Conversation(_), n) => println!("Forgot {id}, its {turns} turns and the {n} facts learned from it."),
-        (MemoryId::Fact(_), 1) => println!("Forgot {id}."),
-        (MemoryId::Fact(_), 2) => println!("Forgot {id} and the older version it replaced."),
-        (MemoryId::Fact(_), n) => println!("Forgot {id} and the {} older versions it replaced.", n - 1),
-    }
-    if facts > 0 {
+    println!("{}", forgot(id, turns, facts));
+    if profiled && store.setting(upkeep::PROFILE)?.is_none() {
         println!("What Fren keeps in mind about you went too; it's written again from what's left when Fren next starts.");
     }
     if reading {
@@ -335,6 +329,19 @@ fn forget(store: &Store, id: MemoryId) -> Result<()> {
         println!("It was learned in c{c}, whose transcript still holds the words: `ukoo memory forget c{c}` forgets those too.");
     }
     Ok(())
+}
+
+/// What a forget took, from its conversation's `turns` and the `facts` that went: "Forgot c12, its 14 turns and the 2 facts
+/// learned from it."
+pub(crate) fn forgot(id: MemoryId, turns: i64, facts: usize) -> String {
+    match (id, facts) {
+        (MemoryId::Conversation(_), 0) => format!("Forgot {id} and its {turns} turns."),
+        (MemoryId::Conversation(_), 1) => format!("Forgot {id}, its {turns} turns and the fact learned from it."),
+        (MemoryId::Conversation(_), n) => format!("Forgot {id}, its {turns} turns and the {n} facts learned from it."),
+        (MemoryId::Fact(_), 0 | 1) => format!("Forgot {id}."),
+        (MemoryId::Fact(_), 2) => format!("Forgot {id} and the older version it replaced."),
+        (MemoryId::Fact(_), n) => format!("Forgot {id} and the {} older versions it replaced.", n - 1),
+    }
 }
 
 async fn reembed(store: &Store, ollama: &Client, embedder: &str, db: &Path) -> Result<()> {
@@ -376,7 +383,7 @@ fn forget_everything(db: &Path) -> Result<()> {
 }
 
 /// What forgetting everything deletes, to show before asking.
-fn everything(db: &Path, folder: &Path, own: bool) -> Vec<String> {
+pub(crate) fn everything(db: &Path, folder: &Path, own: bool) -> Vec<String> {
     let mut lines = Vec::new();
     match db.exists().then(|| Store::open(db)) {
         Some(Ok(store)) => {
@@ -442,7 +449,7 @@ fn counted(n: i64, thing: &str) -> String {
 }
 
 /// Asks for `word` to be typed, before something that can't be undone.
-fn confirmed(prompt: &str, word: &str) -> Result<bool> {
+pub(crate) fn confirmed(prompt: &str, word: &str) -> Result<bool> {
     print!("{prompt}");
     std::io::stdout().flush()?;
     let mut answer = String::new();

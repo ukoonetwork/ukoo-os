@@ -81,17 +81,17 @@ pub(super) fn card(doc: &Doc) -> Card {
 
 /// The documents kept, newest first, for the page's list.
 pub(super) fn list(store: &Store) -> Result<ToClient> {
-    let docs = store
-        .docs()?
-        .into_iter()
-        .map(|doc| Listed {
-            doc: doc.id(),
-            caption: format!("{} · {}", doc.made("%-d %b"), doc.size()),
-            kind: doc.kind().to_string(),
-            topic: doc.topic().to_string(),
-        })
-        .collect();
-    Ok(ToClient::Docs { docs })
+    Ok(ToClient::Docs { docs: store.docs()?.iter().map(listed).collect() })
+}
+
+/// A kept document as the page lists it.
+pub(super) fn listed(doc: &Kept) -> Listed {
+    Listed {
+        doc: doc.id(),
+        caption: format!("{} · {}", doc.made("%-d %b"), doc.size()),
+        kind: doc.kind().to_string(),
+        topic: doc.topic().to_string(),
+    }
 }
 
 /// Shows a kept document again, opened from the page's list: a plan becomes the one "the second step" means, and a

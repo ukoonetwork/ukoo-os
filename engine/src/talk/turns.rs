@@ -16,6 +16,7 @@ use crate::talk::chatty::{self, Chatty};
 use crate::talk::company::{self, Company};
 use crate::talk::people::{People, Who};
 use crate::talk::quiet::Going;
+use crate::talk::still::{self, Listener};
 use ukoo_core::library::asks::{self, Move};
 use ukoo_core::library::teach::How;
 use ukoo_protocol::Mode;
@@ -93,8 +94,34 @@ pub(super) enum Event {
     Mute { halted: bool },
     /// Unmute, picked there.
     Unmute,
+    /// The microphone alone switched off or on there; `halted` if the page stopped the rover too.
+    Mic { on: bool, halted: bool },
     /// Chatty mode switched on or off on the page.
     Chatty { on: bool },
+    /// Something else done on the page, the volume or a highlight: nothing to the floor, but someone is there.
+    Touched,
+}
+
+impl Event {
+    /// Whether someone said or did it, so they're there; words heard count once they're judged to be for Fren.
+    fn by_someone(&self) -> bool {
+        matches!(
+            self,
+            Event::Line { .. }
+                | Event::Typing
+                | Event::Called
+                | Event::Hush { .. }
+                | Event::Stopped { .. }
+                | Event::Read(_)
+                | Event::PickedMind(_)
+                | Event::Sleep { .. }
+                | Event::Mute { .. }
+                | Event::Unmute
+                | Event::Mic { .. }
+                | Event::Chatty { .. }
+                | Event::Touched
+        )
+    }
 }
 
 /// Words that were heard, and what the loop measured of them.
@@ -189,7 +216,9 @@ pub(super) enum Action {
     SwitchMind(String),
     /// Muted now: the voice silent and the microphone closed, which memory and the page are told.
     Mute,
-    /// Unmuted: the voice back and the microphone open, asleep.
+    /// Only the microphone closed now, which memory and the page are told: the voice goes on.
+    MicOff,
+    /// Unmuted, from either: the voice on and the microphone open.
     Unmute,
 }
 
@@ -209,6 +238,29 @@ const CHATTY_MUTED: &str = "Muted, so no chatty mode: keeping you company needs 
 const CHATTY_UNHEARD: &str = "No microphone, so no chatty mode: keeping you company needs its hearing.";
 const CHATTY_OFF: &str = "Chatty mode off.";
 const STILL_MUTED: &str = "Still muted: Unmute in the window or the menu bar, or ⇧⌘M, lets it hear and speak again.";
+const MIC_IS_OFF: &str = "Only the microphone is off: Talk, or Microphone On in Quick controls or the menu bar, turns it on.";
+const CHATTY_MIC_OFF: &str = "The microphone is off, so no chatty mode: keeping you company needs its hearing.";
+
+/// What's off: the microphone alone, so Fren still speaks and reads aloud, or its voice too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Muted {
+    Mic,
+    All,
+}
+
+impl Muted {
+    /// As memory keeps it: "mic" for the microphone alone, anything else for both, as "on" was before there was a choice.
+    pub(super) fn kept(value: &str) -> Self {
+        if value == "mic" { Self::Mic } else { Self::All }
+    }
+
+    pub(super) fn keep(self) -> &'static str {
+        match self {
+            Self::Mic => "mic",
+            Self::All => "on",
+        }
+    }
+}
 
 /// A line that's just "stop", "wait" or the like halts the body before anything else, without waiting for the Mind; so does
 /// one that mutes Fren, which can't hear a "stop" after it.
@@ -256,9 +308,11 @@ pub(super) struct Turns {
     quiet_since: i64,
     /// A page being read aloud, or paused for a talk about it.
     aloud: Option<Aloud>,
-    /// Muted, Fren neither speaks nor hears, and stays asleep until it's unmuted. Memory keeps it, so a restart can't
-    /// open the microphone again.
-    muted: bool,
+    /// Whether anyone is still there for a reading that turns its own pages.
+    still: Listener,
+    /// Muted, Fren neither speaks nor hears, and stays asleep until it's unmuted; with only the microphone off, it still
+    /// speaks. Memory keeps either, so a restart can't open the microphone again.
+    muted: Option<Muted>,
 }
 
 impl Turns {
@@ -284,12 +338,13 @@ impl Turns {
             by: None,
             quiet_since,
             aloud: None,
-            muted: false,
+            still: Listener::new(now),
+            muted: None,
         }
     }
 
     /// Muted from the start, as memory kept it.
-    pub(super) fn start_muted(mut self, muted: bool) -> Self {
+    pub(super) fn start_muted(mut self, muted: Option<Muted>) -> Self {
         self.muted = muted;
         self
     }
@@ -298,8 +353,14 @@ impl Turns {
         self.awake
     }
 
+    /// Muted: its voice silent, as well as its microphone closed.
     pub(super) fn muted(&self) -> bool {
-        self.muted
+        self.muted == Some(Muted::All)
+    }
+
+    /// Only the microphone is off: it still speaks.
+    pub(super) fn mic_off(&self) -> bool {
+        self.muted == Some(Muted::Mic)
     }
 
     /// Whether chatty mode is on, for the page's switch.
@@ -309,7 +370,7 @@ impl Turns {
 
     /// Whether it can hear: it has ears, and they aren't muted.
     fn hears(&self) -> bool {
-        self.hears && !self.muted
+        self.hears && self.muted.is_none()
     }
 
     /// Fren is reading a page aloud, so the chat loop keeps its voice fed.
@@ -358,8 +419,8 @@ impl Turns {
             self.pause_reading(actions);
             let title = self.aloud.take().map(|aloud| aloud.title).unwrap_or_default();
             actions.extend([Action::EndReading, Action::Note(format!("Stopped reading \"{title}\" for good."))]);
-        } else if aloud::goes_on(said, reading) || (asked && aloud::says_yes(said)) {
-            let muted = self.muted;
+        } else if aloud::goes_on(said, reading) || (asked && answers_yes(said)) {
+            let muted = self.muted();
             if let Some(next) = self.aloud.as_mut().and_then(|aloud| aloud.next.take()) {
                 actions.push(if muted { Action::Say(aloud::NO_VOICE.to_string()) } else { Action::Fetch(next) });
                 if asked {
@@ -427,6 +488,10 @@ impl Turns {
     /// A turn for the Mind, with the line of Fren's it answers if one waited.
     fn take_turn(&mut self, over: bool, actions: &mut Vec<Action>) {
         (self.talked_over, self.addressed_only, self.gave_way, self.beat, self.tried_again) = (false, false, over, None, false);
+        // Something for the Mind after all: going back to a reading set aside is theirs to choose again.
+        if let Some(aloud) = self.aloud.as_mut().filter(|aloud| aloud.step == aloud::Step::Aside) {
+            aloud.step = aloud::Step::Paused { offered: false };
+        }
         actions.push(Action::TakeTurn { started: self.started.take(), chatty: self.chatty.is_some(), by: self.by.take() });
     }
 
@@ -474,6 +539,9 @@ impl Turns {
                 let next = Leaf { page: leaf.page + 1, part: (leaf.mode == Mode::Teach).then_some(1), how: How::Plain, ..leaf };
                 // A page with nothing taught on it, one read too badly to read out, isn't a lesson to ask about.
                 if leaf.mode == Mode::Read || at.parts == 0 {
+                    if self.still.ask(now.at) {
+                        return self.ask_still(next, now, actions);
+                    }
                     return actions.push(Action::Fetch(Source::Book(next)));
                 }
                 if let Some(aloud) = self.aloud.as_mut() {
@@ -492,6 +560,31 @@ impl Turns {
             ]);
         }
         (self.listen_until, self.quiet_since) = (now.at + LISTEN_FOR, now.secs());
+    }
+
+    /// Nothing from anyone for a long while: before turning to `next`, Fren asks whether they're still listening.
+    fn ask_still(&mut self, next: Leaf, now: &When, actions: &mut Vec<Action>) {
+        if let Some(aloud) = self.aloud.as_mut() {
+            (aloud.step, aloud.next) = (aloud::Step::Asked, Some(Source::Book(next)));
+        }
+        self.started = Some(Started { text: still::ASK.to_string(), at: now.secs(), called: false, plan: None, woke: false });
+        actions.push(Action::Say(still::ASK.to_string()));
+        (self.listen_until, self.quiet_since) = (now.at + LISTEN_FOR, now.secs());
+    }
+
+    /// Nobody answered "Still listening?": the reading waits where it stopped, and Fren sleeps, so nothing heard in the
+    /// night can answer for them.
+    fn stop_for_now(&mut self, actions: &mut Vec<Action>) {
+        let title = match self.aloud.as_mut() {
+            Some(aloud) => {
+                aloud.step = aloud::Step::Paused { offered: true };
+                aloud.title.clone()
+            }
+            None => String::new(),
+        };
+        (self.chatty, self.started) = (None, None);
+        note(actions, &format!("Nobody answered \"{}\", so the reading stopped after \"{title}\": \"carry on\" goes on.", still::ASK));
+        self.fall_asleep("Asleep.", actions);
     }
 
     /// Whether the ears take only its name: in chatty mode, once it has given way or while a line of its own waits.
@@ -530,6 +623,15 @@ impl Turns {
         woke
     }
 
+    /// Called by its name, Talk or Unmute: awake, and the first voice heard within LISTEN_FOR is the caller's.
+    fn take_call(&mut self, now: &When, actions: &mut Vec<Action>) {
+        (self.beat, self.addressed_only, self.called, self.back_to_sleep) = (None, false, Some(now.at), false);
+        if self.wake() {
+            actions.push(Action::Woke);
+        }
+        self.listen_until = now.at + LISTEN_FOR;
+    }
+
     fn fall_asleep(&mut self, why: &'static str, actions: &mut Vec<Action>) {
         self.forget_the_floor();
         if std::mem::take(&mut self.awake) {
@@ -539,6 +641,10 @@ impl Turns {
 
     /// A line for Fren, typed or heard: `over` if it was said over it.
     fn line(&mut self, said: &str, over: bool, meeting: bool, now: &When, actions: &mut Vec<Action>) {
+        // An empty line is the terminal's Talk.
+        if said.is_empty() && self.mic_off() {
+            return self.unmute(now, actions);
+        }
         if said.is_empty() {
             (self.beat, self.addressed_only, self.back_to_sleep) = (None, false, false);
             if self.wake() {
@@ -565,7 +671,14 @@ impl Turns {
             // Typed or said to it, the same switch as the window's Mute. Unmuting is the window's or the menu's: muted, it
             // hears nothing.
             _ if chatty::asks_to_mute(said) == Some(true) => return self.mute(actions),
-            _ if chatty::asks_to_mute(said) == Some(false) => note(actions, if self.muted { STILL_MUTED } else { "Fren isn't muted." }),
+            _ if chatty::asks_to_mute(said) == Some(false) => note(
+                actions,
+                match self.muted {
+                    Some(Muted::All) => STILL_MUTED,
+                    Some(Muted::Mic) => MIC_IS_OFF,
+                    None => "Fren isn't muted.",
+                },
+            ),
             // The first conversation takes every answer, and the tries said as lines, until it's done.
             _ if meeting => {
                 actions.push(Action::Meet);
@@ -626,6 +739,9 @@ impl Turns {
 
     pub(super) fn step(&mut self, event: Event, now: &When) -> Vec<Action> {
         let mut actions = Vec::new();
+        if event.by_someone() {
+            self.still.here(now.at);
+        }
         match event {
             Event::Line { text, meeting } => {
                 brake_on_stop(&text, &mut actions);
@@ -643,13 +759,9 @@ impl Turns {
                 }
                 self.hold_up(now);
             }
-            Event::Called => {
-                (self.beat, self.addressed_only, self.called, self.back_to_sleep) = (None, false, Some(now.at), false);
-                if self.wake() {
-                    actions.push(Action::Woke);
-                }
-                self.listen_until = now.at + LISTEN_FOR;
-            }
+            // With only the microphone off, Talk turns it on: its name can't be heard.
+            Event::Called if self.mic_off() => self.unmute(now, &mut actions),
+            Event::Called => self.take_call(now, &mut actions),
             Event::Hush { talking, halted } => self.hush(talking, halted, now, &mut actions),
             Event::Stopped { halted } => self.stopped(halted, now, &mut actions),
             Event::Over => {
@@ -671,9 +783,25 @@ impl Turns {
             Event::PlanReady { plan, text } => self.plan_ready(plan, text, now, &mut actions),
             Event::Fetched(fetched) => self.fetched(fetched, now, &mut actions),
             Event::Read(source) => {
-                self.pause_reading(&mut actions);
-                actions.push(Action::Fetch(source));
                 self.listen_until = now.at + LISTEN_FOR;
+                // Read or Teach on the page a stopped reading is at goes on from where it stopped, rather than start
+                // the page's part again: what was said is in hand.
+                let resumes = |aloud: &Aloud| match (&source, aloud.book) {
+                    (Source::Book(leaf), Some(at)) => {
+                        aloud.loaded
+                            && aloud.step != aloud::Step::Reading
+                            && (leaf.book, leaf.page, leaf.mode) == (at.leaf.book, at.leaf.page, at.leaf.mode)
+                    }
+                    _ => false,
+                };
+                if let Some(aloud) = self.aloud.as_mut().filter(|aloud| resumes(aloud)) {
+                    aloud.step = aloud::Step::Reading;
+                    (self.started, self.beat) = (None, None);
+                    actions.push(Action::ReadOn);
+                } else {
+                    self.pause_reading(&mut actions);
+                    actions.push(Action::Fetch(source));
+                }
             }
             Event::ReadDone => self.read_done(now, &mut actions),
             Event::PickedMind(name) => self.switch_mind(&name, &mut actions),
@@ -691,12 +819,20 @@ impl Turns {
                 }
                 self.mute(&mut actions);
             }
-            Event::Unmute => {
-                if std::mem::take(&mut self.muted) {
-                    actions.push(Action::Unmute);
+            Event::Unmute => self.unmute(now, &mut actions),
+            Event::Mic { on, halted } => {
+                if halted {
+                    note(&mut actions, "Stopped the rover: you turned the microphone off.");
+                }
+                match (on, self.muted) {
+                    (true, Some(Muted::Mic)) => self.unmute(now, &mut actions),
+                    (true, Some(Muted::All)) => note(&mut actions, STILL_MUTED),
+                    (false, None) => self.mic_off_only(&mut actions),
+                    _ => {}
                 }
             }
             Event::Chatty { on } => self.switch_chatty(on, now, &mut actions),
+            Event::Touched => {}
         }
         actions
     }
@@ -705,7 +841,8 @@ impl Turns {
     /// answer, its first line comes after the quiet one of its own lines would get.
     fn switch_chatty(&mut self, on: bool, now: &When, actions: &mut Vec<Action>) {
         match (on, self.chatty.is_some()) {
-            (true, _) if self.muted => note(actions, CHATTY_MUTED),
+            (true, _) if self.muted() => note(actions, CHATTY_MUTED),
+            (true, _) if self.mic_off() => note(actions, CHATTY_MIC_OFF),
             (true, _) if !self.hears => note(actions, CHATTY_UNHEARD),
             (true, false) => {
                 if self.wake() {
@@ -726,10 +863,9 @@ impl Turns {
     }
 
     /// Muted, from the window, the menu or its own words: it stops what it's saying or reading, as Stop does, and neither
-    /// speaks nor hears, asleep, until it's unmuted. Chatty mode, a line waiting for an answer and the first
-    /// conversation end with it.
+    /// speaks nor hears until it's unmuted.
     fn mute(&mut self, actions: &mut Vec<Action>) {
-        if std::mem::replace(&mut self.muted, true) {
+        if self.muted.replace(Muted::All) == Some(Muted::All) {
             return;
         }
         if self.reading_aloud() {
@@ -737,10 +873,34 @@ impl Turns {
         } else {
             actions.extend([Action::Hush, Action::KeepSaid]);
         }
+        self.deafen(actions);
+        actions.push(Action::Mute);
+    }
+
+    /// Only the microphone off, from the window or the menu: nothing is heard, its name and "stop" included, but it still
+    /// speaks, so what it's saying or reading goes on.
+    fn mic_off_only(&mut self, actions: &mut Vec<Action>) {
+        self.muted = Some(Muted::Mic);
+        self.deafen(actions);
+        actions.push(Action::MicOff);
+    }
+
+    /// Nothing is heard from here, so it sleeps; chatty mode, a line waiting for an answer and the first conversation end,
+    /// since each needs its hearing.
+    fn deafen(&mut self, actions: &mut Vec<Action>) {
         (self.chatty, self.started, self.beat, self.called, self.back_to_sleep) = (None, None, None, None, false);
         self.forget_the_floor();
         self.awake = false;
-        actions.extend([Action::EndMeeting, Action::Mute]);
+        actions.push(Action::EndMeeting);
+    }
+
+    /// Unmuted, from muted or with only the microphone off: it listens as if Talk were pressed, since whoever unmutes it
+    /// means to talk.
+    fn unmute(&mut self, now: &When, actions: &mut Vec<Action>) {
+        if self.muted.take().is_some() {
+            actions.push(Action::Unmute);
+            self.take_call(now, actions);
+        }
     }
 
     /// What the Mind's reply to `said` chose, once it's said.
@@ -748,7 +908,8 @@ impl Turns {
         match chose {
             Ok(chose) => {
                 match chose.chatty.or(chatty::asked_for(&said)) {
-                    Some(Switch::On) if self.muted => note(actions, CHATTY_MUTED),
+                    Some(Switch::On) if self.muted() => note(actions, CHATTY_MUTED),
+                    Some(Switch::On) if self.mic_off() => note(actions, CHATTY_MIC_OFF),
                     Some(Switch::On) if self.chatty.is_none() => {
                         if self.wake() {
                             actions.push(Action::Woke);
@@ -863,19 +1024,7 @@ impl Turns {
             everyone: everyone || self.company.everyone(),
         };
         if trace {
-            let like =
-                voice.as_deref().and_then(|voice| self.voices.likeness(voice, at)).map_or("-".to_string(), |like| format!("{like:.2}"));
-            actions.push(Action::Note(format!(
-                        "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {over}, talked over {}, own voice {own_voice}, voice {like} ({:?}), {doubted} words doubted (unclear {}), other voices near {}, every voice counts {}",
-                        (ago + lasted).as_secs_f64(),
-                        ago.as_secs_f64(),
-                        quiet.as_secs_f64(),
-                        self.talked_over,
-                        piece.whose,
-                        piece.unclear,
-                        floor.strangers,
-                        floor.everyone,
-                    )));
+            actions.push(self.traced(&text, &piece, &floor, voice.as_deref(), doubted, at));
         }
         let for_it = chatty::is_for_it(&piece, &floor);
         // A call stays open until a voice long enough to learn is heard. While every voice counts nobody is learned, or
@@ -888,23 +1037,28 @@ impl Turns {
             self.called = Some(now.at);
         }
         let wants_quiet = ears::asks_for_quiet(&text);
+        if (for_it || wants_quiet) && !own_voice {
+            self.still.here(now.at);
+        }
+        let was = self.aloud.as_ref().map(|aloud| aloud.step);
         // Talked over, Fren stops (the ears may have already) and lets them have the turn; a reading keeps its place.
         if for_it || wants_quiet {
             let way = self.give_way();
             actions.push(way);
         }
+        let rooms = for_it && !wants_quiet && !named && !own_voice && self.rooms_talk(was, &text, now, actions);
         if wants_quiet {
             actions.push(Action::Note(format!("Heard \"{text}\"")));
             actions.push(Action::EndMeeting);
             (self.chatty, self.started) = (None, None);
             self.fall_asleep("Asleep.", actions);
-        } else if for_it {
+        } else if for_it && !rooms {
             actions.push(Action::Note(format!("Heard in {:.2} s", took.as_secs_f64())));
             actions.push(Action::Answered);
             let who = self.people.heard(&text, voice.as_deref(), self.voices.owner(), at);
             self.by = self.people.in_company(at).then_some(who);
             self.line(text.trim(), over, meeting, now, actions);
-        } else if !own_voice {
+        } else if !for_it && !own_voice {
             self.hold_up(now);
             // As after a voice it doesn't know, the short lines that follow need its name: they're likelier more of the same.
             if piece.unclear {
@@ -915,6 +1069,54 @@ impl Turns {
                 actions.extend(self.company.ask_in(&piece, &floor, now.roll).map(Action::Say));
             }
         }
+    }
+
+    /// Talk during a reading or a lesson that asks nothing of Fren and doesn't name it is the room's, so it gets no reply:
+    /// a reading goes on once it's quiet, and at a page's end a few words that answer neither way leave the question
+    /// waiting. `was` is where the reading stood as the words came; whether they were taken so.
+    fn rooms_talk(&mut self, was: Option<aloud::Step>, text: &str, now: &When, actions: &mut Vec<Action>) -> bool {
+        let Some(aloud) = self.aloud.as_mut().filter(|_| aside(text)) else {
+            return false;
+        };
+        match was {
+            // 26 and 29 Nov: "They are your drivers." got "I'm here, and I'm listening".
+            Some(aloud::Step::Reading | aloud::Step::Aside) => {
+                aloud.step = aloud::Step::Aside;
+                self.beat = Some(Beat::after_others(now.at));
+                note(actions, &format!("Not asked of Fren during the reading, so no reply: \"{text}\""));
+            }
+            // "So" used the question up. Only a few words (`aside` misses later asks), and not under "Still listening?".
+            Some(aloud::Step::Asked)
+                if aloud.next.is_some()
+                    && self.started.is_none()
+                    && ukoo_core::manners::minimal(text)
+                    && !answers_yes(text)
+                    && !aloud::says_no(text) =>
+            {
+                self.listen_until = now.at + LISTEN_FOR;
+                note(actions, &format!("No answer to going on, so no reply: \"{text}\""));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// What `UKOO_TRACE` shows of words heard: when they came, whose they sounded, and where the floor stood.
+    fn traced(&self, text: &str, piece: &chatty::Piece, floor: &chatty::Floor, voice: Option<&[f32]>, doubted: usize, at: i64) -> Action {
+        let like = voice.and_then(|voice| self.voices.likeness(voice, at)).map_or("-".to_string(), |like| format!("{like:.2}"));
+        Action::Note(format!(
+            "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {}, talked over {}, own voice {}, voice {like} ({:?}), {doubted} words doubted (unclear {}), other voices near {}, every voice counts {}",
+            piece.began.as_secs_f64(),
+            piece.ended.as_secs_f64(),
+            floor.quiet.as_secs_f64(),
+            piece.over,
+            floor.talked_over,
+            piece.own_voice,
+            piece.whose,
+            piece.unclear,
+            floor.strangers,
+            floor.everyone,
+        ))
     }
 
     /// The beat's moment has come.
@@ -928,6 +1130,12 @@ impl Turns {
             // Held up past its moment.
             Step::Drop => {}
             // Once per quiet spell: the next waits until they've said something.
+            Step::Go if self.aloud.as_ref().is_some_and(|aloud| aloud.loaded && aloud.step == aloud::Step::Aside) => {
+                if let Some(aloud) = self.aloud.as_mut() {
+                    aloud.step = aloud::Step::Reading;
+                }
+                actions.push(Action::ReadOn);
+            }
             Step::Go => match self.aloud.as_mut().filter(|aloud| aloud.loaded && aloud.step == aloud::Step::Paused { offered: false }) {
                 // The talk about a stop has gone quiet: going back is theirs to choose, so Fren asks, once a stop.
                 Some(aloud) => {
@@ -986,6 +1194,12 @@ impl Turns {
 
     /// A line of Fren's has waited `quiet` for an answer.
     fn answer_check(&mut self, quiet: Duration, now: &When, actions: &mut Vec<Action>) {
+        if self.still.asked() && self.started.as_ref().is_some_and(|line| line.plan.is_none()) {
+            if self.still.unanswered(quiet) {
+                self.stop_for_now(actions);
+            }
+            return;
+        }
         let Some(line) = self.started.as_mut() else { return };
         // The second line running with no answer gets longer: they may be busy, not gone.
         let patient = line.called || (self.tried_again && line.plan.is_none());
@@ -1015,10 +1229,14 @@ impl Turns {
             }
         } else {
             // Nobody answered: the mode just stops; a tone here sounded like falling asleep.
-            (self.chatty, self.started, self.listen_until) = (None, None, now.at + LISTEN_FOR);
-            let why =
-                format!("No answer, so chatty mode is off: Fren answers what's said to it until {} min of quiet.", OPEN_FOR.as_secs() / 60);
-            note(actions, &why);
+            (self.started, self.listen_until) = (None, now.at + LISTEN_FOR);
+            if self.chatty.take().is_some() {
+                let why = format!(
+                    "No answer, so chatty mode is off: Fren answers what's said to it until {} min of quiet.",
+                    OPEN_FOR.as_secs() / 60
+                );
+                note(actions, &why);
+            }
         }
     }
 
@@ -1035,6 +1253,28 @@ impl Turns {
         actions.push(Action::Remind(text));
         (self.addressed_only, self.listen_until) = (false, now.at + LISTEN_FOR);
     }
+}
+
+// Words that ask Fren to wait, whatever else is said: they're for it, so a reading doesn't go on after them by itself.
+const WAITS: &[&str] =
+    &["stop", "wait", "hold on", "hang on", "pause", "one second", "one sec", "just a second", "just a minute", "shh", "quiet"];
+
+/// Whether a line heard during a reading asks nothing of Fren: not a question or a request, not a move, a note or a stop.
+fn aside(text: &str) -> bool {
+    !asks::question(text)
+        && asks::moves(text).is_none()
+        && asks::leaves(text).is_none()
+        && asks::studies(text).is_none()
+        && asks::files(text).is_none()
+        && !asks::closes(text)
+        && !aloud::stops_reading(text)
+        && !aloud::goes_on(text, true)
+        && !ukoo_core::text::says_any(text, WAITS)
+}
+
+/// Whether a line answers Fren's question with a yes: all of it, a yes that asks nothing after it, or still being there.
+fn answers_yes(text: &str) -> bool {
+    aloud::says_yes(text) || still::still_here(text) || (aloud::leads_with_yes(text) && aside(text))
 }
 
 #[cfg(test)]

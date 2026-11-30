@@ -13,6 +13,7 @@ pub mod lookup;
 pub mod manners;
 pub mod music;
 pub mod numbers;
+pub mod phonemes;
 pub mod report;
 pub mod research;
 pub mod skills;

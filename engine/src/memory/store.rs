@@ -20,6 +20,8 @@ pub const CARRY_OVER: i64 = 2 * 60 * 60;
 pub const EMBEDDER: &str = "embedder";
 /// What Fren keeps in mind about the person it talks with most, as a JSON list of lines written from the facts.
 pub const PROFILE: &str = "profile";
+/// When the profile was written, in Unix seconds.
+pub const PROFILE_AT: &str = "profile_at";
 
 /// A file at version n has had the first n steps; each runs once, in order.
 const MIGRATIONS: [fn(&Connection) -> rusqlite::Result<()>; 5] = [to_v1, to_v2, to_v3, to_v4, plans::to_v5];
@@ -736,10 +738,19 @@ impl Store {
     }
 
     /// Deletes it for good: a conversation with its turns, sound and facts, a fact with the versions it replaced, the
-    /// profile when any fact goes, and the paused reading when any conversation goes. None if there was nothing to
-    /// delete, otherwise how many facts went.
+    /// profile when a fact it's written from goes (a rule isn't one), and the paused reading when any conversation goes.
+    /// None if there was nothing to delete, otherwise how many facts went.
     pub fn forget(&self, id: MemoryId) -> Result<Option<usize>> {
         let (found, facts) = self.atomically(|| {
+            // A chain of versions is all of one kind, so the fact's own kind stands for the versions it replaced.
+            let profiled: i64 = match id {
+                MemoryId::Conversation(id) => {
+                    self.conn.query_row("SELECT COUNT(*) FROM facts WHERE kind = 'fact' AND conversation_id = ?1", [id], |r| r.get(0))?
+                }
+                MemoryId::Fact(id) => {
+                    self.conn.query_row("SELECT COUNT(*) FROM facts WHERE kind = 'fact' AND id = ?1", [id], |r| r.get(0))?
+                }
+            };
             let (found, facts) = match id {
                 MemoryId::Conversation(id) => {
                     // Its facts quote what was said in it; the schema's ON DELETE would only unlink them.
@@ -764,8 +775,9 @@ impl Store {
                     (facts > 0, facts)
                 }
             };
-            if facts > 0 {
+            if profiled > 0 {
                 self.remove_setting(PROFILE)?;
+                self.remove_setting(PROFILE_AT)?;
             }
             Ok((found, facts))
         })?;
@@ -953,6 +965,20 @@ mod tests {
         let left: Vec<(i64, Option<i64>)> = store.facts(10).unwrap().into_iter().map(|f| (f.id, f.replaced_by)).collect();
         assert_eq!(left, [(old, None)], "what was said elsewhere stays, and is current again");
         assert_eq!(store.setting(PROFILE).unwrap(), None, "the profile written from it goes");
+    }
+
+    #[test]
+    fn forgetting_a_rule_keeps_the_profile_written_from_facts() {
+        let store = Store::in_memory().unwrap();
+        let c = store.start_conversation(0).unwrap();
+        let rule = store.add_fact("preference", "Fren keeps answers short.", "keep it short", c, 1, &[1.0]).unwrap();
+        let fact = store.add_fact("fact", "Otieno takes milk.", "takes milk", c, 2, &[1.0]).unwrap();
+        store.set_setting(PROFILE, r#"["Otieno takes milk."]"#).unwrap();
+        store.set_setting(PROFILE_AT, "100").unwrap();
+        assert_eq!(store.forget(MemoryId::Fact(rule)).unwrap(), Some(1));
+        assert_eq!(store.setting(PROFILE_AT).unwrap().as_deref(), Some("100"), "the profile isn't written from rules");
+        assert_eq!(store.forget(MemoryId::Fact(fact)).unwrap(), Some(1));
+        assert_eq!((store.setting(PROFILE).unwrap(), store.setting(PROFILE_AT).unwrap()), (None, None));
     }
 
     #[test]

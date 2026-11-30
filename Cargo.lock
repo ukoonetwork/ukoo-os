@@ -5091,6 +5091,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "libc",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

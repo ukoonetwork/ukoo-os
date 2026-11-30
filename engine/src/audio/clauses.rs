@@ -1,18 +1,11 @@
-//! How a reply is cut into clauses for Fren's voice, and its words made ready for Kokoro: text only, no sound.
-
-use ukoo_core::spelling;
+//! How a reply is cut into clauses for Fren's voice, and the marks Kokoro would read out taken from them: text only,
+//! no sound.
 
 /// The words without the marks Markdown adds, which Kokoro would otherwise read out.
 pub(crate) fn speakable(clause: &str) -> String {
     let words: String = clause.chars().map(|c| if matches!(c, '*' | '#' | '`' | '_' | '|' | '>' | '[' | ']') { ' ' } else { c }).collect();
     let words = words.trim_start().trim_start_matches(['-', '•']).trim();
     words.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Kokoro reads English through espeak-ng, which says "Ukoo" as YOO-koo; "Oo-koh" is the nearest it gets to oo-KOH.
-/// Spelled letters go one at a time (ukoo_core::spelling).
-pub(crate) fn for_kokoro(clause: &str) -> String {
-    spelling::for_voice(clause).replace("Ukoo", "Oo-koh")
 }
 
 /// The words on either side of each em dash, said with a bip between them: Kokoro stumbles on the dash itself.
@@ -268,16 +261,6 @@ mod tests {
     fn leaves_out_the_markdown() {
         assert_eq!(speakable("**Ingredients:**"), "Ingredients:");
         assert_eq!(speakable("- 1 cup of `egusi`"), "1 cup of egusi");
-    }
-
-    #[test]
-    fn says_ukoo_as_oo_koh() {
-        assert_eq!(for_kokoro("I run on Ukoo OS. Ukoo's robots."), "I run on Oo-koh OS. Oo-koh's robots.");
-    }
-
-    #[test]
-    fn says_spelled_letters_one_at_a_time() {
-        assert_eq!(for_kokoro("It's spelled U-K-O-O."), "It's spelled U. K. double O.");
     }
 
     #[test]

@@ -220,8 +220,9 @@ mod tests {
     #[test]
     fn a_part_file_sits_beside_its_place() {
         assert_eq!(part(Path::new("/a/model.onnx")), Path::new("/a/model.onnx.part"));
-        let kokoro = &crate::setup::plan::DOWNLOADS[0];
-        assert_eq!(archive(Path::new("/u"), kokoro), Path::new("/u/downloads/kokoro-multi-lang-v1_0.tar.bz2"));
+        let ollama = crate::setup::plan::DOWNLOADS.iter().find(|download| download.part == crate::setup::plan::Part::Ollama).unwrap();
+        let name = ollama.url.rsplit('/').next().unwrap();
+        assert_eq!(archive(Path::new("/u"), ollama), Path::new("/u/downloads").join(name));
     }
 
     #[test]

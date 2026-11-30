@@ -59,6 +59,13 @@ fn pdfium() -> Result<&'static Pdfium> {
 }
 
 /// A PDF opened, unless it's locked with a password or forbids copying its words.
+/// The title a PDF keeps for itself, when it has one fit to show.
+pub fn pdf_title(path: &Path) -> Option<String> {
+    let document = open(path).ok()?;
+    let title = document.metadata().get(PdfDocumentMetadataTagType::Title)?;
+    library::stored_title(title.value())
+}
+
 fn open(path: &Path) -> Result<PdfDocument<'static>> {
     let document = match pdfium()?.load_pdf_from_file(path, None) {
         Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => {

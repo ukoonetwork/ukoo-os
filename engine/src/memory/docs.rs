@@ -219,6 +219,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
     }
 
+    /// The conversation each kept document was made in, by the document's number.
+    pub fn doc_conversations(&self) -> Result<BTreeMap<i64, i64>> {
+        let conn = self.docs_table()?;
+        let mut stmt = conn.prepare("SELECT id, conversation_id FROM docs WHERE conversation_id IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A kept document of either kind.
     pub fn kept(&self, id: i64) -> Result<Option<Kept>> {
         let found = self.docs_table()?.query_row("SELECT id, kind, topic, body, made_at FROM docs WHERE id = ?1", [id], kept_row);

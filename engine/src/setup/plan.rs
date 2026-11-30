@@ -45,23 +45,56 @@ impl Download {
 
 /// Everything setup can download, each checked against the copy Fren runs on the Mac it was built on (14 Nov).
 pub const DOWNLOADS: &[Download] = &[
+    // Kokoro's files one by one, as sherpa-onnx packs them, without the archive's espeak-ng data (GPL), which nothing reads.
     Download {
         what: "Kokoro v1.0, Fren's voice",
         part: Part::Voice,
-        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
-        bytes: 349_886_476,
-        sha256: "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4",
-        licence: "Apache-2.0; its espeak-ng data GPL-3.0+",
-        to: "models/tts/kokoro-multi-lang-v1_0",
-        inside: &[
-            ("model.onnx", "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11"),
-            ("voices.bin", "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29"),
-            ("tokens.txt", "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"),
-            ("lexicon-us-en.txt", "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
-            ("espeak-ng-data/phontab", "886f3fa402cb0ba73d483aa8ad000af47a6b7cc06293c75a97913fba68a530f6"),
-            ("espeak-ng-data/phondata", "4e0288957874029a8c3c9f41a8f517ad4bf18127046decbdd4b9d1d6807ce3a3"),
-            ("espeak-ng-data/en_dict", "71bd330ba8a2e3e8076e631508208ef49449d6147c17b7bd2b4b1e1468292e35"),
-        ],
+        url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/model.onnx",
+        bytes: 325_560_556,
+        sha256: "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11",
+        licence: "Apache-2.0",
+        to: "models/tts/kokoro-multi-lang-v1_0/model.onnx",
+        inside: &[],
+    },
+    Download {
+        what: "Kokoro's voices",
+        part: Part::Voice,
+        url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/voices.bin",
+        bytes: 28_200_960,
+        sha256: "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
+        licence: "Apache-2.0",
+        to: "models/tts/kokoro-multi-lang-v1_0/voices.bin",
+        inside: &[],
+    },
+    Download {
+        what: "Kokoro's sounds",
+        part: Part::Voice,
+        url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/tokens.txt",
+        bytes: 687,
+        sha256: "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
+        licence: "Apache-2.0",
+        to: "models/tts/kokoro-multi-lang-v1_0/tokens.txt",
+        inside: &[],
+    },
+    Download {
+        what: "Kokoro's English dictionary, misaki's",
+        part: Part::Voice,
+        url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/lexicon-us-en.txt",
+        bytes: 5_956_885,
+        sha256: "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
+        licence: "Apache-2.0",
+        to: "models/tts/kokoro-multi-lang-v1_0/lexicon-us-en.txt",
+        inside: &[],
+    },
+    Download {
+        what: "the guesser for words the dictionary doesn't hold",
+        part: Part::Voice,
+        url: "https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us/resolve/a5631b285d18d59483c32c0c3379cb9fac924f4b/model.safetensors",
+        bytes: 3_011_692,
+        sha256: "dc4a02e62d4fcb4bb4097ecf00db89b8e1a12a549a52ab6adfbba220b80a55c5",
+        licence: "Apache-2.0",
+        to: "models/tts/graphemes-to-phonemes-en-us/model.safetensors",
+        inside: &[],
     },
     Download {
         what: "Parakeet TDT 0.6B v2, hearing",
@@ -709,15 +742,25 @@ mod tests {
 
     #[test]
     fn an_archive_needs_room_twice_while_it_unpacks() {
-        let kokoro = &DOWNLOADS[0];
-        assert!(kokoro.is_archive());
-        let plan = Plan { downloads: vec![kokoro], ..Plan::default() };
-        assert_eq!(plan.disk_needed(), 2 * kokoro.bytes + 1_000_000_000);
+        assert!(PDFIUM.is_archive());
+        let plan = Plan { downloads: vec![&PDFIUM], ..Plan::default() };
+        assert_eq!(plan.disk_needed(), 2 * PDFIUM.bytes + 1_000_000_000);
+    }
+
+    #[test]
+    fn no_voice_download_brings_espeak_ng() {
+        assert!(DOWNLOADS.iter().all(|download| !download.licence.contains("GPL") || download.part == Part::Camera));
+        assert!(
+            DOWNLOADS
+                .iter()
+                .all(|download| !download.url.contains("espeak") && download.inside.iter().all(|(file, _)| !file.contains("espeak")))
+        );
     }
 
     #[test]
     fn the_listing_says_what_where_and_how_big() {
-        let plan = Plan { downloads: vec![&DOWNLOADS[1]], minds: vec![&MINDS[0]], python: true, examples: true, ..Plan::default() };
+        let parakeet = DOWNLOADS.iter().find(|download| download.what.starts_with("Parakeet TDT")).unwrap();
+        let plan = Plan { downloads: vec![parakeet], minds: vec![&MINDS[0]], python: true, examples: true, ..Plan::default() };
         let lines = plan.listing();
         assert_eq!(lines[0], " 652.3 MB  Parakeet TDT 0.6B v2, hearing, from huggingface.co/csukuangfj (CC-BY-4.0)");
         assert!(lines[1].contains("Python 3.14.7") && lines[1].contains("~200.0 MB"), "{}", lines[1]);

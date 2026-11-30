@@ -8,12 +8,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use jiff::Zoned;
-    use sherpa_onnx::GenerationConfig;
     use ukoo_core::Message;
     use ukoo_core::contract::{self, Abilities, Body};
 
-    use crate::audio::clauses::{Clauses, for_kokoro};
+    use crate::audio::clauses::Clauses;
     use crate::audio::ears::{self, END_OF_SPEECH, read_wav};
+    use crate::audio::kokoro::{Kokoro, RATE};
     use crate::audio::mouth;
     use crate::audio::parakeet::Parakeet;
     use crate::audio::voices::{Voice, onset, starts_at};
@@ -157,22 +157,20 @@ mod tests {
         let (to_voice, clauses) = std::sync::mpsc::channel::<String>();
         // How long each clause took to make, and how long its sound is silent before the voice starts.
         let (voiced, took) = std::sync::mpsc::channel::<(Duration, Duration)>();
-        let tts = models.join("tts/kokoro-multi-lang-v1_0");
+        let kokoro_models = models.clone();
         std::thread::spawn(move || {
             mouth::urgent();
-            let kokoro = mouth::kokoro(&tts, "model.onnx", threads).unwrap();
-            let voice = Voice::default();
-            let speak = GenerationConfig { sid: voice.speaker(), speed: mouth::speed_at(0), ..Default::default() };
-            kokoro.generate_with_config("Hi.", &speak, None::<fn(&[f32], f32) -> bool>);
-            let rate = kokoro.sample_rate();
+            let mut kokoro = Kokoro::load(&kokoro_models, "model.onnx", threads as usize).unwrap();
+            let (voice, speed) = (Voice::default(), mouth::speed_at(0));
+            kokoro.speak("Hi.", voice.speaker(), speed).ok();
             for clause in clauses {
                 let started = Instant::now();
-                let made = kokoro.generate_with_config(&for_kokoro(&clause), &speak, None::<fn(&[f32], f32) -> bool>);
-                let sound = made.map(|audio| voice.says(audio.samples(), rate as u32, &clause)).unwrap_or_default();
+                let made = kokoro.speak(&clause, voice.speaker(), speed);
+                let sound = made.map(|samples| voice.says(&samples, RATE, &clause)).unwrap_or_default();
                 // A reply's first clause plays into a quiet speaker, from just before its voice, as Fren's does.
-                let sound = &sound[starts_at(&sound, rate as u32)..];
+                let sound = &sound[starts_at(&sound, RATE)..];
                 let took = started.elapsed();
-                voiced.send((took, Duration::from_secs_f64(onset(sound) as f64 / f64::from(rate)))).ok();
+                voiced.send((took, Duration::from_secs_f64(onset(sound) as f64 / f64::from(RATE)))).ok();
             }
         });
 

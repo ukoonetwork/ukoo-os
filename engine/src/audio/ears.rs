@@ -1234,7 +1234,10 @@ mod tests {
     #[test]
     #[ignore]
     fn hears_place_names() {
-        use sherpa_onnx::{GenerationConfig, LinearResampler};
+        use sherpa_onnx::LinearResampler;
+
+        use crate::audio::kokoro::{self, Kokoro};
+
         let models = crate::models_folder();
         let places = ["red tent", "blue tent", "fire pit", "water tank"];
         let commands = [
@@ -1244,8 +1247,8 @@ mod tests {
             "Can you go to the {}?",
             "Head over to the {} and wait there.",
         ];
-        let kokoro = crate::audio::mouth::kokoro(&models.join("tts/kokoro-multi-lang-v1_0"), "model.onnx", 8).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), RATE).unwrap();
+        let mut kokoro = Kokoro::load(&models, "model.onnx", 8).unwrap();
+        let resampler = LinearResampler::create(kokoro::RATE as i32, RATE).unwrap();
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut noise = move || {
             seed ^= seed << 13;
@@ -1258,15 +1261,9 @@ mod tests {
         // Kokoro's first 28 voices speak English: American and British, women and men.
         for voice in (0..28).step_by(2) {
             for (p, place) in places.iter().enumerate() {
-                let text = commands[(voice as usize / 2 + p) % commands.len()].replace("{}", place);
-                let audio = kokoro
-                    .generate_with_config(
-                        &text,
-                        &GenerationConfig { sid: voice, speed: 1.0, ..Default::default() },
-                        None::<fn(&[f32], f32) -> bool>,
-                    )
-                    .unwrap();
-                let clean = resampler.resample(audio.samples(), true);
+                let text = commands[(voice / 2 + p) % commands.len()].replace("{}", place);
+                let audio = kokoro.speak(&text, voice, 1.0).unwrap();
+                let clean = resampler.resample(&audio, true);
                 resampler.reset();
                 let rms = (clean.iter().map(|x| x * x).sum::<f32>() / clean.len() as f32).sqrt();
                 let loud = rms / 10f32.powf(5.0 / 20.0) * 3f32.sqrt();

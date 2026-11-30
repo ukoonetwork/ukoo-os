@@ -3,6 +3,7 @@
 
 mod fetch;
 pub mod plan;
+pub mod uninstall;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -257,6 +258,27 @@ fn serve(program: &Path) -> Result<()> {
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
+    Ok(())
+}
+
+/// Stops the Ollama server setup installed, and the runners it started, so its folder can go: Windows won't delete a
+/// running program. PowerShell can tell each process's program, which the engine's own Windows calls can't.
+#[cfg(windows)]
+pub fn stop_ollama() -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let folder = format!("{}\\", crate::ukoo_folder().join("ollama").display()).replace('\'', "''");
+    let script = format!(
+        "Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith('{folder}', [StringComparison]::OrdinalIgnoreCase) }} | \
+         ForEach-Object {{ Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; \
+         Wait-Process -Id $_.Id -Timeout 10 -ErrorAction SilentlyContinue }}"
+    );
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .context("running PowerShell")?;
     Ok(())
 }
 

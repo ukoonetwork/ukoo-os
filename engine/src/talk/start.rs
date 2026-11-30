@@ -30,8 +30,10 @@ use crate::memory::words as taught_words;
 use crate::mind::ollama::{Client, same};
 use crate::mind::{Mind, culture, pick};
 use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
+use crate::talk::library;
 use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face, watch_saying};
 use crate::talk::trace::Trace;
+use crate::talk::turns::Muted;
 
 /// How Fren runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,8 +74,8 @@ pub(super) struct Up {
     pub(super) seen: Seen,
     pub(super) voices: Voices,
     pub(super) trace: Trace,
-    /// Muted when it last stopped, so it starts muted.
-    pub(super) muted: bool,
+    /// Muted, or only its microphone off, when it last stopped, so it starts that way.
+    pub(super) muted: Option<Muted>,
 }
 
 /// Starts Fren, showing how long is left as it goes; `launch` is when the program started.
@@ -144,7 +146,7 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         loading.step(Step::Voice);
     }
     let brake = rover.as_ref().map(Rover::brake);
-    let muted = voice && store.setting(MUTED)?.is_some();
+    let muted = if voice { store.setting(MUTED)?.map(|kept| Muted::kept(&kept)) } else { None };
     let mut audio = Audio::load(store, db, voice, muted, brake.clone(), &screen).await?;
     let can = Abilities { hear: audio.ears.is_some(), see: eyes.is_some(), show: face.is_some() };
     let mut mind = Mind::new(ollama, &model, body, can).await?;
@@ -169,7 +171,8 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         speed: audio.mouth.as_ref().map(|mouth| mouth.pace()),
         volume: audio.mouth.as_ref().map(|mouth| mouth.volume()),
         speaks_as: audio.mouth.as_ref().map(|mouth| mouth.voice()),
-        muted,
+        muted: muted == Some(Muted::All),
+        mic_off: muted == Some(Muted::Mic),
         chatty: false,
     };
     status.show(&screen, store)?;
@@ -184,6 +187,11 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         loading.step(Step::Summaries);
         screen.note("Writing what Fren keeps in mind about you…");
         screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
+    }
+    match library::read_again_once(store).await {
+        Ok(Some(note)) => screen.note(&note),
+        Ok(None) => {}
+        Err(e) => screen.note(&format!("The Library couldn't read its documents again: {e:#}")),
     }
     loading.step(Step::Mind);
     let mut quiet_since = Timestamp::now().as_second();
@@ -252,8 +260,8 @@ type Learning = JoinHandle<Option<(Vec<f32>, usize)>>;
 
 impl Audio {
     /// Loads Kokoro to speak and Parakeet to hear when `voice` is on, learning the owner's voice meanwhile. `muted`, the
-    /// voice is silent and the microphone stays closed.
-    async fn load(store: &Store, db: &Path, voice: bool, muted: bool, brake: Option<Brake>, screen: &Screen) -> Result<Audio> {
+    /// microphone stays closed, and the voice is silent unless only the microphone is off.
+    async fn load(store: &Store, db: &Path, voice: bool, muted: Option<Muted>, brake: Option<Brake>, screen: &Screen) -> Result<Audio> {
         if !voice {
             return Ok(Audio::default());
         }
@@ -281,7 +289,7 @@ impl Audio {
                     mouth.set_volume(volume);
                     screen.note(&format!("Speaking at {:.0}% volume, as set before.", mouth.volume() * 100.0));
                 }
-                mouth.mute(muted);
+                mouth.mute(muted == Some(Muted::All));
                 mouth.say_as(taught_words::said(store)?);
                 Some(Arc::new(mouth))
             }
@@ -292,7 +300,7 @@ impl Audio {
         };
         let owners = db.with_file_name("keywords").join("detector.onnx");
         let (ears, hearing) = match &mouth {
-            Some(mouth) => match Ears::start(&models, mouth.clone(), Some(&owners), brake, muted).await {
+            Some(mouth) => match Ears::start(&models, mouth.clone(), Some(&owners), brake, muted.is_some()).await {
                 Ok((ears, hearing)) => {
                     screen.note(&format!("Hearing: {}, Parakeet TDT 0.6B v2", ears.microphone.name));
                     if !owners.exists() && ears.hears_its_name.load(Ordering::SeqCst) {

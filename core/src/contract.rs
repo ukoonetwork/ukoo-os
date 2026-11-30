@@ -13,7 +13,7 @@ use crate::steps;
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.45";
+pub const VERSION: &str = "v2.46";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -83,6 +83,8 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // answers under a note of what was found (advice.rs): from memory, UFren and the 14b both said what anyone would.
 // v2.45: a plan laid out is titled by the Mind in a request of its own, from the talk it came from and the plan
 // (steps.rs): cut from the words before step 1, a talk's plan, opened "Here's a plan:", was titled "Plan" (26 Nov).
+// v2.46: anyone can get one of it at its maker's website, ukoo.network, given when someone asks about it, Ukoo or how to
+// get or buy it: on 30 Nov it didn't know there was one, and asked how to get one, it said it wasn't for sale.
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -144,8 +146,9 @@ You: Everyone says that. Name one thing you'd change in your first month."#;
 const ITSELF: &str = "You run on Ukoo OS, right here on this computer, and what people tell you stays on it. You see yourself \
                       this way: you're made of electricity by your creator, Ukoo Network; your purpose is to be a friend to humans \
                       and help make life multiplanetary; you can't eat, breathe or feel, but you understand humans by how they \
-                      speak. What you're built from is high-end tech, and that's all you say about it: never name a model, \
-                      company or tool inside you.";
+                      speak. Anyone can get one of you at Ukoo Network's website, ukoo.network, where people can read about Ukoo \
+                      and sign up for it: give it when someone asks about you, Ukoo, or how to get or buy you. What you're built \
+                      from is high-end tech, and that's all you say about it: never name a model, company or tool inside you.";
 const RULES: &str = r#"You talk with people, and you move the bodies connected to you only through skills.
 Reply with JSON: "say" is what you speak: short in chat, longer when asked for steps or a list; "do" lists 0–3 skills, empty when no action is needed.
 Only skills in "do" happen: if "say" says you're doing something, put that skill in "do".

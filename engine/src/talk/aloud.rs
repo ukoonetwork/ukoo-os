@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use ukoo_core::library::teach::How;
-use ukoo_core::research;
+use ukoo_core::{manners, research};
 use ukoo_protocol::Mode;
 
 use crate::audio::clauses::{Clauses, speakable};
@@ -117,6 +117,8 @@ pub enum Step {
     },
     /// Fren just asked to go back: what they say next answers it.
     Asked,
+    /// Stopped by talk that wasn't to Fren, during a reading: it goes on by itself once that's quiet.
+    Aside,
 }
 
 /// A page's words, its title first, cut into the pieces Fren's voice says.
@@ -482,6 +484,17 @@ const BACK_TO_READING: &[&str] = &[
     "carry on with my reading",
     "continue my reading",
     "back to my reading",
+    "continue the reading",
+    "continue with the reading",
+    "continue teaching",
+    "keep teaching",
+    "carry on teaching",
+    "go on teaching",
+    "continue the lesson",
+    "continue with the lesson",
+    "carry on with the lesson",
+    "back to the lesson",
+    "go back to the lesson",
 ];
 const STOP_READING: &[&str] = &[
     "stop reading",
@@ -521,17 +534,22 @@ const YES: &[&str] = &[
     "mm hmm",
     "uh huh",
 ];
+// A no wherever it's said in the line: "Not now", "Okay, maybe later".
+const NO: &[&str] = &["no", "nope", "nah", "not", "later", "enough", "don't", "dont"];
 // Words around such a request that don't change it: "Okay Fren, carry on please".
 const BESIDE: &[&str] = &[
     "fren", "friend", "ok", "okay", "alright", "right", "yes", "yeah", "sure", "please", "now", "then", "so", "um", "uh", "oh", "cool",
     "great",
 ];
 
-/// Whether the words, all of them, are one of `phrases`, with only words that don't change it around them.
-fn whole(text: &str, phrases: &[&str]) -> bool {
+/// Whether the words are one of `phrases`, with only words that don't change it around them, in any of the forms an ask
+/// is said (`text::ask_forms`): "Frank, continue", "Go on, go on", "yeah, continue reading the book".
+pub(super) fn whole(text: &str, phrases: &[&str]) -> bool {
     let all = words(text);
     let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !BESIDE.contains(word)).collect();
-    phrases.contains(&all.join(" ").as_str()) || (!core.is_empty() && phrases.contains(&core.join(" ").as_str()))
+    phrases.contains(&all.join(" ").as_str())
+        || (!core.is_empty() && phrases.contains(&core.join(" ").as_str()))
+        || ukoo_core::text::ask_forms(text, BESIDE).iter().any(|form| phrases.contains(&form.as_str()))
 }
 
 /// What the words ask to have read, if they ask to: a link given after "read", or "read me that" for the story Fren just
@@ -581,9 +599,30 @@ pub fn stops_reading(text: &str) -> bool {
 
 /// Whether the words, all of them, say yes.
 pub fn says_yes(text: &str) -> bool {
-    let all = words(text);
-    let core: Vec<&str> = all.iter().map(String::as_str).filter(|word| !matches!(*word, "fren" | "friend" | "oh" | "um" | "uh")).collect();
-    YES.contains(&core.join(" ").as_str())
+    YES.contains(&unfilled(text).join(" ").as_str())
+}
+
+/// Whether the words open with a yes and only keep it going after it, as `manners::minimal` counts: "Yep, I see him."
+/// A "but" or a no after it makes it no yes: "Yes, but first…", "Okay, not yet".
+pub fn leads_with_yes(text: &str) -> bool {
+    let words = unfilled(text);
+    !text.contains('?')
+        && (1..=words.len()).any(|n| {
+            let rest = &words[n..];
+            YES.contains(&words[..n].join(" ").as_str())
+                && manners::minimal(&rest.join(" "))
+                && !rest.iter().any(|word| *word == "but" || NO.contains(&word.as_str()))
+        })
+}
+
+/// Whether any of the words says no: "Not yet", "Nah, later".
+pub fn says_no(text: &str) -> bool {
+    words(text).iter().any(|word| NO.contains(&word.as_str()))
+}
+
+/// The words, without those said around a yes that don't change it.
+fn unfilled(text: &str) -> Vec<String> {
+    words(text).into_iter().filter(|word| !matches!(word.as_str(), "fren" | "friend" | "oh" | "um" | "uh")).collect()
 }
 
 #[cfg(test)]
@@ -779,6 +818,51 @@ mod tests {
         for not in ["No.", "Not now.", "Yes, but first tell me what that word means.", "Sure it was?"] {
             assert!(!says_yes(not), "{not}");
         }
+        // A yes with a few words after it, as said once (30 Nov).
+        for yes in ["Yep, I see him.", "Sure, sounds good.", "Okay, cool.", "Yes please!", "Mm-hmm, I see", "Sure."] {
+            assert!(leads_with_yes(yes), "{yes}");
+        }
+        for not in [
+            "So",
+            "No.",
+            "Okay, not yet.",
+            "Yes, but first tell me what that word means.",
+            "Sure it was?",
+            "Yes, and then explain it again",
+        ] {
+            assert!(!leads_with_yes(not), "{not}");
+        }
+        for no in ["No.", "Not now.", "Nah, later", "That's enough for today", "I don't want to"] {
+            assert!(says_no(no), "{no}");
+        }
+        for not in ["So", "Sure.", "Yep, I see him.", "Nobody knows"] {
+            assert!(!says_no(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn no_everyday_line_goes_back_to_a_reading() {
+        let lines = include_str!("../../evals/everyday.txt").lines().map(str::trim);
+        let caught: Vec<&str> = lines.filter(|line| !line.starts_with('#') && (goes_on(line, false) || stops_reading(line))).collect();
+        assert!(caught.is_empty(), "everyday talk taken for a reading's: {caught:?}");
+    }
+
+    #[test]
+    fn going_on_is_caught_as_its_said_in_a_lesson() {
+        // Lines from the owner's lessons of 26 and 27 Nov that went to the Mind instead.
+        for paused in ["Frank, continue.", "Go on, go on."] {
+            assert!(goes_on(paused, true), "{paused}");
+        }
+        for named in [
+            "Friend continued reading.",
+            "Yeah, continue reading the book.",
+            "There's a lot of things wrong with Dolingo, anyways. Anyways, let's continue reading the book.",
+            "Continue the lesson, Fren.",
+            "Keep teaching.",
+        ] {
+            assert!(goes_on(named, false), "{named}");
+        }
+        assert!(!goes_on("I continued reading it after work.", false));
     }
 
     #[test]

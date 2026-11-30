@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use ukoo_core::words::{self, How, Taught};
 
-use crate::audio::mouth::{KOKORO, LEXICON};
+use crate::audio::kokoro::{KOKORO, LEXICON};
 use crate::memory::store::{PROFILE, Store};
 use crate::memory::upkeep;
 

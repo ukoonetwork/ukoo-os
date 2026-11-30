@@ -90,6 +90,9 @@ enum Command {
     },
     /// Download and check what Fren needs on this Mac, or say that it's all here
     Setup(setup::Args),
+    /// Take Ukoo off this computer: what setup downloaded and the Minds it pulled into Ollama, keeping the memory unless
+    /// --everything
+    Uninstall(setup::uninstall::Args),
 }
 
 /// The model that writes memory's vectors.
@@ -110,7 +113,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     let ollama = Client::new(&cli.ollama)?;
     // Windows has no Ollama app keeping the Mind's server running, so Fren starts the one setup installed.
     #[cfg(windows)]
-    if !matches!(cli.command, Command::Setup(_)) {
+    if !matches!(cli.command, Command::Setup(_) | Command::Uninstall(_)) {
         setup::serve_ollama(&ollama).await?;
     }
     // Memory commands open it themselves: forgetting everything has to work on a memory that can't be opened.
@@ -125,6 +128,10 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     if let Command::Setup(args) = cli.command {
         return setup::run(&ollama, args).await;
     }
+    // Uninstall opens no memory: it deletes it, or leaves it as it is.
+    if let Command::Uninstall(args) = cli.command {
+        return setup::uninstall::run(&ollama, &db, args).await;
+    }
     let store = vault::open(&db)?;
     if matches!(cli.command, Command::Chat(_) | Command::Talk(_) | Command::Serve { .. }) {
         let unsearchable = recall::ready(&store, &ollama, &cli.embedder).await?;
@@ -138,7 +145,9 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Chat, launch).await,
         Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Talk, launch).await,
         Command::Serve { port, args } => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Serve { port }, launch).await,
-        Command::Memory(_) | Command::Library { .. } | Command::Setup(_) => unreachable!("memory, library and setup returned above"),
+        Command::Memory(_) | Command::Library { .. } | Command::Setup(_) | Command::Uninstall(_) => {
+            unreachable!("memory, library, setup and uninstall returned above")
+        }
         Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
         Command::Culture { culture } => mind::culture::command(&store, culture),

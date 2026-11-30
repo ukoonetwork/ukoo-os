@@ -31,6 +31,10 @@ const NEXT: &[&str] = &[
     "the next page",
     "go to the next page",
     "move on to the next page",
+    "carry on to the next page",
+    "go on to the next page",
+    "skip to the next page",
+    "turn to the next page",
 ];
 const BACK: &[&str] =
     &["previous page", "go back", "go back a page", "back a page", "the page before", "the previous page", "one page back"];
@@ -46,6 +50,18 @@ const AGAIN: &[&str] = &[
     "from the top of the page",
     "start the page again",
     "read the page again",
+    "read that page again",
+    "read this page again",
+    "read it one more time",
+    "repeat",
+    "repeat that",
+    "repeat it",
+    "repeat the page",
+    "repeat that page",
+    "repeat this page",
+    "say that again",
+    "say it again",
+    "one more time",
 ];
 const TEACH: &[&str] = &[
     "teach me this page",
@@ -68,6 +84,7 @@ const TEACH: &[&str] = &[
 const JUST_READ: &[&str] = &[
     "read it",
     "read",
+    "read me",
     "read it to me",
     "read it out",
     "read it out loud",
@@ -96,7 +113,22 @@ const SIMPLER: &[&str] = &[
     "simplify that",
     "simplify it",
     "dumb it down",
+    "explain that again",
+    "explain it again",
+    "explain this again",
 ];
+// Said they didn't follow, whatever comes after: "I did not understand the last page you read".
+const LOST: &[&str] = &[
+    "i didn't understand",
+    "i did not understand",
+    "i don't understand",
+    "i do not understand",
+    "i didn't get it",
+    "i did not get it",
+    "i don't get it",
+];
+// How much may follow it and still be about what was just said.
+const LOST_TAIL: usize = 6;
 const DEEPER: &[&str] = &["more detail", "more details", "in more detail", "go deeper", "explain more", "in more depth", "deeper"];
 const EXAMPLE: &[&str] = &["give me an example", "an example", "example", "example please", "for example", "show me an example"];
 // Around a move that don't change it: "okay Fren, next page please".
@@ -105,11 +137,14 @@ const BESIDE: &[&str] = &[
     "lets", "and",
 ];
 
-/// The move the words ask for, said on their own: "next page", "go to page 16", "say it simpler".
+/// The move the words ask for, said on their own, in any of the forms an ask is said (`text::ask_forms`): "next page",
+/// "Frank, go to page 16", "say it simpler", "I did not understand the last page you read".
 pub fn moves(said: &str) -> Option<Move> {
-    let words = core(said);
-    let spoken = words.join(" ");
-    let is = |phrases: &[&str]| phrases.contains(&spoken.as_str());
+    text::ask_forms(said, BESIDE).iter().find_map(|spoken| move_of(spoken))
+}
+
+fn move_of(spoken: &str) -> Option<Move> {
+    let is = |phrases: &[&str]| phrases.contains(&spoken);
     if is(NEXT) {
         return Some(Move::Next);
     }
@@ -118,6 +153,14 @@ pub fn moves(said: &str) -> Option<Move> {
     }
     if let Some(page) = TO_PAGE.iter().find_map(|lead| spoken.strip_prefix(&format!("{lead} ")).and_then(number)) {
         return Some(Move::To(page));
+    }
+    let lost = LOST.iter().any(|lost| {
+        spoken
+            .strip_prefix(lost)
+            .is_some_and(|rest| rest.is_empty() || (rest.starts_with(' ') && rest.split_whitespace().count() <= LOST_TAIL))
+    });
+    if lost {
+        return Some(Move::Simpler);
     }
     [
         (AGAIN, Move::Again),
@@ -154,7 +197,7 @@ const CLOSE: &[&str] = &[
 
 /// Whether the words, on their own, close the document open: "close the book", "I'm done with it".
 pub fn closes(said: &str) -> bool {
-    CLOSE.contains(&core(said).join(" ").as_str())
+    text::ask_forms(said, BESIDE).iter().any(|spoken| CLOSE.contains(&spoken.as_str()))
 }
 
 const ADD_FILE: &[&str] = &[
@@ -171,7 +214,7 @@ const ADD_FILE: &[&str] = &[
 
 /// Whether the words, on their own, ask to add a file: Fren can't pick one, so it says how.
 pub fn adds_a_file(said: &str) -> bool {
-    ADD_FILE.contains(&core(said).join(" ").as_str())
+    text::ask_forms(said, BESIDE).iter().any(|spoken| ADD_FILE.contains(&spoken.as_str()))
 }
 
 /// Whether a line asks something, by its question mark or by how it starts: what goes with a document's parts.
@@ -352,12 +395,11 @@ const HIGHLIGHT: &[&str] =
 
 /// What the words leave on the page, if they ask to.
 pub fn leaves(said: &str) -> Option<Leave> {
-    let words = core(said);
-    let spoken = words.join(" ");
-    if HIGHLIGHT.contains(&spoken.as_str()) {
+    let forms = text::ask_forms(said, BESIDE);
+    if forms.iter().any(|spoken| HIGHLIGHT.contains(&spoken.as_str())) {
         return Some(Leave::Highlight);
     }
-    if KEEP_LAST.contains(&spoken.as_str()) {
+    if forms.iter().any(|spoken| KEEP_LAST.contains(&spoken.as_str())) {
         return Some(Leave::KeepLast);
     }
     let all = text::words(said);
@@ -385,9 +427,11 @@ const CARDS: &[&str] = &["cards", "flashcards", "flash cards", "make me flashcar
 
 /// A quiz or cards, if the words ask for them: "quiz me", "quiz me on pages 9 to 14", "flashcards".
 pub fn studies(said: &str) -> Option<Study> {
-    let words = core(said);
-    let spoken = words.join(" ");
-    if CARDS.contains(&spoken.as_str()) {
+    text::ask_forms(said, BESIDE).iter().find_map(|spoken| study_of(spoken))
+}
+
+fn study_of(spoken: &str) -> Option<Study> {
+    if CARDS.contains(&spoken) {
         return Some(Study::Cards);
     }
     let lead = QUIZ.iter().filter(|lead| spoken == **lead || spoken.starts_with(&format!("{lead} on "))).max_by_key(|lead| lead.len())?;
@@ -532,6 +576,26 @@ mod tests {
         for said in ["Yeah, that makes sense.", "I find elasticity confusing.", "Okay."] {
             assert!(!question(said), "{said}");
         }
+    }
+
+    #[test]
+    fn no_everyday_line_moves_a_document() {
+        let lines = include_str!("../../../engine/evals/everyday.txt").lines().map(str::trim);
+        let caught: Vec<&str> = lines.filter(|line| !line.starts_with('#') && !line.is_empty() && moves(line).is_some()).collect();
+        assert!(caught.is_empty(), "everyday talk taken for a move, were a document open: {caught:?}");
+    }
+
+    #[test]
+    fn moves_are_caught_as_they_were_said_in_lessons() {
+        // Lines from the owner's lessons of 26 and 27 Nov that went to the Mind instead.
+        assert_eq!(moves("Carry on to the next page."), Some(Move::Next));
+        assert_eq!(moves("Read that page again."), Some(Move::Again));
+        assert_eq!(moves("Repeat the page."), Some(Move::Again));
+        assert_eq!(moves("Repeat."), Some(Move::Again));
+        assert_eq!(moves("I did not understand the last page you read."), Some(Move::Simpler));
+        assert_eq!(moves("Fren, explain that again."), Some(Move::Simpler));
+        assert_eq!(moves("Next page, next page."), Some(Move::Next));
+        assert_eq!(moves("I didn't understand why my landlord raised the rent so much last year"), None, "too much after it");
     }
 
     #[test]

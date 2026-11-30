@@ -71,6 +71,15 @@ impl Service {
     }
 }
 
+/// Deletes every service's key, for `ukoo uninstall --everything`; a key that isn't there isn't an error.
+pub fn forget_keys() -> Result<()> {
+    let keychain = vault::Keychain::new();
+    for service in [Service::Exa, Service::Brave] {
+        keychain.forget(KEYCHAIN, service.account())?;
+    }
+    Ok(())
+}
+
 /// Which service a lookup asks first: Exa, which answered in a third of Brave's time on 16 Nov, unless `ukoo web brave`
 /// switched it.
 pub fn first(store: &Store) -> Result<Service> {

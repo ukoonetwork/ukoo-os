@@ -40,8 +40,10 @@ pub struct Sheet {
     pub pictures: Vec<Place>,
 }
 
-// How far into a page its running head and foot reach: a textbook's body starts about 7% down.
-const MARGIN: f32 = 0.06;
+// How far into a page its running head reaches: a textbook's body starts about 7% down.
+const HEAD: f32 = 0.06;
+// How far up its running foot reaches: a book can set it higher up from the edge than its head sits down from it.
+const FOOT: f32 = 0.09;
 // A line in the margin of this many pages is a running head, though it change with each chapter; fewer pages than `FEW`
 // can't tell.
 const REPEATS: usize = 3;
@@ -56,6 +58,10 @@ const HEADING: f32 = 1.15;
 const SECTION: f32 = 1.3;
 const CHAPTER: f32 = 1.6;
 const HEADING_WORDS: usize = 20;
+// The labels books set over a box of their own, in capitals: only these, since a line of capitals is as often a heading
+// or a running head ("CHAPTER ONE", "20 FLASH BOYS" in Flash Boys).
+const LABELS: &[&str] =
+    &["note", "notes", "tip", "tips", "warning", "caution", "important", "remember", "hint", "key point", "key points", "definition"];
 // Letters this many sizes apart on one line are in different columns.
 const GUTTER: f32 = 3.0;
 // The marks left where a word was broken at a line's end: PDFium's own, typesetters' hyphen (Chrome's) and the soft one.
@@ -83,7 +89,7 @@ impl Sheet {
     }
 
     fn in_margin(&self, line: &Line) -> bool {
-        line.bottom <= self.height * MARGIN || line.top >= self.height * (1.0 - MARGIN)
+        line.bottom <= self.height * HEAD || line.top >= self.height * (1.0 - FOOT)
     }
 }
 
@@ -104,6 +110,16 @@ fn halves(size: f32) -> i32 {
 /// A margin line without its numbers, so "Elasticity 112" and "Elasticity 113" are the same running head.
 fn head(words: &str) -> String {
     words.chars().filter(|c| !c.is_ascii_digit()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Whether the words are a page's number: alone, or beside a running title by a bar ("2 | Chapter 1", "Preface | xix"),
+/// which a title that changes every section or two keeps from repeating.
+pub fn folio(words: &str) -> bool {
+    let number = |word: &str| {
+        let word = word.trim();
+        !word.is_empty() && (word.chars().all(|c| c.is_ascii_digit()) || word.chars().all(|c| "ivxlcdm".contains(c.to_ascii_lowercase())))
+    };
+    number(words) || words.split_once(" | ").is_some_and(|(left, right)| number(left) || number(right))
 }
 
 /// The running heads and feet of a document: what sits in the margin of several of its pages.
@@ -127,6 +143,21 @@ pub fn running(sheets: &[Sheet]) -> Vec<String> {
 
 struct Paragraph {
     lines: Vec<Line>,
+    /// The box label it opens with, as it's read: "NOTE" on a line of its own is "Note:".
+    label: Option<String>,
+}
+
+/// A box's label set on a line of its own, "NOTE", "TIP" or "WARNING", as it's read: "Note:". No bigger than the body's
+/// letters, or it's a heading.
+fn label(line: &Line, body: f32) -> Option<String> {
+    let words = line.words.trim().trim_end_matches(':');
+    let caps = words.chars().any(char::is_alphabetic) && words.chars().all(|c| c.is_uppercase() || c == ' ');
+    let fits = caps && LABELS.contains(&words.to_lowercase().as_str()) && line.size < body * HEADING;
+    fits.then(|| {
+        let lower = words.to_lowercase();
+        let mut letters = lower.chars();
+        letters.next().map(|first| format!("{}{}:", first.to_uppercase(), letters.as_str())).unwrap_or_default()
+    })
 }
 
 impl Paragraph {
@@ -150,8 +181,11 @@ impl Paragraph {
 
     fn words(&self) -> String {
         let mut words = String::new();
-        for line in &self.lines {
-            let next = line.words.trim();
+        for (i, line) in self.lines.iter().enumerate() {
+            let next = match &self.label {
+                Some(label) if i == 0 => label.as_str(),
+                _ => line.words.trim(),
+            };
             let joined = ends_in_hyphen(&words) && next.starts_with(char::is_alphanumeric);
             if words.ends_with(BROKEN) {
                 words.pop();
@@ -247,17 +281,23 @@ fn ends_in_hyphen(words: &str) -> bool {
 pub fn blocks(sheet: &Sheet, body: f32, running: &[String]) -> Vec<Block> {
     let kept = sheet.lines.iter().filter(|line| {
         let head = head(&line.words);
-        !line.words.trim().is_empty() && !(sheet.in_margin(line) && (head.is_empty() || running.contains(&head)))
+        !line.words.trim().is_empty() && !(sheet.in_margin(line) && (head.is_empty() || running.contains(&head) || folio(&line.words)))
     });
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     for line in kept.cloned() {
-        match paragraphs.last_mut().filter(|paragraph| paragraph.goes_on(&line)) {
+        // A box's label starts a paragraph of its own and the line after it joins it, wherever each sits: on 26 Nov a
+        // "NOTE" right under a paragraph was read as its last word.
+        let labelled = label(&line, body);
+        let after_label = paragraphs.last().is_some_and(|paragraph| paragraph.label.is_some() && paragraph.lines.len() == 1);
+        match paragraphs.last_mut().filter(|paragraph| labelled.is_none() && (after_label || paragraph.goes_on(&line))) {
             Some(paragraph) => paragraph.lines.push(line),
-            None => paragraphs.push(Paragraph { lines: vec![line] }),
+            None => paragraphs.push(Paragraph { lines: vec![line], label: labelled }),
         }
     }
     let mut blocks: Vec<(f32, Block)> = paragraphs
         .iter()
+        // A label with nothing after it on the page labels nothing.
+        .filter(|paragraph| paragraph.label.is_none() || paragraph.lines.len() > 1)
         .map(|paragraph| (paragraph.lines[0].top, paragraph.block(body).at(sheet.share(&paragraph.place()))))
         .filter(|(_, block)| !block.words.is_empty())
         .collect();
@@ -284,6 +324,28 @@ mod tests {
 
     fn words(blocks: &[Block]) -> Vec<&str> {
         blocks.iter().map(|block| block.words.as_str()).collect()
+    }
+
+    #[test]
+    fn a_box_label_opens_the_paragraph_after_it_and_never_ends_the_one_before() {
+        // Page 36 of AI Engineering, 26 Nov: "NOTE" right under a paragraph was read as its last word.
+        let sheet = sheet(vec![
+            line("The tokenization method and vocabulary size", 72.0, 100.0, BODY),
+            line("are decided by model developers.", 72.0, 112.0, BODY),
+            line("NOTE", 72.0, 124.0, BODY),
+            line("Why do language models use token as their unit?", 80.0, 140.0, 9.0),
+            line("CHAPTER ONE", 72.0, 300.0, BODY),
+            line("HIDDEN IN PLAIN SIGHT", 72.0, 312.0, BODY),
+        ]);
+        assert_eq!(
+            words(&blocks(&sheet, BODY, &[])),
+            [
+                "The tokenization method and vocabulary size are decided by model developers.",
+                "Note: Why do language models use token as their unit?",
+                "CHAPTER ONE HIDDEN IN PLAIN SIGHT",
+            ],
+            "a line of capitals that isn't a box's label is left as it was"
+        );
     }
 
     #[test]
@@ -406,6 +468,24 @@ mod tests {
         // Too few pages to tell a running head from a title: only the bare number goes.
         assert!(super::running(&sheets[..3]).is_empty());
         assert_eq!(blocks(&sheets[0], BODY, &[]).len(), 2);
+    }
+
+    #[test]
+    fn a_foot_set_higher_up_and_a_page_number_by_a_title_are_left_out() {
+        // Designing Data-Intensive Applications, 30 Nov: its feet sit higher up than a head's band reaches, and a short
+        // section's title doesn't repeat, so a lesson taught "2 | Chapter 1: Trade-Offs…" as a part of its own.
+        let body = "A page says something of its own.";
+        let page = |foot: &str| sheet(vec![line(body, 72.0, 100.0, BODY), line(foot, 72.0, 738.0, 8.0)]);
+        for foot in
+            ["2 | Chapter 1: Trade-Offs in Data Systems Architecture", "Operational Versus Analytical Systems | 3", "Preface | xix", "xvii"]
+        {
+            assert_eq!(words(&blocks(&page(foot), BODY, &[])), [body], "{foot}");
+        }
+        // Beside a bar only a number makes a foot, and the body's last line is no foot.
+        let kept = words(&blocks(&page("Chapter 5 | Elasticity"), BODY, &[])).join(" ");
+        assert!(kept.contains("Chapter 5 | Elasticity"), "{kept}");
+        let low = sheet(vec![line(body, 72.0, 700.0, BODY), line("12", 300.0, 770.0, 8.0)]);
+        assert_eq!(words(&blocks(&low, BODY, &[])), [body]);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use ukoo_core::corrections;
 use ukoo_core::flourish::{self, Directions, Flourish, Flourishes};
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    GOING_IN_CIRCLES, JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
+    JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said, quiet_after,
     said_in, sentences,
 };
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
@@ -296,10 +296,15 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         screen.end_reply();
         reply = again;
         as_spoken(&mut reply, &asking, &repeating, played, screen);
-        // Said again even so: an honest line, rather than nothing, as Once, or the same line again.
-        if reply.say.trim().is_empty() {
-            say_after(parts, GOING_IN_CIRCLES);
-            reply.say = GOING_IN_CIRCLES.to_string();
+        // Said again even so: nothing to a line that asks nothing, otherwise the same answer, mostly the honest one.
+        if reply.say.trim().is_empty() && repeating.dropped {
+            if quiet_after(said) {
+                screen.note("It had only what it had said before, and the line asked for nothing: it said nothing.");
+            } else {
+                screen.note("It had only what it had said before: it said that again.");
+                reply.say = flourish::kept(&repeating.left_out, None);
+                say_after(parts, &reply.say);
+            }
         }
     }
     if !follows && promises_news(&reply.say) {

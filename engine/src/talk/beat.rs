@@ -43,6 +43,11 @@ impl Beat {
         Self { asked, keeps_going: chatty.is_some(), wait, at: now + wait, others_ended: None }
     }
 
+    /// After talk that wasn't to Fren ended at `now`: the quiet counts from there, not from Fren's last word.
+    pub fn after_others(now: Instant) -> Self {
+        Self { asked: false, keeps_going: false, wait: BEAT_AFTER, at: now + BEAT_AFTER, others_ended: Some(now) }
+    }
+
     /// What to do at `now`, with Fren quiet for `quiet` and someone talking or not. Waiting moves `at`.
     pub fn step(&mut self, now: Instant, quiet: Duration, talking: bool) -> Step {
         let quiet = self.others_ended.map_or(quiet, |ended| quiet.min(now.saturating_duration_since(ended)));

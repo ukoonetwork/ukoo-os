@@ -256,6 +256,26 @@ impl Keychain {
         command.args([verb, "-s", SERVICE, "-a", &self.account]);
         command
     }
+
+    /// Deletes another secret Ukoo OS keeps where the memory's key is, such as the web search's key; one that isn't there
+    /// isn't an error. `UKOO_KEYCHAIN` keeps it off the real ones, as it does the memory's key.
+    #[cfg(not(windows))]
+    pub fn forget(&self, service: &str, account: &str) -> Result<()> {
+        let output = Command::new(SECURITY)
+            .args(["delete-generic-password", "-s", service, "-a", account])
+            .args(&self.file)
+            .output()
+            .context("running security")?;
+        match output.status.code() {
+            Some(0 | NOT_FOUND) => Ok(()),
+            _ => bail!("the keychain didn't delete \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn forget(&self, service: &str, account: &str) -> Result<()> {
+        crate::windows::delete_credential(&self.target_for(service, account))
+    }
 }
 
 #[cfg(not(windows))]
@@ -316,8 +336,13 @@ impl Keys for Keychain {
 #[cfg(windows)]
 impl Keychain {
     fn target(&self) -> String {
+        self.target_for(SERVICE, &self.account)
+    }
+
+    /// "<service>:<account>", with the trial's file after it when `UKOO_KEYCHAIN` names one.
+    fn target_for(&self, service: &str, account: &str) -> String {
         let trial = self.file.as_ref().map_or(String::new(), |file| format!(":{}", file.display()));
-        format!("{SERVICE}:{}{trial}", self.account)
+        format!("{service}:{account}{trial}")
     }
 }
 

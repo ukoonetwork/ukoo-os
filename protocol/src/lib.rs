@@ -68,6 +68,9 @@ pub enum ToClient {
         /// Muted: Fren neither speaks nor hears until unmuted; left out when it isn't.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         muted: bool,
+        /// Only the microphone is off: Fren hears nothing, its name included, but still speaks; left out when it isn't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mic_off: bool,
         /// Chatty mode is on: Fren keeps the conversation going; left out when it isn't.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         chatty: bool,
@@ -159,6 +162,134 @@ pub enum ToClient {
         text: String,
         hits: Vec<Hit>,
     },
+    /// Everything Fren remembers, for the page's Memory view: the answer to the client's `memory`, and sent again after
+    /// each forget.
+    Memory {
+        /// How Fren sees the person it talks with most, a line at a time; left out until it's written.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        profile: Vec<String>,
+        /// When the profile was written, in unix seconds; left out when that isn't known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_at: Option<i64>,
+        /// The name the person is called by; left out when there's none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        called: Option<String>,
+        /// The facts and rules nothing has replaced, newest first.
+        facts: Vec<Remembered>,
+        /// The latest due first.
+        reminders: Vec<Reminder>,
+        /// Newest first.
+        conversations: Vec<Talk>,
+    },
+    /// One conversation, as `open_conversation` asked: its lines, and everything learned in it, which goes with it.
+    Conversation {
+        conversation: i64,
+        lines: Vec<Line>,
+        /// Older versions included, with `replaced_by`.
+        facts: Vec<Remembered>,
+        reminders: Vec<Reminder>,
+        docs: Vec<Listed>,
+    },
+    /// What recall brings back for `text`, best first: facts by number, conversations with the piece of their summary that
+    /// matched, and the documents whose titles have every word.
+    Recalled {
+        text: String,
+        facts: Vec<i64>,
+        conversations: Vec<Matched>,
+        docs: Vec<Listed>,
+    },
+}
+
+/// A fact or a rule Fren keeps, with the words it was learned from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Remembered {
+    pub fact: i64,
+    /// "fact", or "preference" for a rule.
+    pub kind: String,
+    pub text: String,
+    /// The words a person said that show it.
+    pub evidence: String,
+    /// When those words were said, in unix seconds.
+    pub at: i64,
+    /// The conversation it was learned in; left out when that's unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<i64>,
+    /// When a rule told for the day ends, in unix seconds; left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    /// The older versions it replaced, newest first, which forgetting it takes too; left out when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<Older>,
+    /// The fact that replaced it; left out while nothing has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<i64>,
+}
+
+/// An older version of a fact, and when its words were said.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Older {
+    pub text: String,
+    pub at: i64,
+}
+
+/// Something a person said they'd do: a reminder they asked for, or a plan said in passing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reminder {
+    pub reminder: i64,
+    /// What they said, as heard.
+    pub said: String,
+    /// When it's for, in unix seconds.
+    pub due_at: i64,
+    /// A time to be done by, rather than to start at.
+    pub deadline: bool,
+    /// Asked to be reminded, rather than said in passing.
+    pub asked: bool,
+    /// Where it stands: "waiting", "raised", "done", "dropped", "missed" or "checked".
+    pub state: String,
+    /// When it was said, in unix seconds.
+    pub at: i64,
+    pub conversation: i64,
+}
+
+/// A conversation, as the Memory view lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Talk {
+    pub conversation: i64,
+    /// What it was about: left out until it's summarized, and empty when nothing in it was worth keeping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist: Option<String>,
+    /// Still going; left out once it has ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub going: bool,
+    pub started_at: i64,
+    /// When its last turn was.
+    pub last_at: i64,
+    pub turns: usize,
+    /// How many facts, reminders and documents came from it.
+    pub facts: usize,
+    pub reminders: usize,
+    pub docs: usize,
+}
+
+/// A line of a conversation, said by a person or Fren's reply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub kind: Spoke,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spoke {
+    Said,
+    Reply,
+}
+
+/// A conversation recall brought back, and the piece of its summary that matched.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Matched {
+    pub conversation: i64,
+    pub line: String,
 }
 
 /// A document on the Library's shelf. `read_pages` is under `pages` while a scan is still being read.
@@ -176,6 +307,12 @@ pub struct Shelved {
     pub talks: usize,
     pub caption: String,
     pub read_pages: usize,
+    /// When it was last opened, in unix seconds; left out when it never was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<i64>,
+    /// The heading of the section its page is in; left out when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
 }
 
 /// A folder and its colour, one of five the page knows.
@@ -294,7 +431,13 @@ pub enum FromClient {
     Sleep,
     /// Fren stops what it's saying and neither speaks nor hears, its name included, until `unmute`.
     Mute,
+    /// Fren hears and speaks again, and listens as if Talk were pressed.
     Unmute,
+    /// The microphone alone, off or on: off, Fren hears nothing, its name included, but still speaks and reads aloud; on,
+    /// it listens as if Talk were pressed. `status` says which it is.
+    Mic {
+        on: bool,
+    },
     /// Chatty mode switched on or off, as if asked for: `status` says which it is.
     Chatty {
         on: bool,
@@ -414,6 +557,29 @@ pub enum FromClient {
     /// A talk's answer, said again.
     Hear {
         mark: i64,
+    },
+    /// Everything Fren remembers, for the Memory view: the engine answers with `memory`.
+    Memory,
+    /// One conversation's lines and what was learned in it: the engine answers with `conversation`.
+    OpenConversation {
+        conversation: i64,
+    },
+    /// What recall brings back for some words: the engine answers with `recalled`.
+    Recall {
+        text: String,
+    },
+    /// A fact or a rule forgotten for good, with the older versions it replaced: the engine answers with `memory`.
+    ForgetFact {
+        fact: i64,
+    },
+    /// A conversation forgotten for good, with its words, its sound and everything learned in it, unless it's still going:
+    /// the engine answers with `memory`.
+    ForgetConversation {
+        conversation: i64,
+    },
+    /// A reminder forgotten for good: the engine answers with `memory`.
+    ForgetReminder {
+        reminder: i64,
     },
 }
 
@@ -623,6 +789,49 @@ mod tests {
         })
     }
 
+    /// A fact that replaced an older one, as the Memory view gets it.
+    fn lamu() -> Remembered {
+        Remembered {
+            fact: 41,
+            kind: "fact".into(),
+            text: "Amara is planning four days on Lamu in March.".into(),
+            evidence: "I want to go to Lamu in March, four days or so.".into(),
+            at: 1_796_020_980,
+            conversation: Some(12),
+            ends_at: None,
+            replaced: vec![Older { text: "Amara is thinking of a trip to the coast.".into(), at: 1_795_650_000 }],
+            replaced_by: None,
+        }
+    }
+
+    /// A rule told for the day.
+    fn rule() -> Remembered {
+        Remembered {
+            fact: 40,
+            kind: "preference".into(),
+            text: "Fren keeps answers short before ten.".into(),
+            evidence: "keep it short before ten".into(),
+            at: 1_796_001_000,
+            conversation: Some(11),
+            ends_at: Some(1_796_043_600),
+            replaced: Vec::new(),
+            replaced_by: None,
+        }
+    }
+
+    fn plumber() -> Reminder {
+        Reminder {
+            reminder: 7,
+            said: "call the plumber".into(),
+            due_at: 1_796_022_000,
+            deadline: false,
+            asked: true,
+            state: "waiting".into(),
+            at: 1_796_020_900,
+            conversation: 12,
+        }
+    }
+
     #[test]
     fn every_message_has_its_exact_json() {
         let pose = Pose { x: 0.5, y: 1.25, yaw: 1.5 };
@@ -656,9 +865,28 @@ mod tests {
                     voices: Vec::new(),
                     speaks_as: None,
                     muted: false,
+                    mic_off: false,
                     chatty: false,
                 },
                 r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"off","voiced":false}"#,
+            ),
+            (
+                ToClient::Status {
+                    mind: "qwen3:14b".into(),
+                    memory: "2 conversations · 5 facts".into(),
+                    body: "none".into(),
+                    voice: "on".into(),
+                    voiced: true,
+                    minds: Vec::new(),
+                    speed: None,
+                    volume: None,
+                    voices: Vec::new(),
+                    speaks_as: None,
+                    muted: false,
+                    mic_off: true,
+                    chatty: false,
+                },
+                r#"{"type":"status","mind":"qwen3:14b","memory":"2 conversations · 5 facts","body":"none","voice":"on","voiced":true,"mic_off":true}"#,
             ),
             (
                 ToClient::Status {
@@ -673,6 +901,7 @@ mod tests {
                     voices: vec!["robot".into(), "man".into()],
                     speaks_as: Some("man".into()),
                     muted: true,
+                    mic_off: false,
                     chatty: true,
                 },
                 r#"{"type":"status","mind":"qwen3:8b","memory":"2 conversations · 5 facts","body":"none","voice":"on","voiced":true,"minds":["qwen3:14b","qwen3:8b"],"speed":-1,"volume":0.5,"voices":["robot","man"],"speaks_as":"man","muted":true,"chatty":true}"#,
@@ -832,11 +1061,35 @@ mod tests {
                         talks: 6,
                         caption: "Page 12 of 48".into(),
                         read_pages: 48,
+                        opened: Some(1_795_970_000),
+                        heading: Some("4.1 Price elasticity of demand".into()),
                     }],
                     folders: vec![Folder { name: "Microeconomics".into(), colour: 1 }],
                     tags: vec!["exam in June".into(), "week 4".into()],
                 },
-                r#"{"type":"library","books":[{"book":3,"title":"Demand and supply, lecture 4","format":"pdf","pages":48,"page":12,"folder":"Microeconomics","tags":["exam in June"],"notes":8,"talks":6,"caption":"Page 12 of 48","read_pages":48}],"folders":[{"name":"Microeconomics","colour":1}],"tags":["exam in June","week 4"]}"#,
+                r#"{"type":"library","books":[{"book":3,"title":"Demand and supply, lecture 4","format":"pdf","pages":48,"page":12,"folder":"Microeconomics","tags":["exam in June"],"notes":8,"talks":6,"caption":"Page 12 of 48","read_pages":48,"opened":1795970000,"heading":"4.1 Price elasticity of demand"}],"folders":[{"name":"Microeconomics","colour":1}],"tags":["exam in June","week 4"]}"#,
+            ),
+            (
+                ToClient::Library {
+                    books: vec![Shelved {
+                        book: 4,
+                        title: "Introductory Statistics".into(),
+                        format: "pdf".into(),
+                        pages: 913,
+                        page: 1,
+                        folder: None,
+                        tags: Vec::new(),
+                        notes: 0,
+                        talks: 0,
+                        caption: "Not started".into(),
+                        read_pages: 913,
+                        opened: None,
+                        heading: None,
+                    }],
+                    folders: Vec::new(),
+                    tags: Vec::new(),
+                },
+                r#"{"type":"library","books":[{"book":4,"title":"Introductory Statistics","format":"pdf","pages":913,"page":1,"tags":[],"notes":0,"talks":0,"caption":"Not started","read_pages":913}],"folders":[],"tags":[]}"#,
             ),
             (
                 ToClient::Book {
@@ -938,6 +1191,96 @@ mod tests {
                 ),
                 r#"{"type":"show","kind":"flashcard","book":3,"item":41,"front":"Inelastic demand","back":"Buyers hardly respond to a change in price.","n":4,"of":18,"page":12,"title":"Cards","caption":""}"#,
             ),
+            (
+                ToClient::Memory {
+                    profile: vec!["Amara lives in Nairobi and runs a small company.".into()],
+                    profile_at: Some(1_796_022_720),
+                    called: Some("Amara".into()),
+                    facts: vec![lamu(), rule()],
+                    reminders: vec![plumber()],
+                    conversations: vec![
+                        Talk {
+                            conversation: 13,
+                            gist: None,
+                            going: true,
+                            started_at: 1_796_030_000,
+                            last_at: 1_796_030_400,
+                            turns: 4,
+                            facts: 0,
+                            reminders: 0,
+                            docs: 0,
+                        },
+                        Talk {
+                            conversation: 12,
+                            gist: Some("talked about a trip to Lamu and the plumber".into()),
+                            going: false,
+                            started_at: 1_796_020_800,
+                            last_at: 1_796_021_520,
+                            turns: 14,
+                            facts: 2,
+                            reminders: 1,
+                            docs: 1,
+                        },
+                    ],
+                },
+                r#"{"type":"memory","profile":["Amara lives in Nairobi and runs a small company."],"profile_at":1796022720,"called":"Amara","facts":[{"fact":41,"kind":"fact","text":"Amara is planning four days on Lamu in March.","evidence":"I want to go to Lamu in March, four days or so.","at":1796020980,"conversation":12,"replaced":[{"text":"Amara is thinking of a trip to the coast.","at":1795650000}]},{"fact":40,"kind":"preference","text":"Fren keeps answers short before ten.","evidence":"keep it short before ten","at":1796001000,"conversation":11,"ends_at":1796043600}],"reminders":[{"reminder":7,"said":"call the plumber","due_at":1796022000,"deadline":false,"asked":true,"state":"waiting","at":1796020900,"conversation":12}],"conversations":[{"conversation":13,"going":true,"started_at":1796030000,"last_at":1796030400,"turns":4,"facts":0,"reminders":0,"docs":0},{"conversation":12,"gist":"talked about a trip to Lamu and the plumber","started_at":1796020800,"last_at":1796021520,"turns":14,"facts":2,"reminders":1,"docs":1}]}"#,
+            ),
+            (
+                ToClient::Memory {
+                    profile: Vec::new(),
+                    profile_at: None,
+                    called: None,
+                    facts: Vec::new(),
+                    reminders: Vec::new(),
+                    conversations: Vec::new(),
+                },
+                r#"{"type":"memory","facts":[],"reminders":[],"conversations":[]}"#,
+            ),
+            (
+                ToClient::Conversation {
+                    conversation: 12,
+                    lines: vec![
+                        Line { kind: Spoke::Said, text: "Remind me to call the plumber at nine.".into() },
+                        Line { kind: Spoke::Reply, text: "Done: nine o'clock. I'll nudge you then.".into() },
+                    ],
+                    facts: vec![
+                        lamu(),
+                        Remembered {
+                            fact: 30,
+                            kind: "fact".into(),
+                            text: "Amara is thinking of a trip to the coast.".into(),
+                            evidence: "a trip to the coast".into(),
+                            at: 1_796_020_900,
+                            conversation: Some(12),
+                            ends_at: None,
+                            replaced: Vec::new(),
+                            replaced_by: Some(41),
+                        },
+                    ],
+                    reminders: vec![plumber()],
+                    docs: vec![Listed {
+                        doc: 1,
+                        kind: "plan".into(),
+                        topic: "Trip to Lamu in March".into(),
+                        caption: "24 Nov · 2 of 7 done".into(),
+                    }],
+                },
+                r#"{"type":"conversation","conversation":12,"lines":[{"kind":"said","text":"Remind me to call the plumber at nine."},{"kind":"reply","text":"Done: nine o'clock. I'll nudge you then."}],"facts":[{"fact":41,"kind":"fact","text":"Amara is planning four days on Lamu in March.","evidence":"I want to go to Lamu in March, four days or so.","at":1796020980,"conversation":12,"replaced":[{"text":"Amara is thinking of a trip to the coast.","at":1795650000}]},{"fact":30,"kind":"fact","text":"Amara is thinking of a trip to the coast.","evidence":"a trip to the coast","at":1796020900,"conversation":12,"replaced_by":41}],"reminders":[{"reminder":7,"said":"call the plumber","due_at":1796022000,"deadline":false,"asked":true,"state":"waiting","at":1796020900,"conversation":12}],"docs":[{"doc":1,"kind":"plan","topic":"Trip to Lamu in March","caption":"24 Nov · 2 of 7 done"}]}"#,
+            ),
+            (
+                ToClient::Recalled {
+                    text: "Lamu".into(),
+                    facts: vec![41, 17],
+                    conversations: vec![Matched { conversation: 12, line: "Amara wants four days on Lamu in March.".into() }],
+                    docs: vec![Listed {
+                        doc: 1,
+                        kind: "plan".into(),
+                        topic: "Trip to Lamu in March".into(),
+                        caption: "24 Nov · 2 of 7 done".into(),
+                    }],
+                },
+                r#"{"type":"recalled","text":"Lamu","facts":[41,17],"conversations":[{"conversation":12,"line":"Amara wants four days on Lamu in March."}],"docs":[{"doc":1,"kind":"plan","topic":"Trip to Lamu in March","caption":"24 Nov · 2 of 7 done"}]}"#,
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
@@ -968,6 +1311,8 @@ mod tests {
             (r#"{"type":"sleep"}"#, FromClient::Sleep),
             (r#"{"type":"mute"}"#, FromClient::Mute),
             (r#"{"type":"unmute"}"#, FromClient::Unmute),
+            (r#"{"type":"mic","on":false}"#, FromClient::Mic { on: false }),
+            (r#"{"type":"mic","on":true}"#, FromClient::Mic { on: true }),
             (r#"{"type":"chatty","on":true}"#, FromClient::Chatty { on: true }),
             (r#"{"type":"chatty","on":false}"#, FromClient::Chatty { on: false }),
             (r#"{"type":"settings"}"#, FromClient::Settings),
@@ -1014,6 +1359,12 @@ mod tests {
             (r#"{"type":"find","text":"elasticity","book":3}"#, FromClient::Find { text: "elasticity".into(), book: Some(3) }),
             (r#"{"type":"close_book","book":3}"#, FromClient::CloseBook { book: 3 }),
             (r#"{"type":"hear","mark":21}"#, FromClient::Hear { mark: 21 }),
+            (r#"{"type":"memory"}"#, FromClient::Memory),
+            (r#"{"type":"open_conversation","conversation":12}"#, FromClient::OpenConversation { conversation: 12 }),
+            (r#"{"type":"recall","text":"Lamu"}"#, FromClient::Recall { text: "Lamu".into() }),
+            (r#"{"type":"forget_fact","fact":41}"#, FromClient::ForgetFact { fact: 41 }),
+            (r#"{"type":"forget_conversation","conversation":12}"#, FromClient::ForgetConversation { conversation: 12 }),
+            (r#"{"type":"forget_reminder","reminder":7}"#, FromClient::ForgetReminder { reminder: 7 }),
         ];
         for (json, message) in from_client {
             assert_eq!(serde_json::from_str::<FromClient>(json).unwrap(), message);

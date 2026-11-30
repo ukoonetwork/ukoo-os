@@ -1,4 +1,4 @@
-//! Fren's voice: Kokoro through sherpa-onnx, spoken clause by clause while the Mind is still writing.
+//! Fren's voice: Kokoro (`audio/kokoro.rs`), spoken clause by clause while the Mind is still writing.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use sherpa_onnx::{GenerationConfig, LinearResampler, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig};
+use sherpa_onnx::LinearResampler;
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 use ukoo_core::flourish::Flourish;
 use ukoo_core::skills::Speed;
 use ukoo_core::words;
 
-use crate::audio::clauses::{at_dashes, dash_ends, for_kokoro, speakable};
+use crate::audio::clauses::{at_dashes, dash_ends, speakable};
+use crate::audio::kokoro::{self, Kokoro};
 use crate::audio::sounds;
 use crate::audio::voices::{Voice, starts_at, voiced};
 
@@ -269,25 +270,23 @@ impl Mouth {
         // Half a minute of speech, so queuing a clause rarely has to grow it while the speaker waits.
         shared.audio.lock().unwrap().reserve(rate as usize * 30);
 
-        let dir = models.join(KOKORO);
+        let models = models.to_path_buf();
         let (words, clauses) = mpsc::channel::<(u64, Sound)>();
         let (loaded, ready) = mpsc::channel();
         let making = shared.clone();
         std::thread::spawn(move || {
             // Kokoro loads here, so the threads ONNX Runtime starts for it share this thread's priority.
             urgent();
-            let Some(kokoro) = kokoro(&dir, "model.onnx", THREADS) else {
-                loaded.send(Err(anyhow!("Kokoro didn't load from {}", dir.display()))).ok();
-                return;
+            let mut kokoro = match Kokoro::load(&models, "model.onnx", THREADS as usize) {
+                Ok(kokoro) => kokoro,
+                Err(e) => {
+                    loaded.send(Err(e.context(format!("Kokoro didn't load from {}", models.display())))).ok();
+                    return;
+                }
             };
             // The first sentence is slow while ONNX Runtime sets itself up, so it's spent on nobody.
-            kokoro.generate_with_config(
-                "Hi.",
-                &GenerationConfig { sid: voice.speaker(), ..Default::default() },
-                None::<fn(&[f32], f32) -> bool>,
-            );
-            let resampler =
-                (kokoro.sample_rate() as u32 != rate).then(|| LinearResampler::create(kokoro.sample_rate(), rate as i32)).flatten();
+            kokoro.speak("Hi.", voice.speaker(), 1.0).ok();
+            let resampler = (kokoro::RATE != rate).then(|| LinearResampler::create(kokoro::RATE as i32, rate as i32)).flatten();
             let to_speaker = |samples: &[f32]| match &resampler {
                 Some(resampler) => {
                     let samples = resampler.resample(samples, true);
@@ -305,10 +304,10 @@ impl Mouth {
                 if let Some(samples) = kept.get(&(said.clone(), pace, voice)) {
                     return Some(samples.clone());
                 }
-                let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
                 let samples = kokoro
-                    .generate_with_config(&for_kokoro(&said), &settings, None::<fn(&[f32], f32) -> bool>)
-                    .map(|audio| to_speaker(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause)))?;
+                    .speak(&said, voice.speaker(), speed_at(pace))
+                    .ok()
+                    .map(|samples| to_speaker(&voice.says(&samples, kokoro::RATE, clause)))?;
                 if clause.split_whitespace().count() <= KEPT_WORDS && kept.len() < KEPT_CLAUSES {
                     kept.insert((said, pace, voice), samples.clone());
                 }
@@ -745,31 +744,6 @@ fn louder(samples: Vec<f32>) -> Vec<f32> {
 /// Kokoro's speed for a pace, in steps from normal.
 pub(crate) fn speed_at(pace: i8) -> f32 {
     PACES[(pace.clamp(-STEPS, STEPS) + STEPS) as usize]
-}
-
-/// Where Kokoro is in the models folder.
-pub(crate) const KOKORO: &str = "tts/kokoro-multi-lang-v1_0";
-/// Kokoro's English words and how each is said: the words Fren's voice knows.
-pub(crate) const LEXICON: &str = "lexicon-us-en.txt";
-
-/// Kokoro from `dir`, on `threads` CPU threads.
-pub(crate) fn kokoro(dir: &Path, model: &str, threads: i32) -> Option<OfflineTts> {
-    let path = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
-    OfflineTts::create(&OfflineTtsConfig {
-        model: OfflineTtsModelConfig {
-            kokoro: OfflineTtsKokoroModelConfig {
-                model: path(model),
-                voices: path("voices.bin"),
-                tokens: path("tokens.txt"),
-                data_dir: path("espeak-ng-data"),
-                lexicon: path(LEXICON),
-                ..Default::default()
-            },
-            num_threads: threads,
-            ..Default::default()
-        },
-        ..Default::default()
-    })
 }
 
 #[cfg(test)]

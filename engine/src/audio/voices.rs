@@ -61,7 +61,7 @@ impl Voice {
     }
 
     /// Kokoro's speaker: af_heart for the robot and the woman, am_puck for the man.
-    pub(crate) fn speaker(self) -> i32 {
+    pub(crate) fn speaker(self) -> usize {
         match self {
             Voice::Robot | Voice::Woman => 3,
             Voice::Man => 18,
@@ -134,12 +134,17 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use sherpa_onnx::{GenerationConfig, LinearResampler};
+    use sherpa_onnx::LinearResampler;
 
     use super::*;
-    use crate::audio::clauses::{Clauses, at_dashes, for_kokoro};
-    use crate::audio::mouth::{KOKORO, STEPS, THREADS, kokoro, speed_at};
+    use crate::audio::clauses::{Clauses, at_dashes};
+    use crate::audio::kokoro::{Kokoro, RATE};
+    use crate::audio::mouth::{STEPS, THREADS, speed_at};
     use crate::audio::sounds::dash;
+
+    fn kokoro() -> Kokoro {
+        Kokoro::load(&crate::models_folder(), "model.onnx", THREADS as usize).expect("Kokoro")
+    }
 
     #[test]
     fn each_name_the_page_is_given_picks_its_voice() {
@@ -225,24 +230,23 @@ mod tests {
     #[test]
     #[ignore]
     fn says_a_sample() {
-        let models = crate::models_folder().join("tts");
         let out = std::env::var("UKOO_MADE").map_or_else(|_| crate::learn_folder().join("made"), PathBuf::from);
-        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
+        let mut kokoro = kokoro();
+        let resampler = LinearResampler::create(RATE as i32, 16_000).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         for voice in Voice::value_variants() {
-            let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(0), ..Default::default() };
             let mut said = Vec::new();
             for clause in [
                 "Hi,",
                 "I'm Fren.",
                 "I run on Ukoo OS.",
+                "Read about me at ukoo.network.",
                 "Skipping the gym is how it starts,",
                 "so go for ten minutes, then decide.",
                 "Did you sleep well?",
             ] {
-                let audio = kokoro.generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                said.extend(resampler.resample(&voice.says(audio.samples(), kokoro.sample_rate() as u32, clause), true));
+                let audio = kokoro.speak(clause, voice.speaker(), speed_at(0)).unwrap();
+                said.extend(resampler.resample(&voice.says(&audio, RATE, clause), true));
                 resampler.reset();
             }
             let file = out.join(format!("sample-{}.wav", voice.name()));
@@ -256,11 +260,10 @@ mod tests {
     #[test]
     #[ignore]
     fn kokoro_by_length() {
-        let models = crate::models_folder().join("tts");
-        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
-        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: speed_at(0), ..Default::default() };
-        kokoro.generate_with_config("Hi.", &settings, None::<fn(&[f32], f32) -> bool>);
-        let rate = kokoro.sample_rate();
+        let mut kokoro = kokoro();
+        let (speaker, speed) = (Voice::Robot.speaker(), speed_at(0));
+        kokoro.speak("Hi.", speaker, speed).unwrap();
+        let rate = RATE;
         for clause in [
             "Yo,",
             "Okay,",
@@ -275,8 +278,8 @@ mod tests {
             let (mut best, mut sound) = (f64::MAX, Vec::new());
             for _ in 0..3 {
                 let start = Instant::now();
-                let audio = kokoro.generate_with_config(&for_kokoro(clause), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                sound = Voice::Robot.says(audio.samples(), rate as u32, clause);
+                let audio = kokoro.speak(clause, speaker, speed).unwrap();
+                sound = Voice::Robot.says(&audio, rate, clause);
                 best = best.min(start.elapsed().as_secs_f64());
             }
             let seconds = |samples: usize| samples as f64 / f64::from(rate);
@@ -285,7 +288,7 @@ mod tests {
                 best * 1000.0,
                 seconds(sound.len()),
                 seconds(onset(&sound)) * 1000.0,
-                seconds(onset(&sound) - starts_at(&sound, rate as u32)) * 1000.0
+                seconds(onset(&sound) - starts_at(&sound, rate)) * 1000.0
             );
         }
     }
@@ -308,13 +311,11 @@ mod tests {
             "Hectic days are the ones that make the best stories, as long as you rest after.",
             "Skipping is how it starts. Go for ten minutes, then decide.",
         ];
-        let models = crate::models_folder().join("tts");
         let out = std::env::var("UKOO_MADE").map_or_else(|_| crate::learn_folder().join("made"), PathBuf::from);
-        let kokoro = kokoro(&models.join("kokoro-multi-lang-v1_0"), "model.onnx", THREADS).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
+        let mut kokoro = kokoro();
+        let resampler = LinearResampler::create(RATE as i32, 16_000).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         for voice in Voice::value_variants() {
-            let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(0), ..Default::default() };
             let mut said = Vec::new();
             for reply in REPLIES {
                 let mut clauses = Clauses::default();
@@ -328,10 +329,10 @@ mod tests {
                         if m > 0 {
                             said.extend(dash(16_000));
                         }
-                        let audio = kokoro.generate_with_config(&for_kokoro(words), &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                        let sound = voice.says(audio.samples(), kokoro.sample_rate() as u32, words);
+                        let audio = kokoro.speak(words, voice.speaker(), speed_at(0)).unwrap();
+                        let sound = voice.says(&audio, RATE, words);
                         // A reply's first clause plays into a quiet speaker; the rest follow on.
-                        let from = if n + m == 0 { starts_at(&sound, kokoro.sample_rate() as u32) } else { 0 };
+                        let from = if n + m == 0 { starts_at(&sound, RATE) } else { 0 };
                         said.extend(resampler.resample(&sound[from..], true));
                         resampler.reset();
                     }
@@ -348,32 +349,25 @@ mod tests {
     #[test]
     #[ignore]
     fn kokoro_speed() {
-        let models = crate::models_folder().join("tts");
         // Core ML was tried on 28 Oct: 1.9 s for a 1.1 s clause, against 0.3 s on the CPU.
         // The int8 model was tried on 3 Nov: about twice as slow on the CPU, 0.67 s against 0.31 s for a 1.1 s clause.
-        for (dir, model) in [("kokoro-multi-lang-v1_0", "model.onnx"), ("kokoro-int8-multi-lang-v1_0", "model.int8.onnx")] {
-            for threads in [4, 8] {
-                let Some(kokoro) = kokoro(&models.join(dir), model, threads) else {
-                    println!("{model}: didn't load");
-                    continue;
-                };
-                let settings = GenerationConfig { sid: Voice::Robot.speaker(), ..Default::default() };
-                let mut took = Vec::new();
-                for clause in ["Hi.", "Hi, I'm Fren!", "I can drive to known places and turn on the spot.", "Hi, I'm Fren!"] {
-                    let start = Instant::now();
-                    let audio = kokoro.generate_with_config(clause, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                    let made = start.elapsed();
-                    Voice::Robot.says(audio.samples(), audio.sample_rate() as u32, clause);
-                    let sung = start.elapsed() - made;
-                    took.push(format!(
-                        "{:.2}s + {:.1} ms melody for {:.1}s",
-                        made.as_secs_f64(),
-                        sung.as_secs_f64() * 1000.0,
-                        audio.samples().len() as f64 / audio.sample_rate() as f64
-                    ));
-                }
-                println!("{model} {threads} threads: {}", took.join(" | "));
+        for threads in [4, 8] {
+            let mut kokoro = Kokoro::load(&crate::models_folder(), "model.onnx", threads).expect("Kokoro");
+            let mut took = Vec::new();
+            for clause in ["Hi.", "Hi, I'm Fren!", "I can drive to known places and turn on the spot.", "Hi, I'm Fren!"] {
+                let start = Instant::now();
+                let audio = kokoro.speak(clause, Voice::Robot.speaker(), 1.0).unwrap();
+                let made = start.elapsed();
+                Voice::Robot.says(&audio, RATE, clause);
+                let sung = start.elapsed() - made;
+                took.push(format!(
+                    "{:.2}s + {:.1} ms melody for {:.1}s",
+                    made.as_secs_f64(),
+                    sung.as_secs_f64() * 1000.0,
+                    audio.len() as f64 / f64::from(RATE)
+                ));
             }
+            println!("{threads} threads: {}", took.join(" | "));
         }
     }
 
@@ -381,7 +375,7 @@ mod tests {
     #[test]
     #[ignore]
     fn each_pace_step_is_heard() {
-        let kokoro = kokoro(&crate::models_folder().join("tts/kokoro-multi-lang-v1_0"), "model.onnx", THREADS).expect("Kokoro");
+        let mut kokoro = kokoro();
         let lines = [
             "I can drive to known places and turn on the spot.",
             "Sure, that sounds like a plan, let me know how it goes tomorrow.",
@@ -389,20 +383,18 @@ mod tests {
         ];
         // The robot's melody keeps Kokoro's length, and the woman is the robot's speaker.
         for voice in [Voice::Robot, Voice::Man] {
-            let voiced = |pace: i8| -> f64 {
-                let settings = GenerationConfig { sid: voice.speaker(), speed: speed_at(pace), ..Default::default() };
+            let mut voiced = |pace: i8| -> f64 {
                 lines
                     .iter()
                     .map(|line| {
-                        let audio = kokoro.generate_with_config(line, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                        let samples = audio.samples();
+                        let samples = kokoro.speak(line, voice.speaker(), speed_at(pace)).unwrap();
                         let loudest = samples.iter().fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
                         let end = samples.iter().rposition(|sample| sample.abs() >= loudest * QUIET).unwrap_or(0);
-                        end.saturating_sub(onset(samples)) as f64 / audio.sample_rate() as f64
+                        end.saturating_sub(onset(&samples)) as f64 / f64::from(RATE)
                     })
                     .sum()
             };
-            let lengths: Vec<f64> = (-STEPS..=STEPS).map(voiced).collect();
+            let lengths: Vec<f64> = (-STEPS..=STEPS).map(&mut voiced).collect();
             println!("{}: {}", voice.name(), lengths.iter().map(|s| format!("{s:.2} s")).collect::<Vec<_>>().join(", "));
             for (pace, pair) in (-STEPS..).zip(lengths.windows(2)) {
                 // A step faster went unheard at 4 to 7% shorter.
@@ -420,16 +412,17 @@ mod tests {
     fn spells_so_its_heard() {
         const WORDS: [&str; 10] = ["jumbo", "Zuri", "Amara", "Ukoo", "Nairobi", "bookkeeper", "Imani", "giraffe", "RunPod", "Wanjiru"];
         let models = crate::models_folder();
-        let kokoro = kokoro(&models.join(KOKORO), "model.onnx", THREADS).unwrap();
+        let mut kokoro = kokoro();
         let parakeet = crate::audio::parakeet::Parakeet::load(&models).unwrap();
-        let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).unwrap();
-        let settings = GenerationConfig { sid: Voice::Robot.speaker(), speed: speed_at(0), ..Default::default() };
+        let resampler = LinearResampler::create(RATE as i32, 16_000).unwrap();
+        let (speaker, speed) = (Voice::Robot.speaker(), speed_at(0));
         let mut caught = [0, 0];
         for word in WORDS {
             let clause = format!("{}.", ukoo_core::spelling::spelled(word));
-            for (way, said) in [clause.clone(), for_kokoro(&clause)].iter().enumerate() {
-                let audio = kokoro.generate_with_config(said, &settings, None::<fn(&[f32], f32) -> bool>).unwrap();
-                let sound = resampler.resample(&Voice::Robot.says(audio.samples(), kokoro.sample_rate() as u32, said), true);
+            for (way, said) in [clause.clone(), ukoo_core::spelling::for_voice(&clause)].iter().enumerate() {
+                let sounds = kokoro.sounds(said);
+                let audio = kokoro.say(&sounds, speaker, speed).unwrap();
+                let sound = resampler.resample(&Voice::Robot.says(&audio, RATE, said), true);
                 resampler.reset();
                 let heard = parakeet.hear(&sound).unwrap().text;
                 let right = letters_of(&heard).eq_ignore_ascii_case(&word.chars().filter(|c| c.is_alphabetic()).collect::<String>());

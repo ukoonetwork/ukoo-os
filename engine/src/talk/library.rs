@@ -8,9 +8,9 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use ukoo_core::library::Kind;
 use ukoo_core::library::asks::{self, Filing, Leave, Move, Study as Asked};
 use ukoo_core::library::teach::{self, How};
+use ukoo_core::library::{Kind, pdf};
 use ukoo_protocol::{Card, Cite, FromClient, Mode, Shows, ToClient};
 
 use crate::memory::library;
@@ -127,8 +127,11 @@ fn link(book: i64, page: usize) -> String {
 pub(super) fn saved_leaf(store: &Store, saved: &Saved) -> Option<Leaf> {
     let (book, page) = saved.link.strip_prefix("library:")?.split_once('/')?;
     let (book, page): (i64, usize) = (book.parse().ok()?, page.parse().ok()?);
-    let mode = store.book(book).ok().flatten().map_or(Mode::Read, |book| book.place.mode);
-    Some(Leaf { book, page, part: None, mode, how: How::Plain })
+    let place = store.book(book).ok().flatten().map(|book| book.place);
+    let mode = place.map_or(Mode::Read, |place| place.mode);
+    // A lesson goes on at the part it was at; part 1 would teach the page's earlier parts again.
+    let part = place.filter(|place| place.page == page).and_then(|place| place.part);
+    Some(Leaf { book, page, part, mode, how: How::Plain })
 }
 
 /// Opens `book` on the face page at `page`, or where it was left: the document, then the page. `on_page` when the page
@@ -180,19 +183,12 @@ fn read_badly(kept: &[Kept]) -> bool {
 pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume: Option<&Saved>) -> Result<(Reader, Opened), Unread> {
     let store = parts.store;
     let book = store.book(leaf.book).ok().flatten().ok_or(Unread::Failed(NO_BOOK))?;
-    let mut page = leaf.page.clamp(1, book.pages.max(1));
-    let mut kept = store.book_page(book.id, page).map_err(|_| Unread::Failed(NO_BOOK))?;
-    while kept.is_empty() && !book.unread.contains(&page) && page < book.pages {
-        page += 1;
-        kept = store.book_page(book.id, page).map_err(|_| Unread::Failed(NO_BOOK))?;
-    }
-    if kept.is_empty() {
-        return Err(Unread::Failed(if book.unread.contains(&page) { UNREAD } else { NO_MORE_WORDS }));
-    }
+    let (page, kept) = page_from(store, &book, leaf.page)?;
     let leaf = if page == leaf.page { leaf } else { Leaf { page, part: None, ..leaf } };
     let last_part = kept.last().map_or(1, |part| part.part);
     let part = match leaf.mode {
-        Mode::Teach => Some(leaf.part.unwrap_or(1).clamp(1, last_part)),
+        // The first part from the one asked for: a page's number left out leaves a gap (`page_from`).
+        Mode::Teach => kept.iter().map(|part| part.part).find(|part| *part >= leaf.part.unwrap_or(1)).or(Some(last_part)),
         Mode::Read => leaf.part.filter(|part| *part <= last_part),
     };
     let leaf = Leaf { page, part, ..leaf };
@@ -245,22 +241,34 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
             let number = leaf.part.unwrap_or(1);
             let part = kept.iter().find(|part| part.part == number).or(kept.first()).expect("a page with parts");
             let heading = book.heading_on(page).unwrap_or_default();
-            let before = desk.last.as_ref().filter(|(was, _)| *was + 1 == number).map(|(_, said)| said.clone()).unwrap_or_default();
-            let ahead = desk.ahead.take().filter(|(written, _)| *written == leaf);
-            let said = match part.kind {
-                Kind::Figure => figure(&part.words),
-                Kind::Text => {
+            // The part just explained, asked for again as it was: the same words, with no new call and nothing kept
+            // twice (one explanation said three times, each written and kept afresh).
+            let again = (leaf.how == How::Plain && !page_changed)
+                .then(|| desk.last.clone())
+                .flatten()
+                .filter(|(was, _)| *was == part.part)
+                .map(|(_, said)| said);
+            let said = match (&again, part.kind) {
+                (Some(said), _) => said.clone(),
+                (None, Kind::Figure) => figure(&part.words),
+                (None, Kind::Text) => {
+                    let before = desk.last.as_ref().filter(|(was, _)| *was + 1 == number).map(|(_, said)| said.clone()).unwrap_or_default();
+                    let ahead = desk.ahead.take().filter(|(written, _)| *written == leaf);
                     let asking = Asking { title: &book.title, page, heading, words: &part.words, before: &before, how: leaf.how };
                     explain(parts, &asking, ahead).await
                 }
             };
             parts.screen.to_page(ToClient::At { book: book.id, page, part: part.part, mode: Mode::Teach, upto: None, ms: None });
             let text = spoken(parts, &link(book.id, page), &title, &said);
-            keep_said(store, &said, at);
+            if again.is_none() {
+                keep_said(store, &said, at);
+            }
             let desk = seen.desk.as_mut().expect("opened above");
             desk.last = Some((part.part, said.clone()));
             desk.said = Some((Some(part.part), said.clone()));
-            if let Some(next) = kept.iter().find(|later| later.part > part.part && later.kind == Kind::Text) {
+            if let Some(next) =
+                kept.iter().find(|later| later.part > part.part && later.kind == Kind::Text).filter(|_| desk.ahead.is_none())
+            {
                 let next_leaf = Leaf { part: Some(next.part), how: How::Plain, ..leaf };
                 let messages = teach::teach(&book.title, page, heading, &next.words, &said, How::Plain);
                 desk.ahead = Some((next_leaf, write(parts, messages, EXPLAIN_TOKENS, teach::say_schema())));
@@ -268,6 +276,26 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
             Ok((Reader::new(text, 0, None), opened))
         }
     }
+}
+
+/// The first page from `page` with something to read or teach, and its parts. A part that's only the page's number
+/// isn't one: a reader before 30 Nov kept some, and reading a document again leaves a page cut differently as it was.
+fn page_from(store: &Store, book: &Book, page: usize) -> Result<(usize, Vec<Kept>), Unread> {
+    let readable = |page: usize| -> Result<Vec<Kept>, Unread> {
+        let mut parts = store.book_page(book.id, page).map_err(|_| Unread::Failed(NO_BOOK))?;
+        parts.retain(|part| part.kind != Kind::Text || !pdf::folio(&part.words));
+        Ok(parts)
+    };
+    let mut page = page.clamp(1, book.pages.max(1));
+    let mut kept = readable(page)?;
+    while kept.is_empty() && !book.unread.contains(&page) && page < book.pages {
+        page += 1;
+        kept = readable(page)?;
+    }
+    if kept.is_empty() {
+        return Err(Unread::Failed(if book.unread.contains(&page) { UNREAD } else { NO_MORE_WORDS }));
+    }
+    Ok((page, kept))
 }
 
 /// What Fren says at a figure: it points at it, with its caption, since it hasn't looked at the picture.
@@ -977,6 +1005,60 @@ pub(super) fn work_waiting(store: &Store) -> bool {
         || (library::scans::ready() && store.next_scan().is_ok_and(|next| next.is_some()))
 }
 
+/// Reads the shelf's PDFs again if the reader changed since they were read, at Fren's start, so a document opened first
+/// thing already has its own title and words. A note of what changed, if anything.
+pub(super) async fn read_again_once(store: &Store) -> Result<Option<String>> {
+    if store.setting(READER_KEY)?.as_deref() == Some(READER) {
+        return Ok(None);
+    }
+    read_again(store).await
+}
+
+// The reader the shelf's PDFs were last read with. 3 since 30 Nov: a running foot set higher up the page, and a page's
+// number beside a running title, are left out. 2 since 29 Nov: a document takes the title it keeps for itself, not its
+// first big heading ("MICHAEL LEWIS" for Flash Boys), and a box's label opens the paragraph after it ("Note: …") instead
+// of ending the one before.
+const READER_KEY: &str = "library.reader";
+const READER: &str = "3";
+
+/// Reads the shelf's PDFs again with the reader as it is now, once after it changes: their own titles, and the words of
+/// each part that read differently where a page cuts into the same parts. A note of what changed, if anything did.
+async fn read_again(store: &Store) -> Result<Option<String>> {
+    let shelved = library::shelved_pdfs(store)?;
+    let read: Vec<(i64, String, Option<String>, Vec<Kept>)> = tokio::task::spawn_blocking(move || {
+        shelved
+            .into_iter()
+            .map(|(book, file, title)| {
+                let own = library::files::pdf_title(&file).filter(|own| *own != title);
+                (book, title, own, library::read_again(&file).unwrap_or_default())
+            })
+            .collect()
+    })
+    .await?;
+    let mut changed = Vec::new();
+    for (book, title, own, fresh) in read {
+        let Some(found) = store.book(book)? else { continue };
+        let words = library::changed_words(&store.book_pages(book, 1, found.pages)?, &fresh);
+        for (page, part, now) in &words {
+            store.set_part_words(book, *page, *part, now)?;
+        }
+        if let Some(own) = &own {
+            store.retitle_book(book, own)?;
+            changed.push(format!("\"{title}\" is now \"{own}\""));
+        }
+        if !words.is_empty() {
+            changed.push(format!(
+                "{} {} of \"{}\" read again",
+                words.len(),
+                if words.len() == 1 { "part" } else { "parts" },
+                own.unwrap_or(title)
+            ));
+        }
+    }
+    store.set_setting(READER_KEY, READER)?;
+    Ok((!changed.is_empty()).then(|| format!("The Library's reader improved: {}.", changed.join("; "))))
+}
+
 /// Reads the next scanned page waiting into words, off the voice's thread: a note to show when it's done. A page that
 /// can't be drawn, its file gone after an import or broken, won't draw on another try either, so it's kept with no
 /// words and the scans after it go on.
@@ -999,4 +1081,23 @@ pub(super) async fn read_a_scan(store: &Store) -> Result<Option<String>> {
     } else {
         format!("Read page {page} of \"{}\" ({words} words); {left} to go.", book.title)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UKOO_DB=<a copy of a memory, its library folder beside it> cargo test --release -- --ignored
+    /// reads_the_shelf_again_after_the_reader_changed --nocapture: what reading the shelf's PDFs again would change.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_the_shelf_again_after_the_reader_changed() {
+        let db = std::env::var("UKOO_DB").expect("UKOO_DB=<a memory copy>");
+        let store = crate::memory::vault::open(std::path::Path::new(&db)).unwrap();
+        store.remove_setting(READER_KEY).unwrap();
+        println!("{}", read_again(&store).await.unwrap().unwrap_or_else(|| "Nothing changed.".into()));
+        for book in store.books().unwrap() {
+            println!("b{} {}", book.id, book.title);
+        }
+    }
 }

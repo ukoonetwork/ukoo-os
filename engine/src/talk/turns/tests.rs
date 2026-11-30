@@ -122,7 +122,7 @@ fn the_pages_switch_turns_chatty_mode_on_and_off_as_saying_so_does() {
 #[test]
 fn the_pages_switch_needs_its_voice_and_its_hearing() {
     let start = Instant::now();
-    let mut muted = Turns::new(true, None, Voices::default(), 0, start).start_muted(true);
+    let mut muted = Turns::new(true, None, Voices::default(), 0, start).start_muted(Some(Muted::All));
     assert_eq!(muted.step(Event::Chatty { on: true }, &after(start, 1, true)), [note(CHATTY_MUTED), Action::ShowStatus]);
     assert!(!muted.chatty() && !muted.awake());
     let mut typed = Turns::new(false, None, Voices::default(), 0, start);
@@ -243,7 +243,7 @@ fn go_to_sleep_from_the_menu_stops_it_talking_first() {
 }
 
 #[test]
-fn muted_it_stops_talking_and_stays_asleep_until_unmuted() {
+fn muted_it_stops_talking_and_unmuted_it_listens() {
     let start = Instant::now();
     let mut turns = awake(start);
     turns.chatty = Some(Chatty::new(None));
@@ -263,10 +263,12 @@ fn muted_it_stops_talking_and_stays_asleep_until_unmuted() {
     let refused = turns.step(Event::Replied { said: "Keep me company.".into(), chose: Ok(company) }, &after(start, 9, true));
     assert_eq!(refused, [note("Muted, so no chatty mode: keeping you company needs its voice."), Action::ShowStatus]);
 
-    assert_eq!(turns.step(Event::Unmute, &after(start, 10, true)), [Action::Unmute]);
-    assert!(!turns.muted() && !turns.awake(), "unmuted, it listens for its name");
+    assert_eq!(turns.step(Event::Unmute, &after(start, 10, true)), [Action::Unmute, Action::Woke], "as Talk would, no name needed");
+    assert!(!turns.muted() && turns.awake());
+    assert_eq!(turns.listen_at(), Some(start + secs(40)));
     assert_eq!(turns.step(Event::Unmute, &after(start, 11, true)), []);
-    assert_eq!(turns.step(Event::Called, &after(start, 12, true)), [Action::Woke]);
+    let mut typed = Turns::new(false, None, Voices::default(), 0, start).start_muted(Some(Muted::All));
+    assert_eq!(typed.step(Event::Unmute, &after(start, 12, true)), [Action::Unmute], "with no ears there's nothing to wake");
 }
 
 #[test]
@@ -287,9 +289,66 @@ fn told_to_mute_it_mutes_but_only_the_window_or_the_menu_unmutes_it() {
     assert_eq!(turns.step(line("Unmute."), &after(start, 4, true)), [Action::Echo, note("Fren isn't muted.")]);
     let tv = turns.step(line("Mute the TV."), &after(start, 5, true));
     assert_eq!(tv.last(), Some(&Action::TakeTurn { started: None, chatty: false, by: None }), "the Mind's to answer");
-    assert!(Turns::new(true, None, Voices::default(), 0, start).start_muted(true).muted(), "as memory kept it");
+    assert!(Turns::new(true, None, Voices::default(), 0, start).start_muted(Some(Muted::All)).muted(), "as memory kept it");
     let braked = awake(start).step(Event::Mute { halted: true }, &after(start, 6, true));
     assert_eq!(braked[0], note("Stopped the rover: you muted Fren."), "as Stop did in its place");
+}
+
+const MIC_OFF: Event = Event::Mic { on: false, halted: false };
+
+#[test]
+fn with_only_the_microphone_off_it_hears_nothing_but_still_talks() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    turns.chatty = Some(Chatty::new(None));
+    assert_eq!(turns.step(MIC_OFF, &after(start, 3, true)), [Action::EndMeeting, Action::MicOff], "no Hush: it can still talk");
+    assert!(turns.mic_off() && !turns.muted() && !turns.awake() && turns.chatty.is_none());
+    assert_eq!(turns.step(MIC_OFF, &after(start, 4, true)), [], "off already");
+    assert_eq!(turns.step(Event::Chatty { on: true }, &after(start, 5, true)), [note(CHATTY_MIC_OFF), Action::ShowStatus]);
+    assert_eq!(turns.step(line("Unmute."), &after(start, 6, true)), [Action::Echo, note(MIC_IS_OFF)]);
+
+    let typed = turns.step(line("Hi."), &after(start, 7, true));
+    assert_eq!(typed.last(), Some(&Action::TakeTurn { started: None, chatty: false, by: None }));
+    let replied = turns.step(Event::Replied { said: "Hi.".into(), chose: Ok(Chose::default()) }, &after(start, 9, true));
+    assert_eq!(replied, [Action::ShowStatus]);
+    assert!(turns.beat.is_none(), "no beat: it can't hear whether anyone answers");
+
+    assert_eq!(turns.step(Event::Called, &after(start, 10, true)), [Action::Unmute, Action::Woke], "Talk turns it on");
+    assert!(!turns.mic_off() && turns.awake());
+    assert_eq!(turns.step(Event::Mic { on: true, halted: false }, &after(start, 11, true)), [], "on already");
+    let mut entered = awake(start);
+    entered.step(MIC_OFF, &after(start, 12, true));
+    assert_eq!(entered.step(line(""), &after(start, 13, true)), [Action::Unmute, Action::Woke], "an empty line is Talk too");
+    let braked = awake(start).step(Event::Mic { on: false, halted: true }, &after(start, 14, true));
+    assert_eq!(braked[0], note("Stopped the rover: you turned the microphone off."), "it can't hear a stop after");
+}
+
+#[test]
+fn with_only_the_microphone_off_a_reading_goes_on() {
+    let start = Instant::now();
+    let mut turns = reading(start);
+    assert_eq!(turns.step(MIC_OFF, &after(start, 10, true)), [Action::EndMeeting, Action::MicOff]);
+    assert!(turns.reading_aloud() && !turns.awake());
+    assert_eq!(turns.step(Event::ReadDone, &after(start, 300, true)).last(), Some(&Action::Say(aloud::THE_END.to_string())));
+}
+
+#[test]
+fn muting_with_the_microphone_off_silences_it_and_unmute_brings_back_both() {
+    let start = Instant::now();
+    let mut turns = awake(start);
+    turns.step(MIC_OFF, &after(start, 1, true));
+    let muted = turns.step(Event::Mute { halted: false }, &after(start, 2, true));
+    assert_eq!(muted, [Action::Hush, Action::KeepSaid, Action::EndMeeting, Action::Mute], "it stops talking now");
+    assert!(turns.muted() && !turns.mic_off());
+    assert_eq!(turns.step(Event::Mic { on: true, halted: false }, &after(start, 3, true)), [note(STILL_MUTED)], "only Unmute");
+    assert_eq!(turns.step(MIC_OFF, &after(start, 4, true)), []);
+    assert_eq!(turns.step(Event::Unmute, &after(start, 5, true)), [Action::Unmute, Action::Woke]);
+    assert!(!turns.muted() && !turns.mic_off() && turns.awake());
+
+    let mut kept = Turns::new(true, None, Voices::default(), 0, start).start_muted(Some(Muted::kept(Muted::Mic.keep())));
+    assert!(kept.mic_off(), "as memory kept it");
+    assert_eq!(kept.step(Event::Unmute, &after(start, 6, true)), [Action::Unmute, Action::Woke], "Unmute turns it on too");
+    assert_eq!(Muted::kept("on"), Muted::All, "as memory kept Mute before there was a choice");
 }
 
 #[test]
@@ -640,6 +699,52 @@ fn talking_over_a_reading_pauses_it_and_carry_on_goes_back() {
 }
 
 #[test]
+fn read_or_teach_on_the_page_a_reading_stopped_at_goes_on_from_the_stop() {
+    let start = Instant::now();
+    let at = leaf(14, Some(2), Mode::Teach);
+    let mut turns = in_a_book(start, at, 3);
+    let asked = turns.step(heard("What's a token?", 0), &after(start, 10, true));
+    assert!(asked.contains(&Action::PauseReading), "{asked:?}");
+    turns.step(Event::Replied { said: "A piece of a word.".into(), chose: Ok(Chose::default()) }, &after(start, 12, true));
+    // The page's play button sends the page and the mode, with no part: the lesson goes on, it isn't explained again.
+    let again = turns.step(Event::Read(Source::Book(Leaf { part: None, ..at })), &after(start, 20, true));
+    assert_eq!(again, [Action::ReadOn]);
+    assert!(turns.reading_aloud());
+    turns.step(heard("What's a vocabulary?", 0), &after(start, 30, true));
+    let read = Leaf { part: None, mode: Mode::Read, ..at };
+    let switched = turns.step(Event::Read(Source::Book(read)), &after(start, 40, true));
+    assert_eq!(switched, [Action::Fetch(Source::Book(read))], "another mode is a new reading");
+}
+
+#[test]
+fn talk_that_asks_nothing_during_a_reading_gets_no_reply_and_the_reading_goes_on() {
+    let start = Instant::now();
+    let mut turns = reading(start);
+    // said to someone in the room during a lesson, and answered "I'm here, and I'm listening."
+    let aside = turns.step(heard("They are your drivers.", 0), &after(start, 30, true));
+    assert_eq!(aside, [Action::PauseReading, note("Not asked of Fren during the reading, so no reply: \"They are your drivers.\"")]);
+    assert!(!turns.reading_aloud());
+    let more = turns.step(heard("So by dragging it it's not breaking.", 0), &after(start, 33, true));
+    assert!(
+        !more.iter().any(|action| matches!(action, Action::TakeTurn { .. } | Action::Answered)),
+        "more of the same, no reply: {more:?}"
+    );
+    assert_eq!(turns.step(Event::BeatDue { quiet: secs(8), talking: false }, &after(start, 35, true)), [], "the quiet counts from its end");
+    assert_eq!(turns.step(Event::BeatDue { quiet: secs(9), talking: false }, &after(start, 39, true)), [Action::ReadOn]);
+    assert!(turns.reading_aloud(), "going on by itself, without asking");
+}
+
+#[test]
+fn during_a_reading_a_question_its_name_or_a_wait_still_gets_its_turn() {
+    for said in ["Do you not plug this?", "Fren, that's interesting.", "Wait.", "Note: ask about tokens."] {
+        let start = Instant::now();
+        let mut turns = reading(start);
+        let asked = turns.step(heard(said, 0), &after(start, 30, true));
+        assert!(asked.iter().any(|action| matches!(action, Action::TakeTurn { .. })), "{said}: {asked:?}");
+    }
+}
+
+#[test]
 fn once_the_talk_goes_quiet_it_offers_once_to_go_back() {
     let start = Instant::now();
     let mut turns = reading(start);
@@ -889,6 +994,59 @@ fn a_lesson_goes_part_by_part_and_asks_at_the_pages_end() {
     assert_eq!(yes, [Action::Echo, Action::Fetch(Source::Book(leaf(15, Some(1), Mode::Teach)))]);
 }
 
+/// A lesson at the end of page 25 of 48, asking whether to go on to page 26.
+fn at_a_pages_end(start: Instant) -> Turns {
+    let mut turns = in_a_book(start, leaf(25, Some(6), Mode::Teach), 6);
+    let asked = turns.step(Event::ReadDone, &after(start, 40, true));
+    assert_eq!(asked, [Action::Say("That's page 25. Shall I go on to page 26?".into())]);
+    turns
+}
+
+#[test]
+fn at_a_pages_end_talk_that_answers_neither_way_gets_no_reply_and_the_question_waits() {
+    let start = Instant::now();
+    let mut turns = at_a_pages_end(start);
+    // "So" got "I'm not sure what you mean by 'so'", and the "Sure." after it was no answer any more.
+    let so = turns.step(heard("So", 0), &after(start, 44, true));
+    assert_eq!(so, [Action::GiveWay, note("No answer to going on, so no reply: \"So\"")]);
+    let sure = turns.step(heard("Sure.", 2), &after(start, 47, true));
+    assert!(sure.ends_with(&[Action::Echo, Action::Fetch(Source::Book(leaf(26, Some(1), Mode::Teach)))]), "{sure:?}");
+}
+
+#[test]
+fn at_a_pages_end_a_yes_with_more_after_it_goes_on() {
+    let start = Instant::now();
+    let mut turns = at_a_pages_end(start);
+    let yes = turns.step(heard("Yep, I see him.", 0), &after(start, 44, true));
+    assert!(yes.ends_with(&[Action::Echo, Action::Fetch(Source::Book(leaf(26, Some(1), Mode::Teach)))]), "{yes:?}");
+}
+
+#[test]
+fn at_a_pages_end_a_no_or_a_question_still_gets_its_turn() {
+    for said in ["No, not yet.", "What's a stream processor?", "Yes, but first tell me what that word means."] {
+        let start = Instant::now();
+        let mut turns = at_a_pages_end(start);
+        let asked = turns.step(heard(said, 0), &after(start, 44, true));
+        assert!(asked.iter().any(|action| matches!(action, Action::TakeTurn { .. })), "{said}: {asked:?}");
+    }
+}
+
+#[test]
+fn partway_through_a_page_a_yes_said_in_a_lesson_gets_no_reply() {
+    // said after part 3 of page 25's 6, and answered "I remember that…".
+    let yep = "Yep, I see him.";
+    let aside = [Action::PauseReading, note("Not asked of Fren during the reading, so no reply: \"Yep, I see him.\"")];
+    let start = Instant::now();
+    let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6);
+    assert_eq!(turns.step(heard(yep, 0), &after(start, 20, true)), aside, "while it's said");
+    let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6);
+    let over = Event::Heard(Words { over: true, ..spoken(yep, 0) });
+    assert_eq!(turns.step(over, &after(start, 20, true)), aside, "said over it");
+    let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6);
+    assert_eq!(turns.step(Event::ReadDone, &after(start, 20, true)), [Action::Fetch(Source::Book(leaf(25, Some(4), Mode::Teach)))]);
+    assert_eq!(turns.step(heard(yep, 1), &after(start, 21, true)), aside, "while the next part is fetched");
+}
+
 #[test]
 fn page_moves_said_over_a_reading_go_where_they_ask() {
     let start = Instant::now();
@@ -930,6 +1088,110 @@ fn a_page_with_nothing_taught_on_it_goes_straight_on_in_a_lesson() {
     let start = Instant::now();
     let mut turns = in_a_book(start, leaf(14, Some(1), Mode::Teach), 0);
     assert_eq!(turns.step(Event::ReadDone, &after(start, 20, true)), [Action::Fetch(Source::Book(leaf(15, Some(1), Mode::Teach)))]);
+}
+
+/// The next page in hand, `n` seconds after `start`, as reading on fetches it.
+fn on_to(turns: &mut Turns, start: Instant, n: u64, at: Leaf) {
+    let opened = Opened { title: format!("Lecture 4, page {}", at.page), book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 4 }) };
+    assert_eq!(turns.step(Event::Fetched(Ok(opened)), &after(start, n, false)).last(), Some(&Action::ReadOn));
+}
+
+/// Reading page 12 since it was asked for at 1 s, with nothing from anyone until its end at `n`.
+fn read_to_the_end_of_page_12(start: Instant, n: u64) -> (Turns, Vec<Action>) {
+    let mut turns = in_a_book(start, leaf(12, None, Mode::Read), 4);
+    let done = turns.step(Event::ReadDone, &after(start, n, false));
+    (turns, done)
+}
+
+const HALF_HOUR: u64 = still::ASK_AFTER.as_secs();
+
+#[test]
+fn half_an_hour_with_nothing_from_anyone_asks_before_the_next_page() {
+    let start = Instant::now();
+    let (mut turns, done) = read_to_the_end_of_page_12(start, HALF_HOUR);
+    assert_eq!(done, [Action::Fetch(Source::Book(leaf(13, None, Mode::Read)))], "a second short");
+    on_to(&mut turns, start, HALF_HOUR + 1, leaf(13, None, Mode::Read));
+    let asked = turns.step(Event::ReadDone, &after(start, HALF_HOUR + 120, false));
+    assert_eq!(asked, [Action::Say(still::ASK.to_string())], "pages it turned itself aren't anyone there");
+    assert!(!turns.reading_aloud() && turns.awaiting().is_some_and(|line| line.text == still::ASK));
+}
+
+#[test]
+fn saying_youre_there_goes_on_and_the_wait_starts_again() {
+    for answer in ["Yeah, I'm here.", "Yes.", "Still listening!", "Carry on."] {
+        let start = Instant::now();
+        let late = HALF_HOUR + 1;
+        let (mut turns, _) = read_to_the_end_of_page_12(start, late);
+        let on = turns.step(line(answer), &after(start, late + 5, false));
+        assert_eq!(on, [Action::Echo, Action::Fetch(Source::Book(leaf(13, None, Mode::Read)))], "{answer}");
+        assert!(turns.awaiting().is_none(), "{answer}");
+        on_to(&mut turns, start, late + 6, leaf(13, None, Mode::Read));
+        let next = turns.step(Event::ReadDone, &after(start, late + HALF_HOUR, false));
+        assert_eq!(next, [Action::Fetch(Source::Book(leaf(14, None, Mode::Read)))], "{answer}: not asked again so soon");
+    }
+}
+
+#[test]
+fn with_no_answer_the_reading_waits_at_the_next_page_and_fren_sleeps() {
+    let start = Instant::now();
+    let late = HALF_HOUR + 1;
+    let (mut turns, _) = read_to_the_end_of_page_12(start, late);
+    let check = |quiet| Event::AnswerCheck { quiet: secs(quiet) };
+    assert_eq!(turns.step(check(29), &after(start, late + 30, false)), [], "longer than a chatty line's wait");
+    let stopped = turns.step(check(30), &after(start, late + 31, false));
+    let why = "Nobody answered \"Still listening?\", so the reading stopped after \"Lecture 4, page 12\": \"carry on\" goes on.";
+    assert_eq!(stopped, [note(why), Action::Slept("Asleep.")]);
+    assert!(!turns.awake() && turns.awaiting().is_none() && !turns.reading_aloud());
+    assert_eq!(turns.step(check(60), &after(start, late + 61, false)), [], "said once");
+    let night = turns.step(heard("Yeah.", 3), &after(start, late + 600, false));
+    assert_eq!(night, [note("Asleep, so not a turn: \"Yeah.\"")], "a sound in the night can't answer for them");
+    // In the morning, its name, then going on.
+    assert_eq!(turns.step(Event::Called, &after(start, 30_000, true)), [Action::Woke]);
+    let on = turns.step(line("Carry on."), &after(start, 30_005, true));
+    assert_eq!(on, [Action::Echo, Action::Fetch(Source::Book(leaf(13, None, Mode::Read)))]);
+}
+
+#[test]
+fn something_else_from_them_while_it_asks_keeps_fren_up_and_the_reading_waiting() {
+    let start = Instant::now();
+    let late = HALF_HOUR + 1;
+    let (mut turns, _) = read_to_the_end_of_page_12(start, late);
+    turns.step(Event::Touched, &after(start, late + 5, false));
+    let check = |quiet| Event::AnswerCheck { quiet: secs(quiet) };
+    assert_eq!(turns.step(check(10), &after(start, late + 15, false)), [], "the question drops, with no note");
+    assert!(turns.awake() && turns.awaiting().is_none());
+    assert_eq!(
+        turns.step(line("Yes."), &after(start, late + 40, false)),
+        [Action::Echo, Action::Fetch(Source::Book(leaf(13, None, Mode::Read)))]
+    );
+}
+
+#[test]
+fn only_something_from_someone_starts_the_wait_again() {
+    let start = Instant::now();
+    let next = || vec![Action::Fetch(Source::Book(leaf(13, None, Mode::Read)))];
+    for sign in [Event::Touched, Event::Typing, Event::Called] {
+        let mut turns = in_a_book(start, leaf(12, None, Mode::Read), 4);
+        turns.step(sign, &after(start, HALF_HOUR - 60, false));
+        assert_eq!(turns.step(Event::ReadDone, &after(start, HALF_HOUR + 60, false)), next());
+    }
+    // Talk in the room that asks nothing of Fren still says someone's up.
+    let mut turns = in_a_book(start, leaf(12, None, Mode::Read), 4);
+    turns.step(heard("They are your drivers.", 0), &after(start, HALF_HOUR - 60, false));
+    assert_eq!(turns.step(Event::BeatDue { quiet: secs(6), talking: false }, &after(start, HALF_HOUR - 54, false)), [Action::ReadOn]);
+    assert_eq!(turns.step(Event::ReadDone, &after(start, HALF_HOUR + 60, false)), next());
+    let mut turns = in_a_book(start, leaf(12, None, Mode::Read), 4);
+    turns.step(Event::Over, &after(start, HALF_HOUR - 60, false));
+    let asked = turns.step(Event::ReadDone, &after(start, HALF_HOUR + 60, false));
+    assert_eq!(asked, [Action::Say(still::ASK.to_string())], "talk over it that isn't to Fren, a TV's, isn't them");
+}
+
+#[test]
+fn a_lesson_still_asks_at_every_pages_end_as_it_did() {
+    let start = Instant::now();
+    let mut turns = in_a_book(start, leaf(14, Some(3), Mode::Teach), 3);
+    let asked = turns.step(Event::ReadDone, &after(start, HALF_HOUR * 2, false));
+    assert_eq!(asked, [Action::Say("That's page 14. Shall I go on to page 15?".into())]);
 }
 
 #[test]

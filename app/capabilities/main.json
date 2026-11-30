@@ -1,9 +1,15 @@
 {
   "identifier": "main",
-  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar and print, which on macOS is the app's to do, and nothing else.",
+  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar, print, which on macOS is the app's to do, and uninstall Ukoo from Settings, then close the window; nothing else.",
   "windows": ["main"],
   "remote": {
     "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
   },
-  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:webview:allow-print"]
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:webview:allow-print",
+    "core:window:allow-close",
+    "allow-uninstall"
+  ]
 }

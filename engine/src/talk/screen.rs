@@ -34,6 +34,8 @@ pub(super) struct Status {
     /// The voice it speaks in, as last shown; none without a voice.
     pub(super) speaks_as: Option<Voice>,
     pub(super) muted: bool,
+    /// Only the microphone is off, as last shown.
+    pub(super) mic_off: bool,
     /// Chatty mode is on, as last shown.
     pub(super) chatty: bool,
 }
@@ -53,6 +55,7 @@ impl Status {
             voices: if self.speaks_as.is_some() { Voice::names() } else { Vec::new() },
             speaks_as: self.speaks_as.map(|voice| voice.name().to_string()),
             muted: self.muted,
+            mic_off: self.mic_off,
             chatty: self.chatty,
         });
         Ok(())

@@ -42,6 +42,7 @@ use crate::talk::docs;
 use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
 use crate::talk::meeting::{HOW, Tries, meet, offer_due, recorded, remember_answer, set_up, settle, tick, tried};
+use crate::talk::memories;
 use crate::talk::onboarding::{self, FirstMeeting, Word};
 use crate::talk::people::Who;
 use crate::talk::quiet::{after_upkeep, keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
@@ -52,7 +53,7 @@ use crate::talk::settings;
 use crate::talk::start::{How, Up, start};
 use crate::talk::topics::Kind;
 use crate::talk::trace::Trace;
-use crate::talk::turns::{Action, Event, OPEN_FOR, Turns, When, Words, keeps_live_words};
+use crate::talk::turns::{Action, Event, Muted, OPEN_FOR, Turns, When, Words, keeps_live_words};
 
 // Where the memory keeps how fast Fren speaks, in steps from its normal pace; a speed kept before 16 Nov, as Kokoro's own
 // number, doesn't read as one, so Fren starts at normal.
@@ -244,8 +245,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         trace: &trace,
     };
 
-    if muted {
-        screen.note("Muted: Unmute in the window or the menu bar lets it hear and speak again.");
+    if let Some(muted) = muted {
+        screen.note(match muted {
+            Muted::All => "Muted: Unmute in the window or the menu bar lets it hear and speak again.",
+            Muted::Mic => "Microphone off: Talk, or Microphone On in Quick controls or the menu bar, turns it on.",
+        });
     } else if let Some(ears) = &ears {
         let name = if ears.hears_its_name.load(Ordering::SeqCst) { format!("say \"{}\", ", contract::CALL) } else { String::new() };
         screen.note(&format!("Asleep: {name}press Enter on an empty line, or Talk on the page, to wake {}.", contract::NAME));
@@ -397,6 +401,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                 FromPage::Sleep => Some(Event::Sleep { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()) }),
                 FromPage::Mute { halted } => Some(Event::Mute { halted }),
                 FromPage::Unmute => Some(Event::Unmute),
+                FromPage::Mic { on, halted } => Some(Event::Mic { on, halted }),
                 FromPage::Chatty(on) => Some(Event::Chatty { on }),
                 FromPage::Settings => {
                     screen.to_page(settings::shown(store)?);
@@ -467,6 +472,12 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     docs::tick(store, &screen, &mut seen, id, step, part, done)?;
                     None
                 }
+                FromPage::Memory(message) => {
+                    if let Err(e) = memories::from_page(parts, message).await {
+                        screen.note(&format!("The Memory view couldn't do that: {e:#}"));
+                    }
+                    None
+                }
                 FromPage::Library(message) => {
                     let parts = Parts { mind: &mind, mouth: mouth.as_deref().filter(|_| !turns.muted()), ..parts };
                     match library::from_page(parts, &mut seen, message, turns.reading_book()).await {
@@ -499,7 +510,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         None
                     }
                 },
-            },
+            }
+            // Anything else done on the page is nothing to the floor, but says someone is there.
+            .or(Some(Event::Touched)),
             Some(heard) = next(&mut hearing) => match heard {
                 Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
                     screen.clear_prompt();
@@ -843,8 +856,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         *screen.lighting.lock().unwrap() = None;
                         place::forget(store)?;
                     }
-                    Action::Mute => mute(true, &ears, &mouth, store, &mut status, &screen)?,
-                    Action::Unmute => mute(false, &ears, &mouth, store, &mut status, &screen)?,
+                    Action::Mute => mute(Some(Muted::All), &ears, &mouth, store, &mut status, &screen)?,
+                    Action::MicOff => mute(Some(Muted::Mic), &ears, &mouth, store, &mut status, &screen)?,
+                    Action::Unmute => mute(None, &ears, &mouth, store, &mut status, &screen)?,
                     Action::ListMinds => match mind::minds(ollama).await {
                         Ok(minds) => {
                             screen.note(&pick::listing(&parts.mind.contract.model, &minds));
@@ -989,25 +1003,37 @@ fn slept(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: 
     screen.note(&format!("{why} {}", unheard(ears)));
 }
 
-/// Muted, the voice goes silent and the microphone closes, which memory keeps; unmuted, both come back, asleep.
-fn mute(on: bool, ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, store: &Store, status: &mut Status, screen: &Screen) -> Result<()> {
+/// Muted, the voice goes silent and the microphone closes; with only the microphone off, the voice goes on. Memory keeps
+/// either; unmuted, both are on.
+fn mute(
+    to: Option<Muted>,
+    ears: &Option<Ears>,
+    mouth: &Option<Arc<Mouth>>,
+    store: &Store,
+    status: &mut Status,
+    screen: &Screen,
+) -> Result<()> {
     if let Some(mouth) = mouth {
-        mouth.mute(on);
+        mouth.mute(to == Some(Muted::All));
     }
     if let Some(ears) = ears {
         ears.awake.store(false, Ordering::SeqCst);
-        if let Err(e) = ears.hear(!on) {
-            screen.note(&format!("The microphone didn't {}: {e:#}", if on { "close" } else { "open" }));
+        let open = to.is_none();
+        if let Err(e) = ears.hear(open) {
+            screen.note(&format!("The microphone didn't {}: {e:#}", if open { "open" } else { "close" }));
         }
     }
-    if on {
-        store.set_setting(MUTED, "on")?;
-        screen.note("Muted: it says nothing and hears nothing, its name included, until you unmute it.");
-    } else {
-        store.remove_setting(MUTED)?;
-        screen.note(&format!("Unmuted. {}", unheard(ears)));
+    match to {
+        Some(muted) => store.set_setting(MUTED, muted.keep())?,
+        None => store.remove_setting(MUTED)?,
     }
-    status.muted = on;
+    screen.note(match to {
+        Some(Muted::All) => "Muted: it says nothing and hears nothing, its name included, until you unmute it.",
+        Some(Muted::Mic) => "Microphone off: it hears nothing, its name included, and still talks and reads aloud.",
+        None if status.muted => "Unmuted.",
+        None => "Microphone on.",
+    });
+    (status.muted, status.mic_off) = (to == Some(Muted::All), to == Some(Muted::Mic));
     status.show(screen, store)
 }
 

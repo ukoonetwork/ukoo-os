@@ -246,6 +246,16 @@ impl Client {
         Ok(())
     }
 
+    /// Deletes `model`, as `ollama rm` does: the files another name still uses stay.
+    pub async fn delete(&self, model: &str) -> Result<()> {
+        let resp = self.http.delete(self.url("/api/delete")).json(&json!({ "model": model })).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            bail!("Ollama couldn't delete {model}: {status} {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// What the model can do, such as "thinking"; fails with a hint when it isn't installed.
     pub async fn capabilities(&self, model: &str) -> Result<Vec<String>> {
         #[cfg(test)]

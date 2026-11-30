@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use sherpa_onnx::{GenerationConfig, LinearResampler};
+use sherpa_onnx::LinearResampler;
 
-use crate::audio::mouth::{KOKORO, kokoro};
+use crate::audio::kokoro::{self, Kokoro};
 
 // The name ends each, or nearly: the detector learns from the second that ends just after the last word.
 const CALLS: &[&str] = &[
@@ -152,7 +152,7 @@ const SETS: [(&str, &[&str], usize); 4] =
     [("call", CALLS, CALLS.len()), ("stop", STOP, STOP.len()), ("near", NEAR, 8), ("other", OTHER, 24)];
 // Kokoro v1.0's voices, each of which says every set.
 const VOICES: usize = 54;
-const THREADS: i32 = 8;
+const THREADS: usize = 8;
 
 /// Whether every set of examples is in `out`, whole.
 pub fn made(out: &Path) -> bool {
@@ -169,9 +169,9 @@ fn whole(folder: &Path, each: usize) -> bool {
 /// A set already whole is kept, and the paces and picks come out as in one run. Each set is written under another
 /// name and renamed once whole, so a stopped run leaves none half made; `made_one` hears its name and minutes of speech.
 pub fn make(models: &Path, out: &Path, mut made_one: impl FnMut(&str, f64)) -> Result<()> {
-    let kokoro = kokoro(&models.join(KOKORO), "model.onnx", THREADS).context("Kokoro didn't load")?;
-    ensure!(kokoro.num_speakers() as usize == VOICES, "Kokoro has {} voices, not {VOICES}", kokoro.num_speakers());
-    let resampler = LinearResampler::create(kokoro.sample_rate(), 16_000).context("no resampler for Kokoro's rate")?;
+    let mut kokoro = Kokoro::load(models, "model.onnx", THREADS)?;
+    ensure!(kokoro.speakers() == VOICES, "Kokoro has {} voices, not {VOICES}", kokoro.speakers());
+    let resampler = LinearResampler::create(kokoro::RATE as i32, 16_000).context("no resampler for Kokoro's rate")?;
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = move || {
         seed ^= seed << 13;
@@ -188,16 +188,15 @@ pub fn make(models: &Path, out: &Path, mut made_one: impl FnMut(&str, f64)) -> R
             std::fs::create_dir_all(&writing)?;
         }
         let mut seconds = 0.0;
-        for voice in 0..kokoro.num_speakers() {
+        for voice in 0..kokoro.speakers() {
             for i in 0..each {
                 let text = if each == phrases.len() { phrases[i] } else { phrases[next() as usize % phrases.len()] };
                 let speed = 0.8 + (next() % 41) as f32 / 100.0;
                 if kept {
                     continue;
                 }
-                let settings = GenerationConfig { sid: voice, speed, ..Default::default() };
-                let audio = kokoro.generate_with_config(text, &settings, None::<fn(&[f32], f32) -> bool>).context("Kokoro said nothing")?;
-                let samples = resampler.resample(audio.samples(), true);
+                let audio = kokoro.speak(text, voice, speed).context("Kokoro said nothing")?;
+                let samples = resampler.resample(&audio, true);
                 resampler.reset();
                 seconds += samples.len() as f64 / 16_000.0;
                 std::fs::write(writing.join(format!("v{voice:02}-{i:02}.wav")), crate::audio::wav::wav(&samples))?;
