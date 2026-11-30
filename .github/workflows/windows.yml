@@ -5,13 +5,16 @@ on:
     branches: [windows]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
-      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-lib
+      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-no-tts-lib
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +28,7 @@ jobs:
           # Relative paths: Git Bash's tar reads the D: of a Windows path as a remote host.
           cd "$RUNNER_TEMP"
           curl -fsSL -o "$SHERPA.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$SHERPA.tar.bz2"
-          echo "3c43d1efba780d7ae7f5d64cae08803dcecf417109a5f593684e536f3cbd5cf1  $SHERPA.tar.bz2" | sha256sum -c
+          echo "b90992b888710715d613a4fedcd75d5b4db294ef64f3194e4f77ea0a8b387441  $SHERPA.tar.bz2" | sha256sum -c
           mkdir -p sherpa && tar -xjf "$SHERPA.tar.bz2" -C sherpa --strip-components=1
           ls sherpa/lib
           echo "SHERPA_ONNX_LIB_DIR=$(cygpath -w "$PWD/sherpa/lib")" >> "$GITHUB_ENV"
@@ -47,7 +50,7 @@ jobs:
         run: cargo clippy --release --all-targets -- -D warnings
       - name: tests
         run: cargo test --release
-      # The app isn't one of the workspace's default members (check.sh).
+      # The app isn't one of the workspace's default members.
       - name: the app
         run: |
           cargo clippy --release -p ukoo-app --all-targets -- -D warnings
@@ -67,7 +70,7 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
-      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-lib
+      SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-no-tts-lib
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -89,7 +92,7 @@ jobs:
         run: |
           mkdir -p windows-parts && cd "$RUNNER_TEMP"
           curl -fsSL -o "$SHERPA.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/$SHERPA.tar.bz2"
-          echo "3c43d1efba780d7ae7f5d64cae08803dcecf417109a5f593684e536f3cbd5cf1  $SHERPA.tar.bz2" | sha256sum -c
+          echo "b90992b888710715d613a4fedcd75d5b4db294ef64f3194e4f77ea0a8b387441  $SHERPA.tar.bz2" | sha256sum -c
           mkdir -p sherpa && tar -xjf "$SHERPA.tar.bz2" -C sherpa --strip-components=1
           echo "SHERPA_ONNX_LIB_DIR=$(cygpath -w "$PWD/sherpa/lib")" >> "$GITHUB_ENV"
           cd "$GITHUB_WORKSPACE"
@@ -107,7 +110,7 @@ jobs:
         run: cargo tauri --version 2>/dev/null | grep -q 2.12.6 || cargo install tauri-cli --version 2.12.6 --locked
 
       - name: The installer
-        working-directory: app
+        working-directory: crates/app
         # The files it packs are named only here: Tauri checks they exist whenever the app compiles.
         run: cargo tauri build --bundles nsis --config tauri.installer.windows.json
 

@@ -1,0 +1,74 @@
+//! The first meeting's steps, run: its lines and its answers kept.
+
+use anyhow::Result;
+use jiff::Timestamp;
+
+use crate::body::eyes;
+use crate::memory::speech;
+use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
+use crate::talk::chat::Parts;
+use crate::talk::chatty;
+use crate::talk::onboarding::{self, Change, FirstMeeting};
+use crate::talk::reply::say_line;
+use crate::talk::screen::Screen;
+
+/// Noted when the first conversation starts.
+pub(super) const HOW: &str =
+    "The first conversation: a few questions and a few lines in your voice. \"Skip\" moves on, \"not now\" leaves it for later.";
+
+/// The first conversation, asked for with "set me up": on from where it was left, or from the start. It never starts
+/// by itself, since being made to do it before asking felt forced (14 Nov).
+pub(super) fn set_up(store: &Store, hears: bool) -> Result<FirstMeeting> {
+    let progress = store.setting(onboarding::PROGRESS)?;
+    Ok(progress.and_then(|progress| FirstMeeting::resume(&progress, hears)).unwrap_or_else(|| FirstMeeting::new(hears)))
+}
+
+/// Whether Fren offers the first conversation at its next wake: once, with a new memory.
+pub(super) fn offer_due(store: &Store) -> Result<bool> {
+    Ok(store.setting(onboarding::PROGRESS)?.is_none() && store.counts()?.0 == 0)
+}
+
+/// Says the first conversation's next line.
+pub(super) fn meet(parts: Parts<'_>, steps: &FirstMeeting) {
+    say_line(parts, &steps.line(), false);
+}
+
+/// What the first conversation changed, made so.
+pub(super) fn settle(store: &Store, screen: &Screen, changes: Vec<Change>) -> Result<()> {
+    for change in changes {
+        match change {
+            Change::OwnerName(name) => {
+                store.set_setting(chatty::OWNER_NAME, &name)?;
+                screen.note(&format!("Calls you {name}."));
+            }
+            Change::KeepSpeech(on) => {
+                speech::switch(store, on)?;
+                screen.note(if on { "Keeping speech: on, to learn your voice." } else { "Keeping speech: off." });
+            }
+            Change::Sight(on) => {
+                eyes::switch(store, on)?;
+                screen.note(if on { "Sight: on, from the next start." } else { "Sight: off." });
+            }
+            // The chat makes these, from the sound of each line.
+            Change::VoiceLine | Change::VoiceDone => {}
+        }
+    }
+    Ok(())
+}
+
+/// An answer in the first conversation, kept as a conversation like any other, so memory learns the name from it.
+pub(super) fn remember_answer(store: &Store, asked: &str, said: &str) -> Result<()> {
+    let at = Timestamp::now().as_second();
+    let conversation = match store.open_conversation()? {
+        Some(open) if at - open.last_turn_at < CONVERSATION_GAP => open.id,
+        open => {
+            if let Some(open) = open {
+                store.end_conversation(open.id)?;
+            }
+            store.start_conversation(at)?
+        }
+    };
+    store.add_turn(conversation, at, Speaker::Ukoo, asked, None)?;
+    store.add_turn(conversation, at, Speaker::Person, said, None)?;
+    Ok(())
+}

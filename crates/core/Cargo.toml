@@ -1,0 +1,16 @@
+[package]
+name = "ukoo-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+jiff = "0.2.38"
+# Reads the news feeds research mode follows; nothing else of its own to build.
+roxmltree = "0.21.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+ukoo-protocol = { path = "../protocol" }

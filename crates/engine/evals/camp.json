@@ -1,0 +1,30 @@
+{
+  "arena_m": 20,
+  "start": { "x": 0.0, "y": 0.0, "yaw": 0.0 },
+  "places": [
+    {
+      "name": "red_tent", "shape": "box", "x": 6.0, "y": 3.0, "size": [2.0, 2.0, 1.4], "color": [0.8, 0.1, 0.1],
+      "goal": { "x": 4.3, "y": 3.0, "yaw": 0.0 }
+    },
+    {
+      "name": "blue_tent", "shape": "box", "x": -4.0, "y": 5.0, "size": [2.0, 2.0, 1.4], "color": [0.1, 0.2, 0.8],
+      "goal": { "x": -4.0, "y": 3.3, "yaw": 1.57 }
+    },
+    {
+      "name": "fire_pit", "shape": "cylinder", "x": 4.0, "y": -3.0, "radius": 0.6, "height": 0.35, "color": [0.9, 0.35, 0.0],
+      "goal": { "x": 2.5, "y": -3.0, "yaw": 0.0 }, "no_go_radius": 1.5
+    },
+    {
+      "name": "water_tank", "shape": "cylinder", "x": -5.0, "y": -3.0, "radius": 0.7, "height": 1.5, "color": [0.85, 0.85, 0.9],
+      "goal": { "x": -3.5, "y": -3.0, "yaw": 3.14 }
+    },
+    {
+      "name": "charging_dock", "shape": "box", "x": 0.0, "y": -6.0, "size": [0.6, 0.4, 0.35], "color": [0.2, 0.7, 0.3],
+      "goal": { "x": 0.0, "y": -5.1, "yaw": -1.57 }
+    },
+    {
+      "name": "user", "shape": "cylinder", "x": 2.5, "y": 1.5, "radius": 0.25, "height": 1.7, "color": [0.9, 0.75, 0.6],
+      "goal": { "x": 1.6, "y": 1.0, "yaw": 0.5 }
+    }
+  ]
+}

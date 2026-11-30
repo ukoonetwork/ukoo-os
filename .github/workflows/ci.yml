@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: What the build links on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev libasound2-dev libbsd-dev
+
+      - name: Rust as rust-toolchain.toml pins it
+        run: rustup component add rustfmt clippy
+
+      - name: sherpa-onnx's libraries
+        run: |
+          cargo xtask fetch
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "SHERPA_ONNX_LIB_DIR=$PWD/models/sherpa-onnx/sherpa-onnx-v1.13.8-linux-x64-shared-no-tts-lib/lib" >> "$GITHUB_ENV"
+          fi
+
+      # Restored and saved apart, so a run that fails still keeps what it compiled.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: ${{ matrix.os }}-
+
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: tests
+        run: cargo test --release
+      # The app builds only on the Mac so far, so it isn't one of the workspace's default members.
+      - name: the app
+        if: runner.os == 'macOS'
+        run: |
+          cargo clippy --release -p ukoo-app --all-targets -- -D warnings
+          cargo test --release -p ukoo-app
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}

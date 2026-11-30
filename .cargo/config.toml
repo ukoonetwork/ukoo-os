@@ -1,3 +1,6 @@
-# sherpa-onnx links the libraries already in ukoo-os/models instead of downloading its own.
+# sherpa-onnx links the libraries `cargo xtask fetch` puts in models/ instead of downloading its own.
 [env]
 SHERPA_ONNX_LIB_DIR = { value = "models/sherpa-onnx/sherpa-onnx-v1.13.8-osx-arm64-shared-no-tts-lib/lib", relative = true }
+
+[alias]
+xtask = "run --quiet --package xtask --"

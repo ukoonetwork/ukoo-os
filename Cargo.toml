@@ -1,8 +1,7 @@
 [workspace]
-members = ["app", "core", "engine", "protocol"]
-# The app brings Tauri and builds only on the Mac for now, so plain cargo commands and the pod's check leave it out;
-# check.sh lints and tests it on the Mac.
-default-members = ["core", "engine", "protocol"]
+members = ["crates/app", "crates/core", "crates/engine", "crates/protocol", "crates/xtask"]
+# The app brings Tauri and builds only on the Mac for now, so plain cargo commands leave it out; `-p ukoo-app` adds it.
+default-members = ["crates/core", "crates/engine", "crates/protocol", "crates/xtask"]
 # A workspace with no package of its own has no edition to pick the resolver from.
 resolver = "3"
 
@@ -11,3 +10,5 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/ukoonetwork/ukoo-os"

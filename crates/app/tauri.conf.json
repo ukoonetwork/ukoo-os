@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ukoo",
+  "mainBinaryName": "ukoo-app",
+  "identifier": "network.ukoo.Ukoo",
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "Productivity",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"],
+    "macOS": {
+      "minimumSystemVersion": "15.0",
+      "frameworks": [
+        "../../models/sherpa-onnx/sherpa-onnx-v1.13.8-osx-arm64-shared-no-tts-lib/lib/libsherpa-onnx-c-api.dylib",
+        "../../models/sherpa-onnx/sherpa-onnx-v1.13.8-osx-arm64-shared-no-tts-lib/lib/libonnxruntime.dylib"
+      ],
+      "signingIdentity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
+    }
+  }
+}

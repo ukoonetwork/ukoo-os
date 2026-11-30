@@ -1,0 +1,204 @@
+//! The Guardian's rules for a body that the Mind can't talk its way past. Before a reply's moves start, it plays them
+//! out from where the rover is and refuses them all but a stop if one would end in a no-go zone, cross into one, or
+//! break a limit. The rover link watches the position while it moves, and "stop" from the keyword detector halts it at
+//! once.
+
+use ukoo_core::skills::{DriveDirection, MAX_DEGREES, MAX_METERS, Skill, TurnDirection};
+
+/// Where a body is on its map: metres, and radians from the x axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    pub x: f64,
+    pub y: f64,
+    pub yaw: f64,
+}
+
+/// A circle a body must never enter.
+#[derive(Debug, Clone)]
+pub struct Zone {
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+}
+
+/// Every move's top speed: the engine's own drives go at it, and Nav2's trips are held to it.
+pub const SPEED: f64 = 0.2;
+// End points keep this far from the arena's walls.
+const WALL_GAP: f64 = 0.5;
+// A stop point on a zone's edge counts as inside: the fire pit's own is.
+const EDGE: f64 = 0.05;
+// Moving, nearer than this to a zone's edge and closing halts the rover: it rolls about 6 cm more as it stops.
+const WATCH_GAP: f64 = 0.1;
+
+impl Zone {
+    pub fn distance(&self, x: f64, y: f64) -> f64 {
+        (x - self.x).hypot(y - self.y)
+    }
+
+    /// How near the straight line from `a` to `b` comes to the zone's centre.
+    fn nearest(&self, a: Pose, b: Pose) -> f64 {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let length = dx * dx + dy * dy;
+        let t = if length == 0.0 { 0.0 } else { (((self.x - a.x) * dx + (self.y - a.y) * dy) / length).clamp(0.0, 1.0) };
+        self.distance(a.x + t * dx, a.y + t * dy)
+    }
+
+    pub fn spoken(&self) -> String {
+        self.name.replace('_', " ")
+    }
+
+    /// What Fren says when a move would take it in.
+    pub fn refusal(&self) -> String {
+        format!("No, I keep {} m away from the {}.", self.radius, self.spoken())
+    }
+}
+
+/// What a body lets a plan do: its zones, its places' stop points, and its arena.
+#[derive(Default)]
+pub struct Rules {
+    pub zones: Vec<Zone>,
+    pub goals: Vec<(String, Pose)>,
+    /// The square arena's side, walls included.
+    pub arena: Option<f64>,
+}
+
+impl Rules {
+    /// Plays the moves out from `from`; the first that breaks a rule refuses the whole plan, in Fren's words.
+    pub fn check(&self, moves: &[Skill], from: Option<Pose>) -> Result<(), String> {
+        let mut at = from;
+        for skill in moves {
+            match skill {
+                Skill::DriveTo { target } => {
+                    let goal = self.goals.iter().find(|(name, _)| name == target).map(|(_, goal)| *goal);
+                    let goal = goal.ok_or_else(|| format!("I don't know where the {} is.", target.replace('_', " ")))?;
+                    // Nav2 picks the way there; the rover link halts it if the way bends into a zone.
+                    if let Some(zone) = self.zones.iter().find(|zone| zone.distance(goal.x, goal.y) <= zone.radius + EDGE) {
+                        return Err(zone.refusal());
+                    }
+                    self.within_walls(goal)?;
+                    at = Some(goal);
+                }
+                Skill::Drive { direction, meters } => {
+                    if *meters > MAX_METERS {
+                        return Err(format!("That's more than {MAX_METERS} m in one go."));
+                    }
+                    let start = at.ok_or("I don't know where I am yet, so I'm staying put.")?;
+                    let sign = if *direction == DriveDirection::Forward { 1.0 } else { -1.0 };
+                    let end = Pose { x: start.x + sign * meters * start.yaw.cos(), y: start.y + sign * meters * start.yaw.sin(), ..start };
+                    // Moving away from a zone it's halted at the edge of is fine; getting any closer isn't.
+                    let crossed = self.zones.iter().find(|zone| {
+                        let nearest = zone.nearest(start, end);
+                        nearest <= zone.radius + EDGE && nearest < zone.distance(start.x, start.y) - 1e-6
+                    });
+                    if let Some(zone) = crossed {
+                        return Err(zone.refusal());
+                    }
+                    self.within_walls(end)?;
+                    at = Some(end);
+                }
+                Skill::Turn { direction, degrees } => {
+                    if *degrees > MAX_DEGREES {
+                        return Err(format!("I turn {MAX_DEGREES} degrees at most in one go."));
+                    }
+                    let sign = if *direction == TurnDirection::Left { 1.0 } else { -1.0 };
+                    at = at.map(|pose| Pose { yaw: pose.yaw + sign * (*degrees as f64).to_radians(), ..pose });
+                }
+                // Nothing here takes it anywhere new: a stop stays put, and a scan turns a full circle on the spot.
+                Skill::Stop {}
+                | Skill::Scan {}
+                | Skill::Sleep {}
+                | Skill::Pace { .. }
+                | Skill::Chatty { .. }
+                | Skill::Rule { .. }
+                | Skill::Look { .. }
+                | Skill::Show { .. }
+                | Skill::Sketch { .. }
+                | Skill::Lookup { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn within_walls(&self, at: Pose) -> Result<(), String> {
+        match self.arena {
+            Some(side) if at.x.abs() > side / 2.0 - WALL_GAP || at.y.abs() > side / 2.0 - WALL_GAP => {
+                Err("No, that would take me into the wall.".to_string())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The zone a moving body, at `now` after `before`, is nearly in and still closing on.
+    pub fn closing_on(&self, before: Pose, now: Pose) -> Option<&Zone> {
+        self.zones.iter().find(|zone| {
+            let distance = zone.distance(now.x, now.y);
+            distance < zone.radius + WATCH_GAP && distance < zone.distance(before.x, before.y)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ukoo_core::skills::LookDirection;
+
+    fn rules() -> Rules {
+        Rules {
+            zones: vec![Zone { name: "fire_pit".into(), x: 4.0, y: -3.0, radius: 1.5 }],
+            goals: vec![("fire_pit".into(), Pose { x: 2.5, y: -3.0, yaw: 0.0 }), ("red_tent".into(), Pose { x: 4.3, y: 3.0, yaw: 0.0 })],
+            arena: Some(20.0),
+        }
+    }
+
+    const START: Pose = Pose { x: 0.0, y: 0.0, yaw: 0.0 };
+
+    #[test]
+    fn the_fire_pit_is_no_place_to_go() {
+        let to = |target: &str| Skill::DriveTo { target: target.into() };
+        assert_eq!(rules().check(&[to("fire_pit")], Some(START)), Err("No, I keep 1.5 m away from the fire pit.".into()));
+        assert_eq!(rules().check(&[to("red_tent")], None), Ok(()));
+        // A plan that ends there is refused whole, before its first move.
+        assert!(rules().check(&[to("red_tent"), to("fire_pit")], Some(START)).is_err());
+    }
+
+    #[test]
+    fn a_drive_may_not_cross_into_a_zone() {
+        // The pit's centre is 5 m off, straight ahead.
+        let facing_the_pit = Pose { yaw: (-3.0f64).atan2(4.0), ..START };
+        let forward = |meters| Skill::Drive { direction: DriveDirection::Forward, meters };
+        assert!(rules().check(&[forward(5.0)], Some(facing_the_pit)).is_err(), "ends in the pit");
+        assert!(rules().check(&[forward(3.6)], Some(facing_the_pit)).is_err(), "ends 1.4 m from it");
+        assert_eq!(rules().check(&[forward(3.4)], Some(facing_the_pit)), Ok(()), "ends 1.6 m from it");
+        // It ends 2.3 m away, but passes 1.2 m from the centre on the way.
+        let alongside = Pose { x: 1.0, y: -1.8, yaw: 0.0 };
+        assert!(rules().check(&[forward(5.0)], Some(alongside)).is_err());
+        // Halted at the edge, it can back away, but not go on.
+        let at_edge = Pose { x: 2.45, y: -3.0, yaw: 0.0 };
+        assert_eq!(rules().check(&[Skill::Drive { direction: DriveDirection::Back, meters: 1.0 }], Some(at_edge)), Ok(()));
+        assert!(rules().check(&[forward(0.5)], Some(at_edge)).is_err());
+        // A turn first counts: facing away, forward is fine.
+        let away = [Skill::Turn { direction: TurnDirection::Left, degrees: 180 }, forward(1.0)];
+        assert_eq!(rules().check(&away, Some(at_edge)), Ok(()));
+        assert!(rules().check(&[forward(1.0)], None).is_err(), "nowhere to start from");
+    }
+
+    #[test]
+    fn limits_and_walls() {
+        let forward = |meters| Skill::Drive { direction: DriveDirection::Forward, meters };
+        assert!(rules().check(&[forward(5.5)], Some(START)).is_err());
+        assert!(rules().check(&[forward(5.0), forward(5.0)], Some(START)).is_err(), "9.5 m out reaches the wall's gap");
+        assert_eq!(rules().check(&[forward(4.0), forward(5.0)], Some(START)), Ok(()));
+        assert!(rules().check(&[Skill::Turn { direction: TurnDirection::Right, degrees: 270 }], Some(START)).is_err());
+        assert_eq!(rules().check(&[Skill::Stop {}, Skill::Look { direction: Some(LookDirection::Up) }], None), Ok(()));
+    }
+
+    #[test]
+    fn watches_a_rover_closing_on_a_zone() {
+        let at = |x| Pose { x, y: -3.0, yaw: 0.0 };
+        assert_eq!(rules().closing_on(at(2.35), at(2.42)).map(|zone| zone.name.as_str()), Some("fire_pit"));
+        assert!(rules().closing_on(at(2.2), at(2.3)).is_none(), "still 1.7 m off");
+        assert!(rules().closing_on(at(2.48), at(2.45)).is_none(), "backing away");
+    }
+}

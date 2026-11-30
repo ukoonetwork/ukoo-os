@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/release/ukoo.exe": "ukoo.exe",
+      "../../windows-parts/sherpa-onnx-c-api.dll": "sherpa-onnx-c-api.dll",
+      "../../windows-parts/onnxruntime.dll": "onnxruntime.dll",
+      "../../windows-parts/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
+      "../../windows-parts/any-voice.onnx": "models/keywords/any-voice.onnx",
+      "../../NOTICES.md": "NOTICES.md",
+      "../../windows-parts/vcruntime140.dll": "vcruntime140.dll",
+      "../../windows-parts/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "../../windows-parts/msvcp140.dll": "msvcp140.dll"
+    }
+  }
+}
