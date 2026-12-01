@@ -46,10 +46,10 @@ The detector learned from voices made with Kokoro v1.0 by hexgrad (Apache-2.0), 
 | CED tiny, in sherpa-onnx's packaging | Apache-2.0; its checkpoint CC BY 4.0; its labels from Google's AudioSet (CC BY 4.0, the ontology CC BY-SA 4.0) |
 | PDFium, Chromium's PDF library, in Benoit Blanchon's builds | BSD-3-Clause and Apache-2.0, the builds MIT; the archive carries its parts' licences |
 | PaddleOCR PP-OCRv3's English line finder and reader, by Baidu, in RapidOCR's ONNX conversions | Apache-2.0 |
-| Ollama (on Windows with NVIDIA's CUDA and AMD's ROCm libraries, under their own terms) | MIT |
+| llama.cpp and ggml, by the ggml authors: its server, in their own builds (Metal on a Mac, Vulkan on Windows) | MIT |
 | UFren 0.1, Ukoo's fine-tune of Qwen3-4B-Instruct-2507 by Qwen (© 2024 Alibaba Cloud) | Apache-2.0 |
-| qwen3-vl:2b-instruct, by Qwen | Apache-2.0 |
-| embeddinggemma, by Google | Gemma Terms of Use (ai.google.dev/gemma/terms) and its Prohibited Use Policy (ai.google.dev/gemma/prohibited_use_policy) |
+| Qwen3-VL 2B Instruct, by Qwen, as ollama.com serves it | Apache-2.0 |
+| EmbeddingGemma 300M, by Google, as ggml-org converted it | Gemma Terms of Use (ai.google.dev/gemma/terms) and its Prohibited Use Policy (ai.google.dev/gemma/prohibited_use_policy) |
 | ffmpeg, only when the computer has none: Martin Riedl's build on a Mac, Gyan's on Windows | GPL-3.0-or-later, run as a program of its own |
 
 ## Services Fren uses as it runs

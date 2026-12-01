@@ -119,10 +119,19 @@ impl Lookups {
     /// The main picture of the Wikipedia page that best matches `query`, as a card for the face page. A drawing (the
     /// Eiffel Tower's page leads with its logo) gives way to the page's first photo.
     pub async fn picture(&self, query: &str) -> Result<Card> {
+        self.lead(query, false).await
+    }
+
+    /// The same, keeping a drawing: asked to sketch a molecule or an atom, its page's diagram is what's wanted.
+    pub async fn diagram(&self, query: &str) -> Result<Card> {
+        self.lead(query, true).await
+    }
+
+    async fn lead(&self, query: &str, drawings: bool) -> Result<Card> {
         let found = self.get(&format!("{WIKIPEDIA}/w/rest.php/v1/search/page"), &[("q", query), ("limit", "1")]).await?;
         let key = found["pages"][0]["key"].as_str().context("no page")?;
         let page = self.get(page_url("summary", key)?.as_str(), &[]).await?;
-        let image = match lead_image(&page) {
+        let image = match lead_image(&page, drawings) {
             Some(image) => image,
             None => first_photo(&self.get(page_url("media-list", key)?.as_str(), &[]).await?).context("its page has no photo")?,
         };
@@ -197,16 +206,32 @@ pub(crate) fn public(url: &reqwest::Url) -> bool {
     }
 }
 
-/// The page's own picture, WIDTH wide when the original is wider, unless it's a drawing.
-fn lead_image(page: &Value) -> Option<String> {
+/// The page's own picture, WIDTH wide when the original is wider, unless it's a drawing and `drawings` aren't wanted. A
+/// drawing comes as Wikimedia's PNG of it, which any page can show.
+fn lead_image(page: &Value, drawings: bool) -> Option<String> {
     let original = page["originalimage"]["source"].as_str()?;
+    let thumbnail = page["thumbnail"]["source"].as_str();
     if original.contains(".svg") {
-        return None;
+        return drawings.then(|| thumbnail.and_then(at_width).or_else(|| thumbnail.map(str::to_string))).flatten();
     }
     let wide = page["originalimage"]["width"].as_u64().is_some_and(|width| width > 960);
-    match page["thumbnail"]["source"].as_str() {
+    match thumbnail {
         Some(thumbnail) if wide => at_width(thumbnail),
         _ => Some(original.to_string()),
+    }
+}
+
+/// Why a lookup failed, for the log: never its address, which holds what was asked for.
+pub(crate) fn why_failed(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<reqwest::Error>() {
+        Some(e) if e.is_timeout() => "it timed out".to_string(),
+        Some(e) if e.is_connect() => "it couldn't connect".to_string(),
+        Some(e) => match e.status() {
+            Some(status) => format!("it answered {status}"),
+            None if e.is_decode() => "its answer wasn't readable".to_string(),
+            None => "the request failed".to_string(),
+        },
+        None => e.to_string(),
     }
 }
 
@@ -344,14 +369,24 @@ mod tests {
             "thumbnail": { "source": "https://thumb.wikimedia.org/thumb/a/a6/Lion.jpg/330px-Lion.jpg?utm_source=api" },
             "content_urls": { "desktop": { "page": "https://en.wikipedia.org/wiki/Lion" } },
         });
-        let image = lead_image(&page).unwrap();
+        let image = lead_image(&page, false).unwrap();
         assert_eq!(image, "https://thumb.wikimedia.org/thumb/a/a6/Lion.jpg/960px-Lion.jpg?utm_source=api", "not the 5168-pixel original");
         let card = picture_card(&page, &image);
         assert_eq!((card.shows, card.title.as_str()), (Shows::Image { src: image }, "Lion"));
         let small = json!({ "originalimage": { "source": "https://upload.wikimedia.org/z.jpg", "width": 800 } });
-        assert_eq!(lead_image(&small).as_deref(), Some("https://upload.wikimedia.org/z.jpg"));
+        assert_eq!(lead_image(&small, false).as_deref(), Some("https://upload.wikimedia.org/z.jpg"));
         let logo = json!({ "originalimage": { "source": "https://upload.wikimedia.org/Eiffel_Tower_logo.svg" } });
-        assert!(lead_image(&logo).is_none() && lead_image(&json!({ "title": "Nothing" })).is_none());
+        assert!(lead_image(&logo, false).is_none() && lead_image(&json!({ "title": "Nothing" }), true).is_none());
+        let water = json!({
+            "originalimage": { "source": "https://thumb.wikimedia.org/b/b7/H2O_2D_labelled.svg/960px-H2O_2D_labelled.svg.png" },
+            "thumbnail": { "source": "https://thumb.wikimedia.org/b/b7/H2O_2D_labelled.svg/330px-H2O_2D_labelled.svg.png" },
+        });
+        assert!(lead_image(&water, false).is_none(), "a picture wants a photo");
+        assert_eq!(
+            lead_image(&water, true).as_deref(),
+            Some("https://thumb.wikimedia.org/b/b7/H2O_2D_labelled.svg/960px-H2O_2D_labelled.svg.png"),
+            "a drawing comes as its PNG"
+        );
         let media = json!({ "items": [
             { "type": "image", "showInGallery": true, "title": "File:Eiffel_Tower_logo.svg", "srcset": [{ "src": "//thumb.wikimedia.org/logo.png" }] },
             { "type": "image", "showInGallery": true, "title": "File:Tour_Eiffel.jpg", "srcset": [{ "src": "//thumb.wikimedia.org/500px-Tour.jpg" }, { "src": "//thumb.wikimedia.org/1000px-Tour.jpg" }] },

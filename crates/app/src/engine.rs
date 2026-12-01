@@ -76,6 +76,7 @@ impl Engine {
 
     async fn run_until_quit(&self, show: impl Fn(Url)) {
         let mut log = Log::open(&self.logs);
+        place_detector(&mut log);
         self.set_up(&mut log).await;
         let mut restarts = Restarts::default();
         loop {
@@ -159,11 +160,17 @@ impl Engine {
     fn open_setup(&self) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let program = self.program.display().to_string();
-        anyhow::ensure!(!program.contains('\''), "the app's folder has a quotation mark in its name");
+        // Terminal starts the script, not the app, so `--home` reaches it only written in.
+        let home = std::env::var("UKOO_HOME").ok().filter(|home| !home.is_empty());
+        anyhow::ensure!(
+            [Some(&program), home.as_ref()].into_iter().flatten().all(|path| !path.contains('\'')),
+            "the app's folder or --home has a quotation mark in its name"
+        );
+        let home = home.map_or(String::new(), |home| format!("export UKOO_HOME='{home}'\n"));
         let script = std::env::temp_dir().join("ukoo-setup.command");
         fs::write(
             &script,
-            format!("#!/bin/sh\n'{program}' setup\necho\necho 'Ukoo starts by itself once this is done. This window can close.'\n"),
+            format!("#!/bin/sh\n{home}'{program}' setup\necho\necho 'Ukoo starts by itself once this is done. This window can close.'\n"),
         )?;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
         std::process::Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).spawn()?;
@@ -337,10 +344,10 @@ impl Engine {
     }
 }
 
-/// What every `ukoo` command takes of the arguments given to the app, such as `--ollama`: the commands the app runs need
+/// What every `ukoo` command takes of the arguments given to the app, such as `--db`: the commands the app runs need
 /// them as `ukoo serve` does, and would refuse the rest, which are `ukoo serve`'s own.
 fn shared(args: &[String]) -> Vec<String> {
-    const SHARED: [&str; 3] = ["--db", "--ollama", "--embedder"];
+    const SHARED: [&str; 2] = ["--db", "--embedder"];
     let (mut kept, mut args) = (Vec::new(), args.iter());
     while let Some(arg) = args.next() {
         if SHARED.contains(&arg.as_str()) {
@@ -380,10 +387,36 @@ impl Restarts {
     }
 }
 
-/// Where the logs go: beside the rest of Ukoo, ~/.ukoo on the Mac, the person's AppData on Windows, which sets no HOME.
+/// The "Hey Fren" detector the Mac app carries in Contents/Resources, put where Fren looks for it when it isn't there yet:
+/// without it a new person can't wake Fren by voice. Windows' installer puts it there itself.
+fn place_detector(log: &mut Log) {
+    let Some(carried) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/any-voice.onnx"))) else {
+        return;
+    };
+    match place(&carried, &crate::home::ukoo_folder().join("models/keywords/any-voice.onnx")) {
+        Ok(true) => log.line("Put the \"Hey Fren\" detector in place"),
+        Ok(false) => {}
+        Err(e) => log.line(&format!("Couldn't put the \"Hey Fren\" detector in place: {e:#}")),
+    }
+}
+
+/// Copies `carried` to `to` when `to` is missing, through a file beside it so a stopped copy is never taken for the
+/// detector; whether it copied.
+fn place(carried: &Path, to: &Path) -> Result<bool> {
+    if to.exists() || !carried.is_file() {
+        return Ok(false);
+    }
+    let folder = to.parent().context("the detector's folder")?;
+    fs::create_dir_all(folder)?;
+    let part = to.with_extension("onnx.part");
+    fs::copy(carried, &part).with_context(|| format!("copying {}", carried.display()))?;
+    fs::rename(&part, to)?;
+    Ok(true)
+}
+
+/// Where the logs go: beside the rest of Ukoo.
 fn logs_folder() -> PathBuf {
-    let (home, logs) = if cfg!(windows) { ("LOCALAPPDATA", "Ukoo/logs") } else { ("HOME", ".ukoo/logs") };
-    Path::new(&std::env::var_os(home).unwrap_or_default()).join(logs)
+    crate::home::ukoo_folder().join("logs")
 }
 
 /// Fren's errors and the app's own lines, for support: a file each time the app opens, in `~/.ukoo/logs/` (on Windows
@@ -425,6 +458,21 @@ fn forget_old(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_detector_goes_in_place_once_and_never_over_one_there() {
+        let dir = std::env::temp_dir().join(format!("ukoo-detector-test-{}", std::process::id()));
+        let (carried, to) = (dir.join("Resources/any-voice.onnx"), dir.join(".ukoo/models/keywords/any-voice.onnx"));
+        fs::create_dir_all(carried.parent().unwrap()).unwrap();
+        fs::write(&carried, b"detector").unwrap();
+        assert!(place(&carried, &to).unwrap(), "put in place on a new home");
+        assert_eq!(fs::read(&to).unwrap(), b"detector");
+        fs::write(&to, b"the person's own").unwrap();
+        assert!(!place(&carried, &to).unwrap(), "one already there stays");
+        assert_eq!(fs::read(&to).unwrap(), b"the person's own");
+        assert!(!place(&dir.join("missing.onnx"), &dir.join("elsewhere.onnx")).unwrap(), "an app that carries none does nothing");
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn starts_again_three_times_in_ten_minutes_then_stays_stopped() {
@@ -519,8 +567,8 @@ esac
     fn uninstall_gets_the_arguments_every_command_takes_and_no_others() {
         let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
         assert_eq!(
-            shared(&args("--ollama http://127.0.0.1:11435 --mind qwen3:14b --db=/tmp/copy.sqlite")),
-            args("--ollama http://127.0.0.1:11435 --db=/tmp/copy.sqlite")
+            shared(&args("--embedder embeddinggemma --mind qwen3:14b --db=/tmp/copy.sqlite")),
+            args("--embedder embeddinggemma --db=/tmp/copy.sqlite")
         );
         assert_eq!(shared(&args("--dbx 1 --mind ufren")), Vec::<String>::new());
         assert_eq!(shared(&args("--embedder")), args("--embedder"), "a name at the end with no value");

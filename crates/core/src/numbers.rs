@@ -1,5 +1,6 @@
 //! Phone numbers nobody gave: Once, the 4B gave "Tunde's number is 0712 345 678", made up, for a
-//! friend someone was about to call. A number like one goes out only if the Mind was given it.
+//! friend someone was about to call. A number like one goes out only if the Mind was given it. While a plan is being made, so
+//! does a time of day: the 4B set a coach's whole week "at 10 am", a time nobody had said (holds_up_in_talk, 1 Dec).
 
 use crate::Message;
 use crate::manners::sentence_end;
@@ -8,6 +9,10 @@ use crate::manners::sentence_end;
 pub const GUESSING: &str = "… no, I'd be guessing that number. ";
 /// What's said when a made-up number was all there was.
 pub const NOT_GIVEN: &str = "I don't have that number.";
+/// What's said in place of the rest of a sentence whose start had gone out before its made-up time came.
+pub const GUESSING_THE_TIME: &str = "… no, I'd be guessing the time. ";
+/// What's said when a made-up time was all there was.
+pub const WHAT_TIME: &str = "What time works for you?";
 
 /// The phone-like numbers in `text`, as digits only: one word of 7 digits or more ("0712345678", "555-1234"), or
 /// groups of 2 to 4 digits in a row, 9 or more in all ("0712 345 678", "+254 712 345 678"). A year, a time or a price
@@ -46,13 +51,37 @@ pub fn phone_numbers(text: &str) -> Vec<String> {
     found
 }
 
+/// The times of day in `text`, as (hour on a 12-hour clock, minute): "10 am", "10am", "10:30", "3.15 pm". A bare number
+/// ("at 10") isn't one, nor are digits written as a word, which can't wait for their sentence (`NoMadeUpNumber`).
+pub fn clock_times(text: &str) -> Vec<(u32, u32)> {
+    let words: Vec<String> =
+        text.split_whitespace().map(|word| word.trim_matches(|c: char| ",.;!?\"'()".contains(c)).to_lowercase()).collect();
+    let meridiem = |word: &str| matches!(word, "am" | "pm" | "a.m" | "p.m" | "a.m." | "p.m.");
+    let mut found = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let (digits, suffix) = word.split_at(word.find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.').unwrap_or(word.len()));
+        let (hour, minute) = match digits.split_once([':', '.']) {
+            Some((hour, minute)) if minute.len() == 2 => (hour.parse::<u32>().ok(), minute.parse::<u32>().ok()),
+            _ => (digits.parse::<u32>().ok(), Some(0)),
+        };
+        let (Some(hour), Some(minute)) = (hour, minute) else { continue };
+        let marked = meridiem(suffix) || words.get(at + 1).is_some_and(|next| meridiem(next));
+        let colon = digits.contains([':', '.']) && digits.len() > 2;
+        if (marked || colon) && (1..=24).contains(&hour) && minute < 60 {
+            found.push((hour % 12, minute));
+        }
+    }
+    found
+}
+
 /// The numbers the Mind was given, in the system prompt, their words and the notes; never in Fren's own lines.
 #[derive(Debug, Clone, Default)]
-pub struct Given(Vec<String>);
+pub struct Given(Vec<String>, Vec<(u32, u32)>);
 
 impl Given {
     pub fn from(messages: &[Message]) -> Self {
-        Self(messages.iter().filter(|m| m.role != "assistant").flat_map(|m| phone_numbers(&m.content)).collect())
+        let theirs = || messages.iter().filter(|m| m.role != "assistant");
+        Self(theirs().flat_map(|m| phone_numbers(&m.content)).collect(), theirs().flat_map(|m| clock_times(&m.content)).collect())
     }
 
     /// The same number, or the same past a country code: "+254 712 345 678" for "0712 345 678".
@@ -67,20 +96,34 @@ pub fn makes_up(line: &str, given: &Given) -> bool {
     phone_numbers(line).iter().any(|number| !given.has(number))
 }
 
+/// Whether `line` has a time of day the Mind wasn't given.
+pub fn makes_up_a_time(line: &str, given: &Given) -> bool {
+    clock_times(line).iter().any(|time| !given.1.contains(time))
+}
+
 /// Leaves out a made-up phone number as a reply streams: a sentence goes out as it's written until a digit comes, then
 /// waits until it's whole. One that makes a number up goes no further, and if its start had gone out, it ends with
 /// GUESSING.
 pub struct NoMadeUpNumber {
     given: Given,
+    /// Whether a time of day is held to what was given too: only while a plan is being made.
+    times: bool,
     sentence: String,
     /// How much of `sentence` has gone out.
     sent: usize,
     pub changed: bool,
+    /// Whether what was left out was a time, so what's said instead asks for one.
+    pub was_a_time: bool,
 }
 
 impl NoMadeUpNumber {
     pub fn new(given: Given) -> Self {
-        Self { given, sentence: String::new(), sent: 0, changed: false }
+        Self { given, times: false, sentence: String::new(), sent: 0, changed: false, was_a_time: false }
+    }
+
+    /// Times of day held to what was given as well.
+    pub fn with_times(self, times: bool) -> Self {
+        Self { times, ..self }
     }
 
     /// What of the reply can go out now.
@@ -107,11 +150,14 @@ impl NoMadeUpNumber {
 
     fn ended(&mut self, whole: String) -> String {
         let sent = std::mem::take(&mut self.sent);
-        if !makes_up(&whole, &self.given) {
+        let time = self.times && makes_up_a_time(&whole, &self.given);
+        if !time && !makes_up(&whole, &self.given) {
             return whole[sent.min(whole.len())..].to_string();
         }
         self.changed = true;
-        if whole[..sent.min(whole.len())].trim().is_empty() { String::new() } else { GUESSING.to_string() }
+        self.was_a_time |= time;
+        let guessing = if time { GUESSING_THE_TIME } else { GUESSING };
+        if whole[..sent.min(whole.len())].trim().is_empty() { String::new() } else { guessing.to_string() }
     }
 }
 
@@ -165,6 +211,34 @@ mod tests {
         // A time or a year waits for the end of its sentence, and goes.
         let (out, changed) = streamed(&none, &["It's 12:", "16 pm. ", "Built in 1876."]);
         assert_eq!((out.as_str(), changed), ("It's 12:16 pm. Built in 1876.", false));
+    }
+
+    #[test]
+    fn finds_times_of_day() {
+        assert_eq!(clock_times("Tuesday's next, and we're doing it at 10 am."), [(10, 0)]);
+        assert_eq!(clock_times("Meet at 10am, or 3:30 PM, or 15:30."), [(10, 0), (3, 30), (3, 30)]);
+        assert_eq!(clock_times("At 7.45 p.m. sharp."), [(7, 45)]);
+        for none in ["At 10, then.", "Built in 1876.", "It costs 10,000.", "Chapter 3.2 says so.", "Room 12 on floor 3."] {
+            assert!(clock_times(none).is_empty(), "{none}");
+        }
+    }
+
+    #[test]
+    fn while_planning_a_time_nobody_gave_goes_no_further() {
+        // The coach of holds_up_in_talk, 1 Dec.
+        let given = Given::from(&[Message::user("Tuesday: position drills in the morning.".into())]);
+        let mut guard = NoMadeUpNumber::new(given.clone()).with_times(true);
+        let mut out = guard.push("Tuesday's next. ");
+        out.push_str(&guard.push("We're doing it at 10 am. "));
+        out.push_str(&guard.push("Bring water."));
+        out.push_str(&guard.finish().unwrap_or_default());
+        assert_eq!(out, "Tuesday's next. Bring water.");
+        assert!(guard.changed && guard.was_a_time);
+        let theirs = Given::from(&[Message::user("Practice is at 4 pm on Tuesday.".into())]);
+        let mut guard = NoMadeUpNumber::new(theirs).with_times(true);
+        assert_eq!(guard.push("Got it, Tuesday at 4pm. "), "Got it, Tuesday at 4pm. ", "a time they gave goes");
+        let mut guard = NoMadeUpNumber::new(given).with_times(false);
+        assert_eq!(guard.push("Most gyms open at 6 am. "), "Most gyms open at 6 am. ", "outside a plan, times go");
     }
 
     #[test]

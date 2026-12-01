@@ -66,6 +66,9 @@ const LOOKING_UP: &[&str] = &[
     "doing some research",
 ];
 
+// Saying it'll put something on the screen: one of PROMISING or "here's" before one of these ("let me find some pictures").
+const SHOWS: &[&str] = &["show you", "pull up", "bring up", "on the screen", "picture", "photo", "image", "a map"];
+
 /// The first action of `checked` that `say` claims and `actions` doesn't take; `places` are the body's ("red_tent").
 pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) -> Option<Claim> {
     let places: Vec<String> = places.iter().map(|place| place.replace('_', " ")).collect();
@@ -78,14 +81,20 @@ pub fn unkept(say: &str, actions: &[Skill], places: &[&str], checked: &[Claim]) 
         let towards = places
             .iter()
             .any(|place| TOWARDS.iter().any(|to| said.contains(&format!("{to} the {place}")) || said.contains(&format!("{to} {place}"))));
+        // "Let me find some pictures" is the screen's; "I'll draw you one" is the sketch's.
+        let shows = !said.contains("draw")
+            && PROMISING.iter().chain(&["here's", "here is"]).any(|who| said.contains(who))
+            && SHOWS.iter().any(|what| said.contains(what));
         // "Let me look that up" is the internet, not the camera's "let me look".
-        let looks_up = LOOKING_UP.iter().any(|phrase| said.contains(phrase))
-            || PROMISING.iter().any(|who| LOOKS_UP.iter().any(|what| said.contains(&format!("{who} {what}"))));
+        let looks_up = !shows
+            && (LOOKING_UP.iter().any(|phrase| said.contains(phrase))
+                || PROMISING.iter().any(|who| LOOKS_UP.iter().any(|what| said.contains(&format!("{who} {what}")))));
         let claims = [
             (Claim::Moving, towards || MOVING.iter().any(|phrase| said.contains(phrase))),
             (Claim::Stopping, said.starts_with("stopping") || STOPPING.iter().any(|phrase| said.contains(phrase))),
             (Claim::Looking, !looks_up && LOOKING.iter().any(|phrase| said.contains(phrase))),
             (Claim::LookingUp, looks_up),
+            (Claim::Showing, shows),
         ];
         for (claim, made) in claims {
             if made && checked.contains(&claim) && !actions.iter().any(|skill| claim.kept_by(skill)) {
@@ -236,8 +245,8 @@ fn spoken(place: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    use ukoo_core::skills::LookDirection;
     use ukoo_core::skills::defs::LOOKUP;
+    use ukoo_core::skills::{LookDirection, ShowKind};
 
     #[test]
     fn catches_a_claim_with_nothing_done() {
@@ -284,6 +293,27 @@ mod tests {
             assert_eq!(unkept(nothing, &[], &[], &both), None, "{nothing}");
         }
         assert_eq!(unkept("Let me look.", &lookup, &[], &both), Some(Claim::Looking), "the camera's, which a lookup doesn't keep");
+    }
+
+    #[test]
+    fn promising_a_picture_is_the_screen_s() {
+        let all = [Claim::Looking, Claim::LookingUp, Claim::Showing];
+        let show = [Skill::Show { kind: ShowKind::Image, query: Some("Simien Mountains".into()) }];
+        // What Fren said on 1 Dec to "Can you share pictures?", with nothing in "do".
+        let said = "Let me find some beautiful pictures of the Simien Mountains for you.";
+        assert_eq!(unkept(said, &[], &[], &all), Some(Claim::Showing));
+        assert_eq!(unkept(said, &show, &[], &all), None);
+        assert_eq!(unkept("Here's a photo of what I see.", &[Skill::Look { direction: None }], &[], &all), None);
+        for promise in
+            ["I'll pull up a map of Nairobi.", "Here's a picture of a lion.", "Let me search for photos of it.", "I'll show you."]
+        {
+            assert_eq!(unkept(promise, &[], &[], &all), Some(Claim::Showing), "{promise}");
+        }
+        for nothing in
+            ["Want me to show you a picture?", "I'll draw you a picture.", "The photo was taken in 1990.", "Let me look that up."]
+        {
+            assert_ne!(unkept(nothing, &[], &[], &all), Some(Claim::Showing), "{nothing}");
+        }
     }
 
     #[test]
@@ -337,6 +367,8 @@ mod tests {
         }
         assert!(matches!(misstates("I can't take photos or selfies for you.", &offered), Some(Misstated::Denies(_))));
         assert!(matches!(misstates("I can't show pictures of people for you.", &offered), Some(Misstated::Denies(_))));
+        // What Fren said on 1 Dec to "Can you share pictures?" in a typed replay of a talk.
+        assert!(matches!(misstates("I can't share pictures, but I can describe the views.", &offered), Some(Misstated::Denies(_))));
     }
 
     #[test]

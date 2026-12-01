@@ -332,8 +332,16 @@ fn starts_with(words: &[Word], phrase: &str) -> bool {
     words.len() > phrase.len() && words.iter().zip(&phrase).all(|(word, part)| word.lower == *part)
 }
 
-// Too common to tell one document from another.
-const COMMON: &[&str] = &["the", "a", "an", "of", "and", "my", "notes", "on", "for", "to", "in", "file", "document", "pdf", "book"];
+// Too common to tell one document from another, or saying how it came rather than which it is: "the documents I just
+// uploaded".
+const COMMON: &[&str] = &[
+    "the", "a", "an", "of", "and", "my", "note", "on", "for", "to", "in", "file", "document", "doc", "pdf", "book", "i", "you", "just",
+    "those", "these", "they", "them", "are", "is", "were", "was", "which", "it", "uploaded", "added", "sent", "shared", "dropped", "gave",
+];
+// Said of a document they gave Fren, so with no name left it means the newest.
+const GAVE: &[&str] = &["uploaded", "added", "sent", "shared", "dropped", "gave"];
+// Added this close to the newest, documents came together.
+const TOGETHER_SECS: i64 = 600;
 
 /// Which of `titles` the name means, if one clearly does: the most of the name's telling words it holds, and more of
 /// them than any other.
@@ -347,15 +355,12 @@ pub fn best(named: &str, titles: &[&str]) -> Option<usize> {
 /// The titles that hold the most of the name's telling words, at least half of them, in shelf order: one when a title
 /// clearly fits, more when two or more fit it as well, to be asked about.
 pub fn fitting(named: &str, titles: &[&str]) -> Vec<usize> {
-    let telling = |text: &str| -> Vec<String> {
-        text::words(text).into_iter().map(|word| word.lower).filter(|word| !COMMON.contains(&word.as_str())).collect()
-    };
     let wanted = telling(named);
     let scores: Vec<usize> = titles
         .iter()
         .map(|title| {
             let has = telling(title);
-            wanted.iter().filter(|word| has.iter().any(|own| own == *word || own.starts_with(word.as_str()))).count()
+            wanted.iter().filter(|word| has.iter().any(|own| singular(own) == singular(word) || own.starts_with(word.as_str()))).count()
         })
         .collect();
     let top = scores.iter().copied().max().unwrap_or(0);
@@ -363,6 +368,29 @@ pub fn fitting(named: &str, titles: &[&str]) -> Vec<usize> {
         return Vec::new();
     }
     (0..titles.len()).filter(|&i| scores[i] == top).collect()
+}
+
+/// Whether a name with nothing in it to tell documents apart means the ones they just gave Fren: "the file I sent you".
+pub fn means_newest(named: &str) -> bool {
+    telling(named).is_empty() && text::words(named).iter().any(|word| GAVE.contains(&word.lower.as_str()))
+}
+
+/// The documents added together with the newest, from when each was added.
+pub fn added_with_newest(added_at: &[i64]) -> Vec<usize> {
+    let Some(newest) = added_at.iter().copied().max() else { return Vec::new() };
+    (0..added_at.len()).filter(|&i| added_at[i] >= newest - TOGETHER_SECS).collect()
+}
+
+fn telling(text: &str) -> Vec<String> {
+    text::words(text).into_iter().map(|word| word.lower).filter(|word| !COMMON.contains(&singular(word))).collect()
+}
+
+/// "resumes" for "Resume": a plural's last "s" off.
+fn singular(word: &str) -> &str {
+    match word.strip_suffix('s') {
+        Some(stem) if stem.len() > 2 && !stem.ends_with('s') => stem,
+        _ => word,
+    }
 }
 
 /// Something left on the page by voice.
@@ -646,6 +674,26 @@ mod tests {
         assert_eq!(best("the window", &titles), None);
         assert_eq!(fitting("the window", &titles), Vec::<usize>::new());
         assert_eq!(best("my notes", &titles), None);
+    }
+
+    #[test]
+    fn a_plural_or_how_it_came_still_finds_the_documents() {
+        let titles = ["Data-Intensive Applications", "Ada Obi FullStack Resume", "Ada Obi Blockchain Resume", "Mitosis handout"];
+        let asked = opens("Can you go through the documents I just uploaded? Those are my resumes.").unwrap();
+        assert_eq!(asked.mode, Some(Mode::Teach));
+        assert_eq!(fitting(&asked.named, &titles), vec![1, 2]);
+        assert_eq!(best("the mitosis handouts", &titles), Some(3));
+        assert_eq!(best("my analysis", &["Data analysis"]), Some(0), "a word ending in s is its own word too");
+    }
+
+    #[test]
+    fn a_document_they_just_gave_means_the_newest() {
+        assert!(means_newest(&opens("Can you go through the documents I just uploaded?").unwrap().named));
+        assert!(means_newest(&opens("open the file I sent you").unwrap().named));
+        assert!(!means_newest(&opens("go through my resumes").unwrap().named), "a name says which");
+        assert!(!means_newest(&opens("explain quantum computing").unwrap().named));
+        assert_eq!(added_with_newest(&[1_000, 5_000, 4_700, 2_000]), vec![1, 2]);
+        assert_eq!(added_with_newest(&[]), Vec::<usize>::new());
     }
 
     #[test]

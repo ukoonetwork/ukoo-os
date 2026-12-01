@@ -15,7 +15,7 @@ use ukoo_core::contract::{self, Abilities, Body};
 use ukoo_core::manners::{asked_in_a_row, minimal, said_in, spoken};
 
 use crate::mind::Mind;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::chatty;
 
 /// The two-person talks between friends: two male friends; two friends on family and friends; two friends watching
@@ -206,9 +206,9 @@ fn marks_schema() -> Value {
     })
 }
 
-async fn judge(ollama: &Client, mind: &Mind, context: &[String], reply: &str) -> Option<Marks> {
+async fn judge(llama: &Client, mind: &Mind, context: &[String], reply: &str) -> Option<Marks> {
     let messages = [Message::system(JUDGE.to_string()), Message::user(judge_prompt(context, reply))];
-    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(64, marks_schema()), |_| {}).await.ok()?;
+    let generated = llama.chat(&mind.contract.model, &messages, &mind.opts(64, marks_schema()), |_| {}).await.ok()?;
     serde_json::from_str(&generated.text).ok()
 }
 
@@ -217,7 +217,7 @@ const KEEP: &str = "keep going";
 
 /// What Fren says in the seat at `at`, and the note it got: the talk so far as it would read it, and its reply as it
 /// would say it.
-async fn ukoo_at(ollama: &Client, mind: &Mind, system: &str, turns: &[Turn], at: usize, seat: &str, notes: bool) -> (String, &'static str) {
+async fn ukoo_at(llama: &Client, mind: &Mind, system: &str, turns: &[Turn], at: usize, seat: &str, notes: bool) -> (String, &'static str) {
     let mut history: Vec<Message> = turns[at.saturating_sub(HISTORY)..at - 1]
         .iter()
         .map(|turn| match turn.who == seat {
@@ -236,7 +236,7 @@ async fn ukoo_at(ollama: &Client, mind: &Mind, system: &str, turns: &[Turn], at:
     let before = said_in(&history);
     history.insert(0, Message::system(system.to_string()));
     history.push(Message::user(contract::message(last, &[], crate::evals::timed(last, note).as_deref())));
-    let said = match mind.reply(ollama, &history, Instant::now(), |_| {}).await {
+    let said = match mind.reply(llama, &history, Instant::now(), |_| {}).await {
         Ok(reply) => spoken(&reply.say, last, in_a_row > 0, &before),
         Err(e) => format!("(no reply: {e:#})"),
     };
@@ -297,10 +297,10 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[ignore]
 async fn answers_like_real_friends() {
     const EVAL: &str = "answers_like_real_friends";
-    let ollama = Client::for_evals();
+    let llama = Client::for_evals();
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
     let most: usize = std::env::var("UKOO_FRIEND_TURNS").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
-    let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+    let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
     let system = mind.contract.system_prompt(&jiff::Zoned::now(), &[], &[]);
     // UKOO_ASK_BACK=off leaves out the engine's notes on how to reply, to ask back or keep them going, to see what the
     // Mind does alone.
@@ -327,9 +327,9 @@ async fn answers_like_real_friends() {
             }
             let context = context(&turns, at, &seat);
             let friend = turns[at].said.clone();
-            let (ukoo, note) = ukoo_at(&ollama, &mind, &system, &turns, at, &seat, notes).await;
+            let (ukoo, note) = ukoo_at(&llama, &mind, &system, &turns, at, &seat, notes).await;
             let (friend_marks, ukoo_marks) = match judging {
-                true => (judge(&ollama, &mind, &context, &friend).await, judge(&ollama, &mind, &context, &ukoo).await),
+                true => (judge(&llama, &mind, &context, &friend).await, judge(&llama, &mind, &context, &ukoo).await),
                 false => (None, None),
             };
             println!("{talk} {at} {note}\n  {}\n  friend: {friend}\n  ukoo: {ukoo}", context.last().unwrap());

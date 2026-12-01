@@ -4,11 +4,13 @@
 //! Fren does stays in the engine; the page calls the app only to print, which macOS leaves to it, to uninstall Ukoo,
 //! which takes the app too, and to forget or export the memory, which needs Fren stopped.
 //!
-//! `--page <address>` shows a Fren that's already running, `ukoo talk`'s, instead of starting one. Any other arguments
-//! go to `ukoo serve`, such as `--db <a copy of a memory>`.
+//! `--page <address>` shows a Fren that's already running, `ukoo talk`'s, instead of starting one. `--home <folder>`
+//! keeps everything in `<folder>/.ukoo`, so a second Ukoo starts as a new person's would:
+//! `open -n -a Ukoo --args --home ~/ukoo-fresh`. Any other arguments go to `ukoo serve`, such as `--db <a copy of a memory>`.
 
 mod client;
 mod engine;
+mod home;
 mod memory;
 mod uninstall;
 
@@ -65,6 +67,23 @@ struct Items {
 
 fn main() {
     let (page, args) = arguments();
+    // Held until the app quits; an app showing `ukoo talk`'s page runs no Fren, so it needs none.
+    let _folder = match page {
+        Some(_) => None,
+        None => {
+            home::ignore_wakes();
+            match home::hold() {
+                home::Held::Ours(lock) => Some(lock),
+                home::Held::Theirs(pid) => {
+                    if let Some(pid) = pid {
+                        home::wake(pid);
+                    }
+                    return;
+                }
+                home::Held::Unknown => None,
+            }
+        }
+    };
     let engine = match page {
         Some(_) => None,
         None => Some(Arc::new(Engine::new(args).expect("the app knows where its own program is"))),
@@ -92,6 +111,8 @@ fn main() {
             let items = tray(app.handle())?;
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
+            let woken = app.handle().clone();
+            tauri::async_runtime::spawn(async move { home::woken(|| open(&woken)).await });
             let handle = app.handle().clone();
             match (page, handle.state::<Shell>().engine.clone()) {
                 (Some(page), _) => show(&handle, page),
@@ -145,6 +166,13 @@ fn arguments() -> (Option<Url>, Vec<String>) {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--page" => page = args.next().and_then(|address| Url::parse(&address).ok()),
+            "--home" => {
+                if let Some(home) = args.next() {
+                    // Before any thread starts, so nothing reads the environment while it changes; every ukoo the app
+                    // runs, and its logs, follow it.
+                    unsafe { std::env::set_var("UKOO_HOME", home) };
+                }
+            }
             _ if arg.starts_with("-psn_") => {}
             _ => rest.push(arg),
         }

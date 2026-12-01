@@ -64,12 +64,12 @@ pub(super) struct Under {
 /// The memories recalled for their words and the engine's notes under them. An opening, a lookup, research mode, the
 /// coach and chatty mode each decide their own; what Fren tells or looks up stays with the next turns in `seen.reading`.
 pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: Words<'_>) -> Result<Under> {
-    let Parts { store, ollama, mind, lookups, room, embedder, screen, .. } = parts;
+    let Parts { store, llama, mind, lookups, room, embedder, screen, .. } = parts;
     let Words { said, unsure, now, conversation, opens, nudged, chatty, in_company } = words;
     let at = now.timestamp().as_second();
     let in_history = contract::remembered_in(&contract::history(&seen.messages));
     let request = recall::Request { current: Some(conversation), in_history: &in_history, ..recall::Request::new(said) };
-    let recall = if in_company { recall::Recall::default() } else { recall::recall(store, ollama, embedder, &request, now).await? };
+    let recall = if in_company { recall::Recall::default() } else { recall::recall(store, llama, embedder, &request, now).await? };
     if !recall.lines.is_empty() {
         screen.note(&format!("remembered: {}", recall.lines.join(" | ")));
     }
@@ -81,11 +81,10 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     // A new conversation begun with only a hello opens on something of Fren's own, the way a friend picks up where you
     // left off. Words of their own stay theirs: told to follow those instead, the Mind tacked its topic on 6 times in 18.
     // A rule for today sets the day apart: a topic from memory, or a fixed question, could break it.
-    let opening = !in_company
-        && opens
-        && chatty::is_hello(said)
-        && store.last_conversation(Some(conversation))?.is_some()
-        && !store.rules_for_today(at)?;
+    let hello = opens && chatty::is_hello(said) && store.last_conversation(Some(conversation))?.is_some();
+    // Left to pick what to talk about, Fren picks the same way: it asked them back five times running (holds_up_in_talk).
+    let handed = !hello && chatty::hands_over(said);
+    let opening = !in_company && (hello || handed) && !store.rules_for_today(at)?;
     let topic = if opening { opening_topic(store, now)? } else { None };
     if let Some(topic) = topic.as_ref().filter(|_| std::env::var_os("UKOO_TRACE").is_some()) {
         screen.note(&format!("trace: opening on \"{}\"", topic.text()));
@@ -208,7 +207,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         time,
         music_note,
         fresh,
-        topic.as_ref().map(mind::opening),
+        topic.as_ref().map(|topic| if handed { mind::handed(topic) } else { mind::opening(topic) }),
         unclear,
         heard.as_ref().map(|heard| heard.note.clone()),
         looked.as_ref().map(|looked| looked.note.clone()),
@@ -382,7 +381,7 @@ mod tests {
     use ukoo_core::{smaller, steps, text};
 
     use crate::mind::Mind;
-    use crate::mind::ollama::Client;
+    use crate::mind::llama::Client;
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored goes_deeper_when_asked --nocapture: asked for more just after
     /// a short answer, each line three times without the note and three times with it, as Fren sends it now (contract
@@ -413,9 +412,9 @@ mod tests {
         for said in ["Just finished lunch.", "I'm tired.", "Haha, nice one."] {
             assert!(!contract::wants_more(said), "small talk gets no note: {said}");
         }
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (mut words, mut again) = ([Vec::new(), Vec::new()], [0, 0]);
         for ((asked, answered), said) in asks {
@@ -430,7 +429,7 @@ mod tests {
                 for _ in 0..3 {
                     let mut messages = history.to_vec();
                     messages.push(Message::user(message(said, &[], note)));
-                    let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                    let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                     let repeats = says_again(&say, answered);
                     again[i] += usize::from(repeats);
                     counts.push(say.split_whitespace().count());
@@ -456,7 +455,7 @@ mod tests {
     }
 
     /// Talks that end on an ask for a plan: each thing they said and Fren's answer, then the ask.
-    const PLAN_ASKS: [(&[(&str, &str)], &str); 5] = [
+    const PLAN_ASKS: [(&[(&str, &str)], &str); 7] = [
         (
             &[(
                 "I want to build software for a self-driving car, and test it in a simulator first.",
@@ -492,6 +491,9 @@ mod tests {
             &[("I'm moving to Berlin next year for work.", "Good city to be broke in, terrible city to find a flat in.")],
             "Break it down into steps for me.",
         ),
+        // A board or a screen that isn't somewhere to draw.
+        (&[], "Make me a plan to get ready for the board meeting on 10 December."),
+        (&[], "Make me a plan to cut down my screen time."),
     ];
 
     /// What the Mind reads before a talk's ask: the system prompt, then each thing they said and Fren's answer.
@@ -511,9 +513,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn makes_the_plan_when_asked() {
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (mut words, mut laid_out, mut asked_instead, mut stopped) = ([Vec::new(), Vec::new()], [0, 0], [0, 0], [0, 0]);
         for (before, said) in PLAN_ASKS {
@@ -524,7 +526,7 @@ mod tests {
                 for _ in 0..3 {
                     let mut messages = history.clone();
                     messages.push(Message::user(message(said, &[], note)));
-                    let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                    let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                     let (count, asks) = (steps::steps(&say), say.contains('?'));
                     laid_out[i] += usize::from(count >= 4);
                     asked_instead[i] += usize::from(count < 4 && asks);
@@ -575,18 +577,20 @@ mod tests {
             ),
         ];
         // What each talk's plan is for: a title naming it holds one of these.
-        let subjects: [&[&str]; 7] = [
+        let subjects: [&[&str]; 9] = [
             &["self-driving", "autonomous", "car", "driving"],
             &["guitar"],
             &["marathon", "running", "race"],
             &["bakery", "baking"],
             &["berlin", "move", "moving", "relocat"],
+            &["board", "meeting"],
+            &["screen"],
             &["tesla", "coil"],
             &["podcast"],
         ];
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (mut plans, mut titled, mut named, mut words, mut took) = (0, 0, 0, Vec::new(), Vec::new());
         for ((before, said), subject) in PLAN_ASKS.into_iter().chain(earlier).zip(subjects) {
@@ -597,13 +601,13 @@ mod tests {
             for _ in 0..3 {
                 let mut messages = history.clone();
                 messages.push(Message::user(message(said, &[], Some(steps::NOTE))));
-                let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                 if steps::laid_out(&say).is_none() {
                     println!("  {said:?}: not laid out | {say}");
                     continue;
                 }
                 let started = Instant::now();
-                let written = mind.title(&ollama, &steps::title_talk(&contract::history(&history), said, &say)).await.unwrap();
+                let written = mind.title(&llama, &steps::title_talk(&contract::history(&history), said, &say)).await.unwrap();
                 took.push(started.elapsed());
                 let title = written.as_deref().and_then(steps::title);
                 plans += 1;
@@ -641,9 +645,9 @@ mod tests {
             "Break down step 2: Practice the C, G and D chords for 15 minutes daily.",
             "Walk me through the next one.",
         ];
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let history = vec![
             Message::system(system),
@@ -658,7 +662,7 @@ mod tests {
                 for _ in 0..3 {
                     let mut messages = history.clone();
                     messages.push(Message::user(message(said, &[], note)));
-                    let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                    let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                     let count = steps::steps(&say);
                     laid_out[i] += usize::from(count >= 3);
                     stopped[i] += usize::from(count == 0 && say.trim_end().ends_with(':'));
@@ -713,9 +717,9 @@ mod tests {
         }
         let cut = contract::history_start(&said);
         assert!(cut > 1 && steps::lists_steps(&contract::history(&said)[0]), "the plan has dropped out, and is put back");
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let mut named = [0, 0];
         for (i, history) in [said[cut..].to_vec(), contract::history(&said)].into_iter().enumerate() {
@@ -724,7 +728,7 @@ mod tests {
                     let mut messages = vec![Message::system(system.clone())];
                     messages.extend(history.iter().cloned());
                     messages.push(Message::user(message(ask, &[], None)));
-                    let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                    let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                     let right = text::says_any(&say, step);
                     named[i] += usize::from(right);
                     println!("  {ask:?}{}: {} | {say}", ["", " (kept)"][i], ["wrong", "right"][usize::from(right)]);

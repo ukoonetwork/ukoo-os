@@ -123,6 +123,11 @@ const READ_UP: &[&str] = &["search up", "read up on", "read up about"];
 const REQUESTS: &[&str] = &["find out", "search for", "look into"];
 // What comes just before a request: "can you find out…", "please search for…", "Fren, look into…".
 const LEADS: &[&str] = &["you", "please", "pls", "just", "go", "and", "then", "fren", "now"];
+// Research asked for, often in words the engine can't take a topic from ("do some research online and tell me what's
+// going on with physical AI"): the Mind's own lookup answers these.
+const RESEARCH: &[&str] = &["research", "do some research", "do research", "do a bit of research", "do a little research", "dig into"];
+// Beside LEADS, research is asked for together: "can we do some research…", "let's dig into…".
+const TOGETHER: &[&str] = &["we", "let's", "lets"];
 // "Look up" alone, or before where to look, is a job for a body: "look up at the sky", "look up here".
 const LOOK_UP: &[&str] = &["look up"];
 const BODY: &[&str] = &[
@@ -234,6 +239,13 @@ pub fn outright(said: &str) -> Option<Lookup> {
                 .and_then(query)
                 .map(wide)
         })
+}
+
+/// Whether the words ask Fren to look something up, though maybe not in words the engine takes a topic from: with
+/// unasked lookups off, the Mind's own lookup goes out only then.
+pub fn asks_to_look(said: &str) -> bool {
+    let leads = [LEADS, TOGETHER].concat();
+    outright(said).is_some() || text::asked_after(&text::words(said), RESEARCH, &leads, ENDS, MOST_WORDS).is_some()
 }
 
 // Questions a small Mind answers from memory, and gets wrong: Once, UFren v5, which hadn't learned the `lookup`
@@ -374,20 +386,21 @@ pub fn chosen(subject: &str, said: &str) -> Option<Lookup> {
     Some(Lookup { query, sources: if news { Sources::News } else { Sources::General } })
 }
 
-/// Whether a skill the Mind chose goes ahead in a turn that looked something up: not another lookup, nor the camera's
-/// look, which would describe the room instead, nor a picture they didn't ask for, which takes more of Wikipedia's
-/// requests and, when none is found, a line of its own, nor a rule: the Mind makes one from the note's own words
-/// ("answer from what was looked up, always") in about one reply in ten.
-pub fn keeps(skill: &Skill, said: &str) -> bool {
-    match skill {
-        Skill::Lookup { .. } | Skill::Look { .. } | Skill::Rule { .. } => false,
-        Skill::Show { .. } => text::says_any(said, PICTURE),
-        _ => true,
-    }
+/// Whether the Mind chose to look up what it already looked up in this talk: once it did so at "I'm not in a rush", and
+/// they talked over the wait.
+pub fn repeats(subject: &str, earlier: &[String]) -> bool {
+    let key = |text: &str| text::words(text).into_iter().map(|word| word.lower).collect::<Vec<_>>();
+    let wanted = key(subject);
+    !wanted.is_empty() && earlier.iter().any(|before| key(before) == wanted)
 }
 
-// Asking to see it, beside looking it up.
-const PICTURE: &[&str] = &["show", "picture", "pictures", "photo", "photos", "image", "images", "map", "look like", "see it"];
+/// Whether a skill the Mind chose goes ahead in a turn that looked something up: not another lookup, nor the camera's
+/// look, which would describe the room instead, nor a rule: the Mind makes one from the note's own words ("answer from
+/// what was looked up, always") in about one reply in ten. A map or a picture is held to being asked for, as in any turn
+/// (`skills::unasked_show`).
+pub fn keeps(skill: &Skill) -> bool {
+    !matches!(skill, Skill::Lookup { .. } | Skill::Look { .. } | Skill::Rule { .. })
+}
 
 /// What a topic asks to look up: None when it's about a person ("your trip"), empty when it only points ("that").
 fn query(topic: String) -> Option<String> {
@@ -423,7 +436,11 @@ fn tidy(topic: &str) -> String {
 /// alone when it's about something recent. None when "look it up" points at nothing.
 pub fn what_to_look_up(asked: Lookup, back: Option<String>) -> Option<(String, Sources)> {
     if !asked.query.is_empty() {
-        return Some((asked.query, asked.sources));
+        let query = match (points_back(&asked.query), back) {
+            (Some(question), Some(back)) => format!("{question} {back}").trim().to_string(),
+            _ => asked.query,
+        };
+        return Some((query, asked.sources));
     }
     let query = back?;
     let recent = text::holds_any(&text::words(&query), RECENT);
@@ -440,15 +457,46 @@ pub enum Earlier<'a> {
 /// What "look it up" points back at, from the turns before it, newest first: whatever named something last within
 /// MOST_BACK turns, a line of theirs or a lookup, picture or sketch Fren chose. Lines about the talk itself ("Can you hear
 /// me?") and other "look it up"s are passed over.
+/// A line that itself points ("I need to know what's causing this") is passed over for what it points at, its question
+/// kept: "look it up" after it looked up those words three times and found "Know Nothing" (holds_up_in_talk, 1 Dec).
 pub fn pointed_back<'a>(earlier: impl IntoIterator<Item = Earlier<'a>>) -> Option<String> {
-    earlier.into_iter().take(MOST_BACK).find_map(|turn| match turn {
-        Earlier::Said(said) => match asked(said) {
-            Some(lookup) if lookup.query.is_empty() => None,
-            Some(lookup) => Some(lookup.query),
-            None => pointed_at(said),
-        },
-        Earlier::Chose(skills) => skills.iter().find_map(subject),
-    })
+    let mut question: Option<String> = None;
+    for turn in earlier.into_iter().take(MOST_BACK) {
+        let named = match turn {
+            Earlier::Said(said) => match asked(said) {
+                Some(lookup) if lookup.query.is_empty() => None,
+                Some(lookup) => Some(lookup.query),
+                None => pointed_at(said),
+            },
+            Earlier::Chose(skills) => skills.iter().find_map(subject),
+        };
+        let Some(named) = named else { continue };
+        match points_back(&named) {
+            Some(asks) => {
+                question.get_or_insert(asks);
+            }
+            None => return Some(question.map_or(named.clone(), |question| format!("{question} {named}").trim().to_string())),
+        }
+    }
+    None
+}
+
+// Where a question starts, so "I need to know what's causing this" asks "what's causing" of what came before.
+const QUESTION_WORDS: &[&str] = &["what", "what's", "whats", "why", "how", "which", "who", "whose", "where", "when"];
+
+/// The question a query asks of something said before, when it ends on a word that points back: "what's causing" for
+/// "what's causing that", from its last question word on. "Look up what's causing that" found "Causing a Commotion".
+pub fn points_back(query: &str) -> Option<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}').to_lowercase().replace('\u{2019}', "'")
+    };
+    let (last, head) = words.split_last()?;
+    if !research::POINTING.contains(&plain(last).as_str()) {
+        return None;
+    }
+    let from = head.iter().rposition(|word| QUESTION_WORDS.contains(&plain(word).as_str())).unwrap_or(0);
+    Some(head[from..].join(" "))
 }
 
 /// What a skill Fren chose was about, when it's something to look up; nothing about them goes online.
@@ -501,6 +549,15 @@ fn names(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lookup_already_made_in_the_talk_is_a_repeat() {
+        let earlier = vec!["Visa rules for Ghana".to_string()];
+        assert!(repeats("visa rules for Ghana.", &earlier));
+        assert!(!repeats("visa rules for Kenya", &earlier));
+        assert!(!repeats("", &[String::new()]));
+        assert!(asks_to_look("Look it up again."), "asked outright, it looks again");
+    }
+
     use super::*;
 
     fn news(query: &str) -> Option<Lookup> {
@@ -549,16 +606,38 @@ mod tests {
     }
 
     #[test]
+    fn hears_research_asked_for() {
+        for said in [
+            "Just do some research online and tell me what's going on with physical AI.",
+            "Can we do some research on physical AI?",
+            "Can you research electric buses for me?",
+            "Research that.",
+            "Let's dig into the history of Lagos.",
+            "Look up the tallest building in Africa.",
+        ] {
+            assert!(asks_to_look(said), "{said}");
+        }
+        for said in [
+            "I did some research on bees yesterday.",
+            "My research on bees is done.",
+            "I'm doing research on batteries.",
+            "How far away is the moon?",
+        ] {
+            assert!(!asks_to_look(said), "{said}");
+        }
+    }
+
+    #[test]
     fn keeps_only_the_skills_a_lookup_leaves_room_for() {
-        let picture = Skill::Show { kind: crate::skills::ShowKind::Image, query: Some("Iconic Tower".into()) };
-        let said = "Look up the tallest building in Africa.";
-        assert!(!keeps(&Skill::Look { direction: None }, said), "the camera would describe the room");
-        assert!(!keeps(&picture, said), "a picture nobody asked for");
+        assert!(!keeps(&Skill::Look { direction: None }), "the camera would describe the room");
         let rule = Skill::Rule { rule: "Answer from what was looked up".into(), lasts: crate::skills::Lasts::Always };
-        assert!(!keeps(&rule, said), "a rule made from the note's words");
-        assert!(!keeps(&Skill::Lookup { query: "tallest building in Africa".into() }, said), "one lookup a turn");
-        assert!(keeps(&picture, "Look up the tallest building in Africa and show me a picture."));
-        assert!(keeps(&Skill::Sleep {}, "Look it up, then go to sleep."));
+        assert!(!keeps(&rule), "a rule made from the note's words");
+        assert!(!keeps(&Skill::Lookup { query: "tallest building in Africa".into() }), "one lookup a turn");
+        assert!(keeps(&Skill::Sleep {}));
+        assert!(
+            keeps(&Skill::Show { kind: crate::skills::ShowKind::Image, query: Some("Iconic Tower".into()) }),
+            "asked or not, as anywhere"
+        );
     }
 
     #[test]
@@ -735,6 +814,30 @@ mod tests {
         );
         let theirs = Earlier::Chose(vec![Skill::Lookup { query: "my dentist appointment".into() }]);
         assert_eq!(pointed_back([theirs]), None, "nothing about them goes online");
+    }
+
+    #[test]
+    fn a_question_that_points_asks_it_of_what_came_before() {
+        // The corn talk of holds_up_in_talk, 1 Dec.
+        let holes = "It's got holes in the stalks and the leaves are turning yellow.";
+        assert_eq!(points_back("what's causing that").as_deref(), Some("what's causing"));
+        assert_eq!(points_back("I need to know what's causing this.").as_deref(), Some("what's causing"));
+        assert_eq!(points_back("the tallest building in Africa"), None);
+        assert_eq!(points_back("Lagos"), None);
+        let asked = Lookup { query: "what's causing that".into(), sources: Sources::General };
+        let (query, _) = what_to_look_up(asked, pointed_back([Earlier::Said(holes)])).unwrap();
+        assert_eq!(query, "what's causing It's got holes in the stalks and the leaves are turning yellow.");
+        let looked = Earlier::Chose(vec![Skill::Lookup { query: "what's causing that".into() }]);
+        let turns =
+            [Earlier::Said("Keep looking. I need to know what's causing this."), looked, Earlier::Said("Oh no."), Earlier::Said(holes)];
+        assert_eq!(
+            pointed_back(turns).as_deref(),
+            Some("what's causing It's got holes in the stalks and the leaves are turning yellow."),
+            "past the lines that only point"
+        );
+        assert_eq!(pointed_back([Earlier::Said("I need to know what's causing this.")]), None, "nothing it points at: asked what");
+        let plain = Lookup { query: "the tallest building in Africa".into(), sources: Sources::General };
+        assert_eq!(what_to_look_up(plain, Some("Lagos".into())).unwrap().0, "the tallest building in Africa");
     }
 
     #[test]

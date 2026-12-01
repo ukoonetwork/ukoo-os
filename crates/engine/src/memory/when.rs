@@ -198,6 +198,19 @@ pub fn day_months(text: &str) -> Vec<(i8, i8, Range<usize>)> {
     found
 }
 
+/// Each day said on its own, as an ordinal with no month beside it: "No, it's the 21st.".
+pub fn lone_days(text: &str) -> Vec<i8> {
+    let lower = text.to_ascii_lowercase();
+    let dates: Vec<Range<usize>> = day_months(&lower).into_iter().map(|(.., span)| span).collect();
+    word_spans(&lower)
+        .into_iter()
+        .filter(|span| !dates.iter().any(|date| date.contains(&span.start)))
+        .map(|span| &lower[span])
+        .filter(|word| word.ends_with(|c: char| c.is_ascii_alphabetic()))
+        .filter_map(day_number)
+        .collect()
+}
+
 /// How many days from `today` the first date in `text` is, in whichever year is nearer: negative once it has gone.
 pub fn days_away(text: &str, today: Date) -> Option<i64> {
     let (day, month, _) = day_months(text).into_iter().next()?;
@@ -399,6 +412,7 @@ mod tests {
         let found: Vec<(i8, i8)> =
             day_months("On 29 October, the 3rd of Nov and December 1st.").into_iter().map(|(d, m, _)| (d, m)).collect();
         assert_eq!(found, [(29, 10), (3, 11), (1, 12)]);
+        assert_eq!(lone_days("No, it's the 21st, not the 20th of November or 5 people."), [21]);
     }
 
     #[test]

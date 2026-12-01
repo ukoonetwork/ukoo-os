@@ -28,8 +28,8 @@ use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::memory::words as taught_words;
-use crate::mind::ollama::{Client, same};
-use crate::mind::{Mind, pick};
+use crate::mind::Mind;
+use crate::mind::llama::{Client, same};
 use crate::setup::plan::With;
 use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
 use crate::talk::library;
@@ -81,7 +81,7 @@ pub(super) struct Up {
 }
 
 /// Starts Fren, showing how long is left as it goes; `launch` is when the program started.
-pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &Path, args: &Args, how: How, launch: Instant) -> Result<Up> {
+pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Path, args: &Args, how: How, launch: Instant) -> Result<Up> {
     let voice = how != How::Chat;
     let lock = lock(db)?;
     let port = match how {
@@ -113,8 +113,8 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
     store.end_if_silent(Timestamp::now().as_second())?;
     let waiting = store.unsummarized()?.len();
     let profile = waiting == 0 && store.setting(upkeep::PROFILE)?.is_none() && store.counts()?.1 > 0;
-    let (model, fallback) = pick::starting(&args.mind, &ollama.installed().await.unwrap_or_default());
-    let cold = !ollama.loaded().await.is_ok_and(|loaded| loaded.iter().any(|(name, _)| same(name, &model)));
+    let model = args.mind.clone();
+    let cold = !llama.loaded().iter().any(|(name, _)| same(name, &model));
     let loading = Loading::begin(&screen, Starting::new(&past(store), voice, (waiting + usize::from(profile)) as u32, cold), launch);
     // Fren is offered the skills of whatever body answers, and none when nothing does.
     let (body, rover, reports, found) = match rover::find().await {
@@ -125,19 +125,22 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
     if let (Some(face), Some(rover)) = (&face, &rover) {
         face.brakes(rover.brake());
     }
-    ollama.capabilities(embedder).await?;
+    llama.has(embedder)?;
     // Sight is the computer's camera, so it's for Fren with no body; a body looks with its own.
     let (eyes, sight) = match (&body, eyes::is_on(store)? || args.photo.is_some()) {
         (_, false) => (None, "off: `ukoo sight on` turns it on".to_string()),
         (Body::Rover { .. }, true) => (None, "off while a body is connected".to_string()),
-        (Body::Nothing, true) => match ollama.capabilities(&args.eyes).await {
+        (Body::Nothing, true) => match llama.has(&args.eyes) {
             Ok(_) if args.photo.is_some() || !crate::setup::ffmpeg_missing() => {
                 (Some(Eyes::new(&args.eyes, args.photo.clone())), format!("the camera, described by {} when Fren looks", args.eyes))
             }
             // Sight was turned on before its parts came: they come now, in the background, rather than at every first run.
             _ => {
-                let ollama = ollama.clone();
-                tokio::spawn(async move { crate::setup::get_parts(&ollama, With::SIGHT, true).await });
+                tokio::spawn(async move {
+                    if let Err(e) = crate::setup::get_parts(With::SIGHT, true).await {
+                        eprintln!("couldn't get sight's parts: {e:#}");
+                    }
+                });
                 (None, "getting ready: its download runs now, and it works from the next start".to_string())
             }
         },
@@ -145,9 +148,6 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
 
     let (conversations, facts) = store.counts()?;
     screen.line(&format!("{} · Ukoo OS · mind {model}", contract::NAME));
-    if let Some(why) = &fallback {
-        screen.note(why);
-    }
     screen.note(&format!("Memory: {} ({conversations} conversations, {facts} facts)", db.display()));
     screen.note(&found);
     screen.note(&format!("Sight: {sight}"));
@@ -159,7 +159,7 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
     let muted = if voice { store.setting(MUTED)?.map(|kept| Muted::kept(&kept)) } else { None };
     let mut audio = Audio::load(store, voice, muted, brake.clone(), &screen).await?;
     let can = Abilities { hear: audio.ears.is_some(), see: eyes.is_some(), show: face.is_some() };
-    let mind = Mind::new(ollama, &model, body, can).await?;
+    let mind = Mind::new(llama, &model, body, can).await?;
     let calling = Arc::new(AtomicBool::new(false));
     if let (Some(face), Some(mouth)) = (face, &audio.mouth) {
         let awake = audio.ears.as_ref().map(|ears| ears.awake.clone());
@@ -190,12 +190,12 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
     if waiting > 0 {
         loading.step(Step::Summaries);
         screen.note(&format!("Summarizing {waiting} earlier conversation{}…", if waiting == 1 { "" } else { "s" }));
-        screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
+        screen.upkept(upkeep::catch_up(store, llama, &mind, embedder).await);
         status.show(&screen, store)?;
     } else if profile {
         loading.step(Step::Summaries);
         screen.note("Writing what Fren keeps in mind about you…");
-        screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
+        screen.upkept(upkeep::catch_up(store, llama, &mind, embedder).await);
     }
     match library::read_again_once(store).await {
         Ok(Some(note)) => screen.note(&note),
@@ -210,22 +210,20 @@ pub(super) async fn start(store: &Store, ollama: &Client, embedder: &str, db: &P
         quiet_since = open.last_turn_at;
         seen = remembered(store, open.id, &screen)?;
     }
-    // Last, since summarizing replaces what Ollama has read: after a restart, rereading a long conversation took 3.6 s.
+    // Last, since summarizing replaces what the Mind has read: after a restart, rereading a long conversation took 3.6 s.
     let (system, hi) = (
         mind.contract.system_prompt(&Zoned::now(), &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?),
         ["hi".to_string()],
     );
     let history = &contract::history(&seen.messages);
-    let (warmed, embedded, minds) =
-        tokio::join!(mind.warm_up(ollama, &system, history), ollama.embed(embedder, &hi), crate::mind::minds(ollama));
+    let (warmed, embedded) = tokio::join!(mind.warm_up(llama, &system, history), llama.embed(embedder, &hi));
     // Only a head start: on a swapping 8 GB PC loading can outlast the read timeout, and that mustn't end Fren.
     for (what, done) in [("the Mind", warmed), ("memory search", embedded.map(drop))] {
         if let Err(e) = done {
             eprintln!("couldn't load {what} ahead: {e:#}");
         }
     }
-    // Without the list the page shows the Mind as text, and /mind still works.
-    status.minds = minds.unwrap_or_default();
+    status.minds = llama.minds();
     status.show(&screen, store)?;
     let voices = audio.voices(store, &screen).await?;
     loading.finish(&screen, store)?;

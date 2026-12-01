@@ -247,7 +247,7 @@ pub struct Keychain {
 
 impl Keychain {
     pub fn new() -> Keychain {
-        Keychain { account: ACCOUNT.to_string(), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
+        Keychain { account: account(crate::own_home().as_deref()), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
     }
 
     #[cfg(not(windows))]
@@ -395,6 +395,11 @@ pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<St
 
 // The key's keychain account, named after no one as the memory's folder is ("pebble" until 13 Nov).
 const ACCOUNT: &str = "memory";
+
+/// The key's account: a Ukoo with a home of its own (`UKOO_HOME`) keeps a key of its own, never the real one.
+fn account(home: Option<&Path>) -> String {
+    home.map_or(ACCOUNT.to_string(), |home| format!("{ACCOUNT} {}", home.display()))
+}
 
 fn missing_key(db: &Path) -> anyhow::Error {
     anyhow!(
@@ -664,6 +669,12 @@ mod tests {
     use super::*;
 
     use crate::memory::store::{MemoryId, Speaker};
+
+    #[test]
+    fn a_home_of_its_own_keeps_a_key_of_its_own() {
+        assert_eq!(account(None), "memory");
+        assert_eq!(account(Some(Path::new("/Users/a/ukoo-fresh"))), "memory /Users/a/ukoo-fresh");
+    }
 
     #[test]
     fn a_sealed_file_opens_only_as_itself_with_its_key() {

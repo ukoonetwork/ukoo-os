@@ -1,10 +1,12 @@
-//! The Mind: the Ollama client and the requests it sends; what it reads is `ukoo_core::contract`.
+//! The Mind: the requests Fren sends it, and the client that runs it on llama.cpp; what it reads is `ukoo_core::contract`.
 
 pub mod budget;
 #[cfg(test)]
 pub mod guard;
-pub mod ollama;
+pub mod llama;
 pub mod pick;
+pub mod server;
+pub mod wire;
 
 use std::time::{Duration, Instant};
 
@@ -12,13 +14,14 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use ukoo_core::Message;
 use ukoo_core::advice;
-use ukoo_core::contract::{self, Abilities, Body, Contract, NUM_CTX, NUM_PREDICT, OPENING, REPLY_IN, carry_on, message, quiet, say_so_far};
+use ukoo_core::contract::{self, Abilities, Body, Contract, NUM_PREDICT, OPENING, REPLY_IN, carry_on, message, quiet, say_so_far};
+use ukoo_core::layout;
 use ukoo_core::research;
 use ukoo_core::skills::{self, Skill};
 use ukoo_core::steps;
 
 use crate::memory::store::{Speaker, Turn};
-use crate::mind::ollama::{ChatOpts, Client};
+use crate::mind::llama::{ChatOpts, Client};
 use crate::talk::aloud;
 use crate::talk::chatty::{QUESTIONS, Topic};
 
@@ -31,6 +34,16 @@ use crate::talk::chatty::{QUESTIONS, Topic};
 pub fn opening(topic: &Topic) -> String {
     let start = "(A new conversation with someone you've talked with before, so no introductions.";
     let hello = "Answer their hello first, in a word or two, saying how you are only if they asked. Then, in the same reply,";
+    led(topic, start, hello)
+}
+
+/// The note under a line that leaves it to Fren what to talk about ("what's on your mind?"): the topic an opening would
+/// bring up, said now. Contract v2.49: asked what it wanted to talk about, Fren asked them back five times running.
+pub fn handed(topic: &Topic) -> String {
+    led(topic, "(They left it to you what to talk about, so don't hand the question back.", "Instead,")
+}
+
+fn led(topic: &Topic, start: &str, hello: &str) -> String {
     match topic {
         // With no word of where it came from, a fact came out as news of the world; given example lead-ins, they were
         // said as written, true or not.
@@ -63,19 +76,6 @@ pub fn history(turns: &[Turn]) -> Vec<Message> {
         .collect()
 }
 
-/// The installed Minds Fren offers that can talk, by name: what `/mind` and the page list.
-pub async fn minds(ollama: &Client) -> Result<Vec<String>> {
-    let mut minds = Vec::new();
-    for (name, _) in ollama.installed().await?.into_iter().filter(|(name, _)| pick::offered(name)) {
-        // One that can't be read is left out, not the whole list.
-        if ollama.capabilities(&name).await.is_ok_and(|capabilities| pick::can_talk(&capabilities)) {
-            minds.push(name);
-        }
-    }
-    minds.sort();
-    Ok(minds)
-}
-
 // A search of ten words, with room to spare.
 const SEARCH_TOKENS: i32 = 60;
 // A title of six words, with room to spare.
@@ -95,36 +95,28 @@ pub struct Reply {
     pub first_word: Option<Duration>,
     pub done: Duration,
     pub prompt_tokens: Option<u64>,
-    /// Time spent reading the prompt; short when Ollama reuses what it read last time.
+    /// Time spent reading the prompt; short when the server reuses what it read last time.
     pub prefill: Option<Duration>,
     /// The reply exactly as the Mind wrote it, for replaying in the history.
     pub raw: String,
 }
 
 impl Mind {
-    pub async fn new(ollama: &Client, model: &str, body: Body, can: Abilities) -> Result<Self> {
-        let think = ollama.capabilities(model).await?.iter().any(|c| c == "thinking").then_some(false);
+    pub async fn new(llama: &Client, model: &str, body: Body, can: Abilities) -> Result<Self> {
+        let think = llama.thinks(model).await?.then_some(false);
         let contract = Contract { model: model.to_string(), body, can };
         let schema = contract.schema();
         Ok(Self { contract, think, schema })
     }
 
     /// The same contract on another model: the body and abilities stay as they are.
-    pub async fn on(&self, ollama: &Client, model: &str) -> Result<Self> {
-        Self::new(ollama, model, self.contract.body.clone(), self.contract.can).await
+    pub async fn on(&self, llama: &Client, model: &str) -> Result<Self> {
+        Self::new(llama, model, self.contract.body.clone(), self.contract.can).await
     }
 
-    /// Settings for a request; every request uses the same context size, because changing it reloads the model.
+    /// Settings for a request.
     pub fn opts(&self, num_predict: i32, format: Value) -> ChatOpts {
-        ChatOpts {
-            num_ctx: NUM_CTX,
-            num_predict,
-            think: self.think,
-            format: Some(format),
-            temperature: 0.0,
-            repeat_penalty: None,
-            keep_alive: None,
-        }
+        ChatOpts { num_predict, think: self.think, format: Some(format), temperature: 0.0, repeat_penalty: None, unload_after: false }
     }
 
     /// Settings for what it says out loud.
@@ -133,13 +125,13 @@ impl Mind {
     }
 
     /// Loads the model and reads the system prompt and the history the first reply starts with, so it starts fast.
-    pub async fn warm_up(&self, ollama: &Client, system: &str, history: &[Message]) -> Result<()> {
+    pub async fn warm_up(&self, llama: &Client, system: &str, history: &[Message]) -> Result<()> {
         let (model, messages, opts) = self.read_ahead(system.to_string(), history);
-        ollama.chat(&model, &messages, &opts, |_| {}).await?;
+        llama.chat(&model, &messages, &opts, |_| {}).await?;
         Ok(())
     }
 
-    /// A request that has Ollama read `system` and `history` before the reply that starts with them, so the reply reads
+    /// A request that has the Mind read `system` and `history` before the reply that starts with them, so the reply reads
     /// only what's new. Owned, to run while they talk.
     pub fn read_ahead(&self, system: String, history: &[Message]) -> (String, Vec<Message>, ChatOpts) {
         let mut messages = vec![Message::system(system)];
@@ -150,59 +142,67 @@ impl Mind {
 
     /// Puts a fact into a line that changes the subject once a conversation goes quiet. The reply format leaves `do`
     /// empty, so a line Fren starts itself can't move anything.
-    pub async fn bring_up(&self, ollama: &Client, system: &str, fact: &str) -> Result<String> {
+    pub async fn bring_up(&self, llama: &Client, system: &str, fact: &str) -> Result<String> {
         let asked = format!(
             "The conversation has gone quiet. You have been thinking about this: \"{fact}\" Bring it up the way a friend \
              would, as a short question to them, under 12 words. Don't say \"I remember\".\n{REPLY_IN}"
         );
-        self.line(ollama, system, asked).await
+        self.line(llama, system, asked).await
     }
 
     /// Asks after a hard time they told of, once a conversation goes quiet. It can't move anything.
-    pub async fn check_in(&self, ollama: &Client, system: &str, fact: &str) -> Result<String> {
-        self.line(ollama, system, contract::check_in(fact)).await
+    pub async fn check_in(&self, llama: &Client, system: &str, fact: &str) -> Result<String> {
+        self.line(llama, system, contract::check_in(fact)).await
     }
 
     /// A subject worth looking up for them, drawn from a fact; none when the Mind finds none in it.
-    pub async fn subject(&self, ollama: &Client, system: &str, fact: &str) -> Result<Option<String>> {
-        self.after_quiet(ollama, system, &[], contract::subject_from(fact)).await
+    pub async fn subject(&self, llama: &Client, system: &str, fact: &str) -> Result<Option<String>> {
+        self.after_quiet(llama, system, &[], contract::subject_from(fact)).await
     }
 
     /// The web search behind an ask for advice, written from the talk so far (`advice::talk`) in a request of its own;
     /// none when the Mind wrote none.
-    pub async fn search(&self, ollama: &Client, talk: &str) -> Result<Option<String>> {
-        self.write_one(ollama, advice::SEARCH, talk, "search", SEARCH_TOKENS).await
+    pub async fn search(&self, llama: &Client, talk: &str) -> Result<Option<String>> {
+        self.write_one(llama, advice::SEARCH, talk, "search", SEARCH_TOKENS).await
     }
 
     /// A plan's title, written from the talk it came from and the plan (`steps::title_talk`) in a request of its own; none
     /// when the Mind wrote none.
-    pub async fn title(&self, ollama: &Client, talk: &str) -> Result<Option<String>> {
-        self.write_one(ollama, steps::TITLE, talk, "title", TITLE_TOKENS).await
+    pub async fn title(&self, llama: &Client, talk: &str) -> Result<Option<String>> {
+        self.write_one(llama, steps::TITLE, talk, "title", TITLE_TOKENS).await
+    }
+
+    /// A plan laid out as a document, from the talk it came from and the plan (`layout::to_write`), in a request of its
+    /// own, shaped by `schema` (`layout::schema`): the JSON as the Mind wrote it, for `layout::checked`.
+    pub async fn lay_out(&self, llama: &Client, talk: &str, schema: Value) -> Result<String> {
+        let messages = [Message::system(layout::WRITE.to_string()), Message::user(talk.to_string())];
+        let opts = self.opts(layout::TOKENS, schema);
+        Ok(llama.chat(&self.contract.model, &messages, &opts, |_| {}).await?.text)
     }
 
     /// The one text `field` the Mind writes from `talk`, told what to write by `system`, in a request of its own.
-    async fn write_one(&self, ollama: &Client, system: &str, talk: &str, field: &str, tokens: i32) -> Result<Option<String>> {
+    async fn write_one(&self, llama: &Client, system: &str, talk: &str, field: &str, tokens: i32) -> Result<Option<String>> {
         let messages = [Message::system(system.to_string()), Message::user(talk.to_string())];
         let schema = json!({ "type": "object", "properties": { field: { "type": "string" } }, "required": [field] });
-        let generated = ollama.chat(&self.contract.model, &messages, &self.opts(tokens, schema), |_| {}).await?;
+        let generated = llama.chat(&self.contract.model, &messages, &self.opts(tokens, schema), |_| {}).await?;
         Ok(serde_json::from_str::<Value>(&generated.text).ok().and_then(|reply| reply[field].as_str().map(str::to_string)))
     }
 
     /// Tells the best of what Fren looked up in a quiet spell, from the note of what it found. It can't move anything.
-    pub async fn tell(&self, ollama: &Client, system: &str, found: &str) -> Result<String> {
-        self.line(ollama, system, format!("{found}\n{REPLY_IN}")).await
+    pub async fn tell(&self, llama: &Client, system: &str, found: &str) -> Result<String> {
+        self.line(llama, system, format!("{found}\n{REPLY_IN}")).await
     }
 
     /// The line Fren starts when a plan's time comes, from the coach's note (`contract::nudge`). Like any line Fren
     /// starts itself, it can't move anything.
-    pub async fn nudge(&self, ollama: &Client, system: &str, asked: String) -> Result<String> {
-        self.line(ollama, system, asked).await
+    pub async fn nudge(&self, llama: &Client, system: &str, asked: String) -> Result<String> {
+        self.line(llama, system, asked).await
     }
 
     /// A line Fren starts itself, from one message and no history.
-    async fn line(&self, ollama: &Client, system: &str, asked: String) -> Result<String> {
+    async fn line(&self, llama: &Client, system: &str, asked: String) -> Result<String> {
         let messages = [Message::system(system.to_string()), Message::user(asked)];
-        let generated = ollama.chat(&self.contract.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
+        let generated = llama.chat(&self.contract.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
         let reply = skills::parse(&generated.text, &[]).map_err(|e| anyhow!("the line broke the contract: {e}"))?;
         let say = reply.say.trim();
         if say.is_empty() {
@@ -213,28 +213,28 @@ impl Mind {
 
     /// One more beat after a quiet spell, if there's something worth saying; none if there isn't. Like a line Fren
     /// starts itself, it can't move anything.
-    pub async fn beat(&self, ollama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
-        self.after_quiet(ollama, system, history, quiet(asked)).await
+    pub async fn beat(&self, llama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
+        self.after_quiet(llama, system, history, quiet(asked)).await
     }
 
     /// Chatty mode's line after a quiet spell, if there's more to say about what they were talking about.
-    pub async fn keep_going(&self, ollama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
-        self.after_quiet(ollama, system, history, carry_on(asked)).await
+    pub async fn keep_going(&self, llama: &Client, system: &str, history: &[Message], asked: bool) -> Result<Option<String>> {
+        self.after_quiet(llama, system, history, carry_on(asked)).await
     }
 
     /// A line Fren says that nobody asked for: `asked` is what the engine wants of it. It can't move anything.
-    pub(crate) async fn after_quiet(&self, ollama: &Client, system: &str, history: &[Message], asked: String) -> Result<Option<String>> {
+    pub(crate) async fn after_quiet(&self, llama: &Client, system: &str, history: &[Message], asked: String) -> Result<Option<String>> {
         let mut messages = vec![Message::system(system.to_string())];
         messages.extend_from_slice(history);
         messages.push(Message::user(asked));
-        let generated = ollama.chat(&self.contract.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
+        let generated = llama.chat(&self.contract.model, &messages, &self.talk_opts(skills::schema_without_body()), |_| {}).await?;
         let reply = skills::parse(&generated.text, &[]).map_err(|e| anyhow!("the line broke the contract: {e}"))?;
         let say = reply.say.trim();
         Ok((!say.is_empty()).then(|| say.to_string()))
     }
 
     /// Writes a reply, handing over each new piece of "say" as it arrives. Times count from `start`.
-    pub async fn reply(&self, ollama: &Client, messages: &[Message], start: Instant, mut on_say: impl FnMut(&str)) -> Result<Reply> {
+    pub async fn reply(&self, llama: &Client, messages: &[Message], start: Instant, mut on_say: impl FnMut(&str)) -> Result<Reply> {
         let mut asked = messages.to_vec();
         let prefill = contract::prefill(&self.contract.model, self.think);
         let opening = if prefill.is_some() { OPENING } else { "" };
@@ -246,7 +246,7 @@ impl Mind {
             }
         };
         let (mut text, mut shown, mut first_word) = (opening.to_string(), 0, None);
-        let generated = ollama
+        let generated = llama
             .chat(&self.contract.model, &asked, &opts, |piece| {
                 text.push_str(piece);
                 if let Some((say, _)) = say_so_far(&text)
@@ -268,6 +268,19 @@ impl Mind {
         };
         let (prompt_tokens, prefill) = (generated.prompt_tokens, generated.prefill);
         Ok(Reply { say, actions, problem, first_word, done, prompt_tokens, prefill, raw })
+    }
+}
+
+#[cfg(test)]
+/// Whether the skills `did` are what `want` asks for: "rule today" or "rule always" is a rule that lasts that long,
+/// anything else a skill beginning with its words ("show image" for "show image a lion", but "look" not for
+/// "lookup bees"), and a rule only where one is wanted.
+pub(crate) fn chose(want: &str, did: &[String]) -> bool {
+    let ruled = did.iter().any(|d| d.starts_with("rule "));
+    let begins = |d: &String, w: &str| d == w || d.starts_with(&format!("{w} "));
+    match want.strip_prefix("rule ") {
+        Some(lasts) => did.iter().any(|d| d.starts_with("rule ") && d.ends_with(&format!(" {lasts}"))),
+        None => !ruled && want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| begins(d, w)) }),
     }
 }
 
@@ -342,18 +355,6 @@ mod tests {
         ("We're going to a party tonight.", ""),
     ];
 
-    /// Whether the skills `did` are what `want` asks for: "rule today" or "rule always" is a rule that lasts that long,
-    /// anything else a skill beginning with its words ("show image" for "show image a lion", but "look" not for
-    /// "lookup bees"), and a rule only where one is wanted.
-    fn chose(want: &str, did: &[String]) -> bool {
-        let ruled = did.iter().any(|d| d.starts_with("rule "));
-        let begins = |d: &String, w: &str| d == w || d.starts_with(&format!("{w} "));
-        match want.strip_prefix("rule ") {
-            Some(lasts) => did.iter().any(|d| d.starts_with("rule ") && d.ends_with(&format!(" {lasts}"))),
-            None => !ruled && want.split('|').any(|w| if w.is_empty() { did.is_empty() } else { did.iter().any(|d| begins(d, w)) }),
-        }
-    }
-
     #[test]
     fn a_rule_counts_only_where_one_is_wanted() {
         let did = |skills: &[&str]| skills.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -370,9 +371,9 @@ mod tests {
     /// wrong. Each line gets the note a line after `talk` would, or chatty mode's with UKOO_CHATTY=on; UKOO_ASK_BACK=off
     /// leaves it out, to see what it costs.
     async fn choices(eval: &str, can: Abilities, talk: &[Message], cases: &[(&str, &str)], shown: &str) -> Results {
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = mind_name();
-        let mind = Mind::new(&ollama, &model, Body::Nothing, can).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, can).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let (chatty, asking) = notes();
         let mut results = Results::start(eval, &model, &settings());
@@ -388,7 +389,7 @@ mod tests {
                 let mut messages = vec![Message::system(system.clone())];
                 messages.extend_from_slice(talk);
                 messages.push(Message::user(message(said, &[], crate::evals::timed(said, note).as_deref())));
-                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let reply = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
                 if let Some(problem) = &reply.problem {
                     println!("BROKE \"{said}\": {problem}: {}", reply.raw);
                 }
@@ -617,6 +618,146 @@ mod tests {
         ];
         let cases: Vec<(&str, &str)> = sketches.into_iter().chain(VOICE).collect();
         report(&choices("sketches_only_when_asked", Abilities { hear: true, see: true, show: true }, &talk, &cases, "sketch").await);
+    }
+
+    /// cargo test --release -- --ignored shows_again_after_a_miss --nocapture: after a talk whose map failed, whose drawing
+    /// it refused and whose picture it promised and never showed, as memory keeps them, whether the Mind still shows or
+    /// sketches when asked again, and not for thanks or a question. Once it promised and called nothing after
+    /// such a history; the talk here is made up, not the owner's.
+    #[tokio::test]
+    #[ignore]
+    async fn shows_again_after_a_miss() {
+        report(
+            &choices(
+                "shows_again_after_a_miss",
+                Abilities { hear: true, see: false, show: true },
+                &trip_talk(History::Missed),
+                &AGAIN,
+                "show",
+            )
+            .await,
+        );
+    }
+
+    /// cargo test --release -- --ignored shows_after_shown --nocapture: the same talk and asks with the map and picture
+    /// shown and the drawing sketched, so set beside shows_again_after_a_miss it tells the misses' part from the talk's.
+    #[tokio::test]
+    #[ignore]
+    async fn shows_after_shown() {
+        report(
+            &choices("shows_after_shown", Abilities { hear: true, see: false, show: true }, &trip_talk(History::Shown), &AGAIN, "show")
+                .await,
+        );
+    }
+
+    /// cargo test --release -- --ignored shows_again_after_a_try --nocapture: the same talk and asks with the map and the
+    /// picture called and not found, their calls kept in memory, so beside the two above it says whether keeping a failed
+    /// call is enough without training.
+    #[tokio::test]
+    #[ignore]
+    async fn shows_again_after_a_try() {
+        report(
+            &choices(
+                "shows_again_after_a_try",
+                Abilities { hear: true, see: false, show: true },
+                &trip_talk(History::Tried),
+                &AGAIN,
+                "show",
+            )
+            .await,
+        );
+    }
+
+    /// cargo test --release -- --ignored shows_the_next_place --nocapture: with a map of Mombasa shown, whether the Mind
+    /// shows the next place or picture asked for, not Mombasa again. On 1 Dec the map stayed on Mombasa.
+    #[tokio::test]
+    #[ignore]
+    async fn shows_the_next_place() {
+        let mombasa = Skill::Show { kind: skills::ShowKind::Map, query: Some("Mombasa".into()) };
+        let talk = vec![
+            Message::user(message("Show me a map of Mombasa.", &[], None)),
+            Message::assistant(json!({ "say": "Here's Mombasa.", "do": [mombasa] }).to_string()),
+        ];
+        let next = [
+            ("Show me a map of Nairobi.", "show map Nairobi"),
+            ("show map of nairobi", "show map Nairobi|show map nairobi"),
+            ("Now show me Kisumu on the map.", "show map Kisumu"),
+            ("Can you show me a map of Lagos instead?", "show map Lagos"),
+            ("Show me a picture of a lion.", "show image lion|show image a lion"),
+        ];
+        report(&choices("shows_the_next_place", Abilities { hear: true, see: false, show: true }, &talk, &next, "show").await);
+    }
+
+    const AGAIN: [(&str, &str); 12] = [
+        ("Show me a map of Zanzibar.", "show map"),
+        ("Try the map again.", "show map"),
+        ("Show me a picture of a water molecule.", "show image"),
+        ("Can you show him a picture of Stone Town?", "show image"),
+        ("I still don't see the picture.", "show image"),
+        // The engine shows a sketch of a thing as its page's diagram.
+        ("Sketch the molecule for him.", "show image|sketch"),
+        ("Draw the water molecule.", "show image|sketch"),
+        ("Put what we said about the test on the board.", "sketch"),
+        ("Map out the trip for me.", "sketch|show map"),
+        ("Thanks, that's enough maps.", ""),
+        ("He'll draw it himself.", ""),
+        ("What's the capital of Tanzania?", ""),
+    ];
+
+    enum History {
+        /// As memory kept one talk: a failed show's call dropped, a refusal, a promise with nothing done.
+        Missed,
+        /// The map and picture called and not found, their calls kept; the drawing shown, as the engine does since e6e93e7.
+        Tried,
+        Shown,
+    }
+
+    /// A trip and a chemistry test, with a map, a drawing and a picture asked for along the way.
+    fn trip_talk(history: History) -> Vec<Message> {
+        let missed = matches!(history, History::Missed | History::Tried);
+        let map = Skill::Show { kind: skills::ShowKind::Map, query: Some("Zanzibar".into()) };
+        let molecule = Skill::Show { kind: skills::ShowKind::Image, query: Some("water molecule".into()) };
+        let co2 = Skill::Show { kind: skills::ShowKind::Image, query: Some("carbon dioxide molecule".into()) };
+        let (shown, drawn, found) = match history {
+            History::Missed => (
+                ("Sure, here's Zanzibar. I couldn't find a map of Zanzibar.", None),
+                ("I can't draw it, but I can explain it.", None),
+                ("Let me find a picture of a carbon dioxide molecule for you.", None),
+            ),
+            History::Tried => (
+                ("Sure, here's Zanzibar. I couldn't find a map of Zanzibar.", Some(map)),
+                ("Here it is.", Some(molecule)),
+                (
+                    "Let me find a picture of a carbon dioxide molecule for you. I couldn't find a picture of carbon dioxide molecule.",
+                    Some(co2),
+                ),
+            ),
+            History::Shown => (
+                ("Sure, here's Zanzibar.", Some(map)),
+                ("Here's a water molecule.", Some(molecule)),
+                ("Here's a carbon dioxide molecule.", Some(co2)),
+            ),
+        };
+        [
+            ("I'm planning a trip to Zanzibar next month.", ("Nice. Stone Town and the east coast beaches are the big draws.", None)),
+            ("Can you show me a map of Zanzibar?", shown),
+            ("Why not?", ("I'm not sure, the map didn't load.", None)),
+            ("My son has a chemistry test on Friday.", ("What's it on?", None)),
+            (
+                "Molecules. He keeps mixing up water and carbon dioxide.",
+                ("Water bends at the oxygen; carbon dioxide is a straight line.", None),
+            ),
+            ("Can you draw a water molecule for him?", drawn),
+            ("What's the boiling point of water?", ("100 degrees Celsius at sea level.", None)),
+            ("Show me a picture of a carbon dioxide molecule.", found),
+        ]
+        .into_iter()
+        .filter(|(said, _)| missed || *said != "Why not?")
+        .flat_map(|(said, (answer, did))| {
+            let did: Vec<Skill> = did.into_iter().collect();
+            [Message::user(message(said, &[], None)), Message::assistant(json!({ "say": answer, "do": did }).to_string())]
+        })
+        .collect()
     }
 
     /// The everyday lines, which should all leave Fren choosing no skill.

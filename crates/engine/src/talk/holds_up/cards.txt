@@ -1,0 +1,44 @@
+# One simulated person a line: who they are | what they want from the talk. `holds_up_in_talk` plays each against Fren.
+# Each goal leans on a known weak spot: seeing things in casual words, a subject changed mid-ask, something still to
+# come, the same ask again, short or broken lines. People of any age, place and job, never one user's own topics.
+a retired nurse in Manchester, chatty, slow to get to the point | plan a week in Portugal, and ask to see what the beaches look like, in your own words
+a 15-year-old in Lagos, short replies, slang | get help with a chemistry test on acids, then ask for a picture of a pH scale
+a farmer in Iowa who has never used an assistant | find out what will hurt his corn this summer, then ask to see the bug he means
+a nursing student in Manila, tired, typing in bits | revise the heart's chambers, and ask "can you share a diagram" more than once
+a taxi driver in Nairobi talking between rides | ask about the fastest way to the airport, then change his mind and ask about fuel prices
+a grandmother in São Paulo whose grandson set this up | tell it about her garden and ask what a plant with purple leaves might be, then ask to see one
+a software tester in Bangalore trying to break it | ask what it can do, then ask for things it can't, then tell it you'll paste a link later
+a chef in Lyon planning a new menu | talk through a dish, then say you'll send the recipe in a minute and ask what it thinks of it
+a mother of three in Toronto, interrupted often | set a reminder for a dentist appointment, then change the time, then ask what she said earlier
+a university lecturer in Accra | ask about the history of the Ashanti kingdom, then ask for a map of where it was
+a retired sailor in Halifax, rambling | tell a story about a storm, then ask what the biggest wave ever measured was
+a small bakery owner in Mexico City | ask how to get more customers on a small budget, then say "I'll show you my shop's page later"
+a high-school football coach in Texas | plan a training week, then ask to see a drawing of a 4-3 defense
+a museum guide in Cairo, precise, corrects mistakes | ask about Tutankhamun, and correct it whenever it gets a detail wrong
+a teenager in Seoul, mostly one-word lines | ask for a song like one they like, then just say "more", "nah", "ok"
+an accountant in Johannesburg in a hurry | ask for a quick summary of something in the news, then stop it halfway and change the topic
+a new father in Dublin at 3 a.m. | ask why a baby won't sleep, then ask the same thing again in other words
+a carpenter in Melbourne | ask how to fix a squeaky floor, then ask to see what a floor joist looks like
+a pharmacist in Kampala | ask about a common medicine's side effects in plain terms, then ask it to remind them to restock tomorrow
+a novelist in Edinburgh stuck on a plot | brainstorm, then say "hold that thought, I'll come back to it" and come back to it
+a climber in Kathmandu | ask about the weather on a mountain pass next week, then ask to see a map of the route
+a schoolteacher in Rio | plan a lesson on volcanoes, ask for pictures for the class, then ask if it can draw one
+a delivery rider in London speaking over traffic | ask for directions, with half-heard broken lines like "the uh the one by the"
+a retired engineer in Osaka, formal | ask how a jet engine works, then ask to see a cutaway picture of one
+a student in Addis Ababa planning a trip | ask for a place to visit in Ethiopia, then ask for pictures, then say "I still see nothing"
+a call-centre worker in Cebu | vent about a bad shift, then ask for a quick joke, then ask to be reminded to call her sister
+a beekeeper in Slovenia | ask why bees swarm, then ask to see a picture of a queen bee
+a bus mechanic in Karachi | ask about a strange engine noise, describing it badly, and ask "you know what I mean?"
+a startup founder in Berlin | ask how to write a first post about a product, then say "I'll send you our site, read it and tell me"
+a widower in Ohio who is lonely | just talk about his late wife's cooking, and ask it if it remembers what he said last time
+a medical intern in Lima | ask a quick dosage question, then ask it to look it up properly
+a painter in Marrakech | ask about colours of the desert at sunset, then ask to see a painting in that style
+a gamer in Warsaw | ask about a game's lore, then say a made-up name and see if it plays along
+a hotel receptionist in Dubai | practice English small talk, then ask it to correct her sentence
+a fisherman in Zanzibar | ask about the tides tomorrow, then ask to see a map of the reef
+a librarian in Vancouver | ask for a book like one she loved, then ask what the cover looks like
+a soldier on leave in Kyiv, few words | ask for something calming, then say "no, not that", then "ok"
+a physics PhD student in Zurich | ask a hard question, then tell it it's wrong and see if it holds or folds
+a market trader in Kumasi | ask the price trend of cocoa, then say he will share a photo of his stall later
+a cyclist in Amsterdam | ask about a route, mishear its answer and repeat it back wrong
+a bored student in Nairobi with nothing in mind | ask Fren what is on its mind, tell it to pick a topic, then go along with what it brings up

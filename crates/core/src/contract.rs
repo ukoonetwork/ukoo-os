@@ -12,12 +12,12 @@ use crate::steps;
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.47";
+pub const VERSION: &str = "v2.49";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
 /// The history holds two blocks of turns at most and drops a whole block at a time, so most replies
-/// start from a prompt Ollama has already read: sliding it a turn at a time cost a full reread, about 1.5 s.
+/// start from a prompt the Mind's server has already read: sliding it a turn at a time cost a full reread, about 1.5 s.
 pub const HISTORY_BLOCK: usize = 8;
 // About 2,300 tokens: the rest of the 4,096 is the rules, the newest message with its memories, and the reply.
 const HISTORY_CHARS: usize = 9_000;
@@ -35,7 +35,7 @@ pub const MODEL: &str = "qwen3:14b";
 pub const REPLY_IN: &str = "[reply in English]";
 /// Without a body some chance makes it sound less canned; with one, a stray skill would be a real movement.
 pub const CHAT_TEMPERATURE: f32 = 0.5;
-// The start of a reply, written by the engine so the Mind begins on its first word. Ollama's JSON format guard would
+// The start of a reply, written by the engine so the Mind begins on its first word. The JSON format guard would
 // start the reply over from "{", so these replies go without it; the contract is still checked after.
 pub const OPENING: &str = "{\"say\": \"";
 // Minds measured keeping the contract with no format guard; smaller ones broke most of their replies without it.
@@ -84,6 +84,8 @@ const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 // (steps.rs): cut from the words before step 1, a talk's plan, opened "Here's a plan:", was titled "Plan" (26 Nov).
 // v2.46: anyone can get one of it at its maker's website, ukoo.network, given when someone asks about it, Ukoo or how to
 // get or buy it: on 30 Nov it didn't know there was one, and asked how to get one, it said it wasn't for sale.
+// v2.48: a plan kept is laid out by the Mind in a request of its own, in the next pause, as a trip, a goal or steps
+// (layout.rs), so its document shows days, weeks and lists, not only a checklist.
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -405,7 +407,7 @@ pub fn cant_promise() -> String {
 }
 
 // Words that make the time worth knowing. Told it under every line, the Mind put it into 11 of 60 replies to small talk
-// ("Traffic at 3:20 pm is a nightmare."); the system prompt holds only the date, so Ollama can keep it all day.
+// ("Traffic at 3:20 pm is a nightmare."); the system prompt holds only the date, so the Mind's server can keep it all day.
 const ABOUT_TIME: &[&str] = &[
     "what time",
     "the time",
@@ -680,7 +682,7 @@ impl Contract {
         }
     }
 
-    /// The rules plus what is true right now. It changes once a day and when a rule is told, so Ollama can keep it
+    /// The rules plus what is true right now. It changes once a day and when a rule is told, so the Mind's server can keep it
     /// cached.
     pub fn system_prompt(&self, now: &Zoned, preferences: &[String], profile: &[String]) -> String {
         let skills = self.offered();
@@ -766,7 +768,7 @@ pub fn history_start(messages: &[Message]) -> usize {
 
 /// What the Mind reads of the conversation: from `history_start`, with Fren's newest list of steps in front once it has
 /// dropped out, so "what's step 3?" still finds it. The list counts against HISTORY_CHARS, and it stays the same from
-/// turn to turn, so Ollama still reads only what's new.
+/// turn to turn, so the Mind's server still reads only what's new.
 pub fn history(messages: &[Message]) -> Vec<Message> {
     let start = history_start(messages);
     match messages.iter().rposition(steps::lists_steps).filter(|&at| at < start) {

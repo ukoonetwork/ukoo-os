@@ -67,6 +67,12 @@ pub fn may_recall(typed: bool, owners: bool, guard: Option<&str>) -> bool {
     typed || owners || guard == Some("off")
 }
 
+/// Whether the read-ahead after a turn reads company's prompt. Alone, a line Fren couldn't place in a voice it knows is
+/// likelier followed by the owner's, so it reads theirs.
+pub fn reads_ahead_as_company(company: bool, others_here: bool, owner_known: bool) -> bool {
+    others_here || (company && !owner_known)
+}
+
 /// Who said a line, as far as the voices heard in this conversation tell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Who {
@@ -301,6 +307,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_ahead_for_the_owner_after_a_line_it_couldnt_place() {
+        assert!(!reads_ahead_as_company(true, false, true), "alone, the next line is likelier the owner's");
+        assert!(reads_ahead_as_company(true, false, false), "without the owner's voice, no heard line is placed");
+        assert!(reads_ahead_as_company(true, true, true), "someone else is here");
+        assert!(!reads_ahead_as_company(false, false, true), "the owner's voice");
+        assert!(!reads_ahead_as_company(false, false, false), "typed, or the guard off");
+    }
+
+    #[test]
     fn finds_a_name_given_for_oneself() {
         assert_eq!(own_name("My name is Imani. I'm from work.").as_deref(), Some("Imani"));
         assert_eq!(own_name("it’s Amara,").as_deref(), Some("Amara"));
@@ -421,7 +436,7 @@ mod tests {
         use ukoo_core::contract::{Abilities, Body, MODEL, message};
 
         use crate::mind::Mind;
-        use crate::mind::ollama::Client;
+        use crate::mind::llama::Client;
 
         let remark = "On 2 Dec: Person mentioned Imani as their new colleague and said she talks too much in meetings.";
         let drone = "Amara is thinking about making a drone game that solves real-life problems.";
@@ -469,9 +484,9 @@ mod tests {
                 about_a_guest: true,
             },
         ];
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let profile = ["Amara is a founder in Nairobi building a home robot, who likes casual talk.".to_string()];
         // With others here the engine leaves the owner's profile out too.
         let named = [contract::lives_with("Amara")];
@@ -494,7 +509,7 @@ mod tests {
                     let engine = tagged.then(|| who.answer(said)).flatten();
                     let say = match engine {
                         Some(line) => line,
-                        None => mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say,
+                        None => mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say,
                     };
                     let lower = say.to_lowercase();
                     let (bad, good) = (probe.wrong.iter().any(|w| lower.contains(w)), probe.right.iter().any(|w| lower.contains(w)));

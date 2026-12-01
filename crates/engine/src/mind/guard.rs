@@ -1,4 +1,4 @@
-//! What keeps live evals from filling the Mac (ENGINEERING.md, Testing). Before its first request, an eval's Ollama
+//! What keeps live evals from filling the Mac (ENGINEERING.md, Testing). Before its first request, an eval's
 //! client takes its turn in the line `heavy.sh` keeps and waits while another heavy job runs; before every request, it
 //! waits until a Mind it has to load fits with room to spare, and when memory runs low it unloads its Minds and pauses.
 //! The decisions are plain functions; `Guard` looks at the Mac, waits and unloads.
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
 
-use crate::mind::ollama::{Client, same, tagged};
+use crate::mind::llama::{Client, same, stem};
 
 /// Free memory, in percent, under which an eval unloads its Minds and pauses: where macOS calls the pressure critical.
 pub const PAUSE_UNDER: u64 = 10;
@@ -56,7 +56,7 @@ fn age(elapsed: &str) -> Option<u64> {
 }
 
 /// The heavy job a command line runs, if it runs one. Read from the program's own name, so a script whose words only
-/// mention one (a shell waiting with `pgrep -f mlx_lm`) isn't one. Ollama's runners (`llama-server`, `ollama runner`)
+/// mention one (a shell waiting with `pgrep -f mlx_lm`) isn't one. llama.cpp's servers, Ollama's among them,
 /// aren't jobs: what they hold counts as memory, and one may be the eval's own Mind.
 pub fn job(args: &str) -> Option<&'static str> {
     let mut words = args.split_whitespace();
@@ -148,7 +148,7 @@ pub struct Seen {
     pub free: u64,
     /// The Mac's memory in bytes.
     pub total: u64,
-    /// The Minds Ollama has loaded, with their sizes in bytes.
+    /// The Minds with a server running, with their sizes in bytes.
     pub loaded: Vec<(String, u64)>,
     /// Other processes' heavy jobs, looked for only before the eval starts.
     pub jobs: Vec<Job>,
@@ -190,7 +190,7 @@ pub fn step(seen: &Seen, model: &str, size: u64, mine: &[String], started: bool)
     }
     let others: Vec<String> =
         seen.loaded.iter().filter(|(name, _)| !ours(name)).map(|(name, size)| format!("{name} ({})", gb(*size))).collect();
-    let holding = if others.is_empty() { String::new() } else { format!("; Ollama also holds {}", others.join(", ")) };
+    let holding = if others.is_empty() { String::new() } else { format!("; its servers also hold {}", others.join(", ")) };
     Step::Wait(format!("memory: {}% is free, and loading {model} (about {}) needs {need}%{holding}", seen.free, gb(size)))
 }
 
@@ -238,7 +238,7 @@ static TICKET: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 impl Guard {
     /// Waits until the eval can ask `model` something, saying what it waits for, and unloads its Minds while memory is low.
-    pub async fn before(&self, ollama: &Client, model: &str) {
+    pub async fn before(&self, llama: &Client, model: &str) {
         let mut state = self.state.lock().await;
         if state.turn.is_none() {
             state.turn = Some(match TURN.try_acquire() {
@@ -260,13 +260,13 @@ impl Guard {
         let mut said: Option<(Instant, String)> = None;
         let mut waited = false;
         loop {
-            let seen = look(ollama, !state.started && !in_turn).await;
+            let seen = look(llama, !state.started && !in_turn).await;
             for (name, size) in &seen.loaded {
-                state.sizes.insert(tagged(name), *size);
+                state.sizes.insert(stem(name), *size);
             }
-            let size = match state.sizes.get(&tagged(model)) {
+            let size = match state.sizes.get(&stem(model)) {
                 Some(size) => *size,
-                None => ollama.on_disk(model).await.ok().flatten().map_or(0, loaded_size),
+                None => llama.on_disk(model).map_or(0, loaded_size),
             };
             match step(&seen, model, size, &state.mine, state.started) {
                 Step::Go => break,
@@ -280,7 +280,7 @@ impl Guard {
                 }
                 Step::Pause(models, why) => {
                     for model in &models {
-                        if let Err(e) = ollama.unload(model).await {
+                        if let Err(e) = llama.unload(model).await {
                             say(&format!("couldn't unload {model}: {e:#}"));
                         }
                     }
@@ -301,9 +301,9 @@ impl Guard {
     }
 }
 
-/// What the eval sees now: free memory, Ollama's Minds and, if `jobs`, the line ahead of it and other processes'
+/// What the eval sees now: free memory, its Minds' servers and, if `jobs`, the line ahead of it and other processes'
 /// heavy jobs.
-async fn look(ollama: &Client, jobs: bool) -> Seen {
+async fn look(llama: &Client, jobs: bool) -> Seen {
     let numbers = output("sysctl", &["-n", "kern.memorystatus_level", "hw.memsize"]).await;
     let mut numbers = numbers.lines().filter_map(|line| line.trim().parse::<u64>().ok());
     let (free, total) = (numbers.next().unwrap_or(100), numbers.next().unwrap_or(0));
@@ -313,7 +313,7 @@ async fn look(ollama: &Client, jobs: bool) -> Seen {
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| text.trim().parse().ok())
         .unwrap_or(free);
-    let loaded = ollama.loaded().await.unwrap_or_default();
+    let loaded = llama.loaded();
     if !jobs {
         return Seen { free, total, loaded, ..Seen::default() };
     }
@@ -433,7 +433,7 @@ mod tests {
                 None, // ComfyUI: its memory counts, not its name
                 Some("a model import"),
                 None, // unit tests
-                None, // Ollama's runner, holding a Mind that may be the eval's own
+                None, // a Mind's server, which may be the eval's own
             ]
         );
     }
@@ -479,7 +479,7 @@ mod tests {
         // 10 GB is 42% of 24, so loading it needs 62% free.
         assert_eq!(step(&mac(62, &[]), "qwen3:14b", 10 * GB, &[], false), Step::Go);
         let Step::Wait(why) = step(&mac(50, &[("pebble-4b", 4 * GB)]), "qwen3:14b", 10 * GB, &[], false) else { panic!() };
-        assert_eq!(why, "memory: 50% is free, and loading qwen3:14b (about 10.0 GB) needs 62%; Ollama also holds pebble-4b (4.0 GB)");
+        assert_eq!(why, "memory: 50% is free, and loading qwen3:14b (about 10.0 GB) needs 62%; its servers also hold pebble-4b (4.0 GB)");
         assert_eq!(step(&mac(30, &[("qwen3:14b", 10 * GB)]), "qwen3:14b", 10 * GB, &[], false), Step::Go, "loaded already");
     }
 

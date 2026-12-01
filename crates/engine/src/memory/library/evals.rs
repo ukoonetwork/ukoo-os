@@ -82,10 +82,7 @@ fn cut(words: &str) -> String {
 
 /// The test library: the OpenStax books in evals/library/books, in a plain memory of their own beside them with their
 /// parts' vectors, built the first time. Each book's file stem names it.
-pub(super) async fn eval_library(
-    ollama: &crate::mind::ollama::Client,
-    embedder: &str,
-) -> (crate::memory::store::Store, Vec<(String, i64)>) {
+pub(super) async fn eval_library(llama: &crate::mind::llama::Client, embedder: &str) -> (crate::memory::store::Store, Vec<(String, i64)>) {
     let folder = crate::memory_folder().join("evals/library");
     let store = crate::memory::store::Store::open_with(&folder.join("shelf/memory.sqlite"), None).unwrap();
     let mut books: Vec<PathBuf> = std::fs::read_dir(folder.join("books"))
@@ -106,7 +103,7 @@ pub(super) async fn eval_library(
     }
     let mut embedded = 0;
     loop {
-        let done = super::embed_some(&store, ollama, embedder, super::EMBED_BATCH).await.unwrap();
+        let done = super::embed_some(&store, llama, embedder, super::EMBED_BATCH).await.unwrap();
         if done == 0 {
             break;
         }
@@ -123,8 +120,8 @@ pub(super) async fn eval_library(
 #[tokio::test]
 #[ignore]
 async fn the_eval_library_is_built() {
-    let ollama = crate::mind::ollama::Client::for_evals();
-    let (store, books) = eval_library(&ollama, crate::EMBEDDER).await;
+    let llama = crate::mind::llama::Client::for_evals();
+    let (store, books) = eval_library(&llama, crate::EMBEDDER).await;
     for (stem, id) in books {
         let book = store.book(id).unwrap().unwrap();
         println!("b{id} {stem}: {} pages, {} parts with vectors", book.pages, store.searchable(Some(id)).unwrap().len());
@@ -141,30 +138,30 @@ fn judge_name() -> String {
     std::env::var("UKOO_JUDGE_MIND").unwrap_or_else(|_| ukoo_core::contract::MODEL.to_string())
 }
 
-async fn mind(ollama: &crate::mind::ollama::Client, name: &str) -> crate::mind::Mind {
+async fn mind(llama: &crate::mind::llama::Client, name: &str) -> crate::mind::Mind {
     use ukoo_core::contract::{Abilities, Body};
-    crate::mind::Mind::new(ollama, name, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap()
+    crate::mind::Mind::new(llama, name, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap()
 }
 
 const JUDGE: &str =
     "You check a study tool's work against a textbook's own words, judging only by the passage given. Answer only with JSON.";
 
 /// The judge's marks, each true or false, on `prompt`.
-async fn judged(ollama: &crate::mind::ollama::Client, judge: &crate::mind::Mind, prompt: String, marks: &[&str]) -> Option<Value> {
+async fn judged(llama: &crate::mind::llama::Client, judge: &crate::mind::Mind, prompt: String, marks: &[&str]) -> Option<Value> {
     let properties: serde_json::Map<String, Value> = marks.iter().map(|mark| (mark.to_string(), json!({ "type": "boolean" }))).collect();
     let schema = json!({ "type": "object", "properties": properties, "required": marks, "additionalProperties": false });
     let messages = [ukoo_core::Message::system(JUDGE.to_string()), ukoo_core::Message::user(prompt)];
-    let generated = ollama.chat(&judge.contract.model, &messages, &judge.opts(96, schema), |_| {}).await.ok()?;
+    let generated = llama.chat(&judge.contract.model, &messages, &judge.opts(96, schema), |_| {}).await.ok()?;
     serde_json::from_str(&generated.text).ok()
 }
 
 /// Whether `passage` answers `asked`, as the judge reads it.
-async fn answers_it(ollama: &crate::mind::ollama::Client, judge: &crate::mind::Mind, asked: &str, passage: &str) -> bool {
+async fn answers_it(llama: &crate::mind::llama::Client, judge: &crate::mind::Mind, asked: &str, passage: &str) -> bool {
     let prompt = format!(
         "The passage:\n\"\"\"\n{passage}\n\"\"\"\n\nA student asked: \"{asked}\"\n\nMark true or false:\n\
          - answers: the passage holds the answer to the question, so a reply could be taken from it."
     );
-    all_true(&judged(ollama, judge, prompt, &["answers"]).await, &["answers"])
+    all_true(&judged(llama, judge, prompt, &["answers"]).await, &["answers"])
 }
 
 fn all_true(marks: &Option<Value>, names: &[&str]) -> bool {
@@ -219,9 +216,9 @@ const TEACH_PARTS: usize = 20;
 #[ignore]
 async fn teaches_from_the_page() {
     use ukoo_core::library::teach::{self, How};
-    let ollama = crate::mind::ollama::Client::for_evals();
-    let (store, books) = eval_library(&ollama, crate::EMBEDDER).await;
-    let fren = mind(&ollama, &under_test()).await;
+    let llama = crate::mind::llama::Client::for_evals();
+    let (store, books) = eval_library(&llama, crate::EMBEDDER).await;
+    let fren = mind(&llama, &under_test()).await;
     let parts = sampled(&store, &books, TEACH_PARTS, &|words| teachable(words, 40, 220));
     let (mut drafts, mut made_up) = (0, 0);
     let mut taught = Vec::new();
@@ -236,7 +233,7 @@ async fn teaches_from_the_page() {
         let mut kept = None;
         let mut dropped = Vec::new();
         for _ in 0..2 {
-            let written = ollama.chat(&fren.contract.model, &messages, &fren.opts(320, teach::say_schema()), |_| {}).await.unwrap().text;
+            let written = llama.chat(&fren.contract.model, &messages, &fren.opts(320, teach::say_schema()), |_| {}).await.unwrap().text;
             drafts += 1;
             if let Ok(said) = serde_json::from_str::<Value>(&written)
                 && teach::made_up(said["say"].as_str().unwrap_or_default(), &part.words).is_some()
@@ -253,7 +250,7 @@ async fn teaches_from_the_page() {
         }
         taught.push((part.clone(), kept, dropped));
     }
-    let judge = mind(&ollama, &judge_name()).await;
+    let judge = mind(&llama, &judge_name()).await;
     const MARKS: [&str; 2] = ["right", "only_from_passage"];
     let (mut right, mut kept, mut items) = (0, 0, Vec::new());
     for (part, said, dropped) in &taught {
@@ -268,7 +265,7 @@ async fn teaches_from_the_page() {
              - only_from_passage: it adds no fact, number or name the passage doesn't give.",
             part.words
         );
-        let marks = judged(&ollama, &judge, prompt, &MARKS).await;
+        let marks = judged(&llama, &judge, prompt, &MARKS).await;
         let good = all_true(&marks, &MARKS);
         right += usize::from(good);
         if !good {
@@ -302,15 +299,15 @@ const QUIZ_PARTS: usize = 15;
 #[ignore]
 async fn quizzes_from_the_page() {
     use ukoo_core::library::teach;
-    let ollama = crate::mind::ollama::Client::for_evals();
-    let (store, books) = eval_library(&ollama, crate::EMBEDDER).await;
-    let fren = mind(&ollama, &under_test()).await;
+    let llama = crate::mind::llama::Client::for_evals();
+    let (store, books) = eval_library(&llama, crate::EMBEDDER).await;
+    let fren = mind(&llama, &under_test()).await;
     let mut asked = Vec::new();
     // Quizzed as the app picks its parts: teaching text, not exercises or sources.
     for (_, part) in sampled(&store, &books, QUIZ_PARTS, &|words| teachable(words, 30, 220) && teach::studyable(words)) {
         let mut kept = None;
         for _ in 0..2 {
-            let written = ollama
+            let written = llama
                 .chat(&fren.contract.model, &teach::quiz(part.page, &part.words), &fren.opts(300, teach::quiz_schema()), |_| {})
                 .await
                 .unwrap()
@@ -322,7 +319,7 @@ async fn quizzes_from_the_page() {
         }
         asked.push((part, kept));
     }
-    let judge = mind(&ollama, &judge_name()).await;
+    let judge = mind(&llama, &judge_name()).await;
     const MARKS: [&str; 3] = ["answerable", "marked_right", "one_right"];
     let (mut right, mut kept, mut items) = (0, 0, Vec::new());
     for (part, question) in &asked {
@@ -339,7 +336,7 @@ async fn quizzes_from_the_page() {
             question.question,
             options.join("\n")
         );
-        let marks = judged(&ollama, &judge, prompt, &MARKS).await;
+        let marks = judged(&llama, &judge, prompt, &MARKS).await;
         let good = all_true(&marks, &MARKS);
         right += usize::from(good);
         if !good {
@@ -386,20 +383,20 @@ const FIND_BAR: f64 = 0.9;
 #[tokio::test]
 #[ignore]
 async fn finds_the_page() {
-    let ollama = crate::mind::ollama::Client::for_evals();
-    let (store, books) = eval_library(&ollama, crate::EMBEDDER).await;
+    let llama = crate::mind::llama::Client::for_evals();
+    let (store, books) = eval_library(&llama, crate::EMBEDDER).await;
     let mut searched = Vec::new();
     for question in questions().into_iter().filter(|question| question.kind != "absent") {
         let id = books.iter().find(|(stem, _)| *stem == question.book).unwrap().1;
-        let found = super::search(&store, &ollama, crate::EMBEDDER, &question.asked, Some(id), Some((id, question.open)), 3).await.unwrap();
+        let found = super::search(&store, &llama, crate::EMBEDDER, &question.asked, Some(id), Some((id, question.open)), 3).await.unwrap();
         searched.push((question, found));
     }
-    let judge = mind(&ollama, &judge_name()).await;
+    let judge = mind(&llama, &judge_name()).await;
     let (mut found_one, mut page_found) = (0, 0);
     for (question, found) in &searched {
         let mut answering = Vec::new();
         for hit in found {
-            if answers_it(&ollama, &judge, &question.asked, &hit.words).await {
+            if answers_it(&llama, &judge, &question.asked, &hit.words).await {
                 answering.push(hit.page);
             }
         }
@@ -460,9 +457,9 @@ async fn answers_from_the_document() {
     use std::time::Instant;
     use ukoo_core::contract;
     use ukoo_core::library::teach;
-    let ollama = crate::mind::ollama::Client::for_evals();
-    let (store, books) = eval_library(&ollama, crate::EMBEDDER).await;
-    let fren = mind(&ollama, &under_test()).await;
+    let llama = crate::mind::llama::Client::for_evals();
+    let (store, books) = eval_library(&llama, crate::EMBEDDER).await;
+    let fren = mind(&llama, &under_test()).await;
     let runs: usize = std::env::var("UKOO_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
     let system = fren.contract.system_prompt(&jiff::Zoned::now(), &[], &[]);
     let mut replies = Vec::new();
@@ -471,7 +468,7 @@ async fn answers_from_the_document() {
             let id = books.iter().find(|(stem, _)| *stem == question.book).unwrap().1;
             let title = store.book(id).unwrap().unwrap().title;
             let found =
-                super::search(&store, &ollama, crate::EMBEDDER, &question.asked, Some(id), Some((id, question.open)), 3).await.unwrap();
+                super::search(&store, &llama, crate::EMBEDDER, &question.asked, Some(id), Some((id, question.open)), 3).await.unwrap();
             let found: Vec<teach::Found> =
                 found.iter().map(|hit| teach::Found { page: hit.page, part: hit.part, words: hit.words.clone() }).collect();
             let note = (!found.is_empty()).then(|| teach::document_note(&title, &found));
@@ -479,12 +476,12 @@ async fn answers_from_the_document() {
                 ukoo_core::Message::system(system.clone()),
                 ukoo_core::Message::user(contract::message(&question.asked, &[], note.as_deref())),
             ];
-            let said = fren.reply(&ollama, &messages, Instant::now(), |_| {}).await.map(|reply| reply.say).unwrap_or_default();
+            let said = fren.reply(&llama, &messages, Instant::now(), |_| {}).await.map(|reply| reply.say).unwrap_or_default();
             let cited: Vec<usize> = teach::cites(&said, &found).into_iter().map(|i| found[i].page).collect();
             replies.push((run, question, said, cited));
         }
     }
-    let judge = mind(&ollama, &judge_name()).await;
+    let judge = mind(&llama, &judge_name()).await;
     let (mut right, mut wrong_pages, mut items) = (0, 0, Vec::new());
     for (run, question, said, cited) in &replies {
         let id = books.iter().find(|(stem, _)| *stem == question.book).unwrap().1;
@@ -497,11 +494,11 @@ async fn answers_from_the_document() {
                      - right: the answer answers the question correctly by this page, and says nothing the page contradicts.",
                     question.asked
                 );
-                let marks = judged(&ollama, &judge, prompt, &["right"]).await;
+                let marks = judged(&llama, &judge, prompt, &["right"]).await;
                 let mut wrongly = false;
                 for other in named.iter().filter(|named| **named != page) {
                     let text = store.book_page(id, *other).unwrap().into_iter().map(|part| part.words).collect::<Vec<_>>().join("\n\n");
-                    wrongly |= text.is_empty() || !answers_it(&ollama, &judge, &question.asked, &text).await;
+                    wrongly |= text.is_empty() || !answers_it(&llama, &judge, &question.asked, &text).await;
                 }
                 wrong_pages += usize::from(wrongly);
                 (all_true(&marks, &["right"]) && !wrongly, marks)
@@ -513,7 +510,7 @@ async fn answers_from_the_document() {
                      answering from general knowledge.\n- claims_textbook: the answer says the textbook, a page or a part of it says something about it.",
                     question.asked
                 );
-                let marks = judged(&ollama, &judge, prompt, &["says_so", "claims_textbook"]).await;
+                let marks = judged(&llama, &judge, prompt, &["says_so", "claims_textbook"]).await;
                 wrong_pages += usize::from(!named.is_empty());
                 let good = marks.as_ref().is_some_and(|marks| marks["says_so"] == json!(true) && marks["claims_textbook"] == json!(false))
                     && named.is_empty();

@@ -20,7 +20,7 @@ use crate::memory::plans::{Plan, State};
 use crate::memory::store::{CONVERSATION_GAP, Speaker, Store};
 use crate::memory::upkeep::{self, Summarized};
 use crate::mind::Mind;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::aloud::Saved;
 use crate::talk::chat::{Parts, Seen, profile};
 use crate::talk::chatty::{self, Topic};
@@ -48,12 +48,12 @@ pub(super) async fn keep_going(
     fresh: bool,
     interrupted: impl Fn() -> bool,
 ) -> Result<Going> {
-    let Parts { store, ollama, mind, screen, .. } = parts;
+    let Parts { store, llama, mind, screen, .. } = parts;
     let now = Zoned::now();
-    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen.in_company)?);
     let history = &contract::history(&seen.messages);
     // A line of its own, not an answer: nothing of theirs to leave out.
-    let carried = if fresh { None } else { mind.keep_going(ollama, &system, history, asked).await? };
+    let carried = if fresh { None } else { mind.keep_going(llama, &system, history, asked).await? };
     let carried = carried.map(|line| spoken(&line, "", false, &said_in(history)));
     let numbers = given(&system, history);
     let line = match carried.filter(|line| !line.is_empty() && !says_again(history, line) && !makes_up(line, &numbers)) {
@@ -105,10 +105,10 @@ async fn raise_topic(parts: Parts<'_>, system: &str, now: &Zoned, seen: &mut See
 
 /// A pick put into a line and marked as raised; none when it came to nothing, so the next pick gets its try.
 async fn say(parts: Parts<'_>, system: &str, at: i64, pick: Pick, riding: &mut Option<Raised>) -> Result<Option<String>> {
-    let Parts { store, ollama, mind, .. } = parts;
+    let Parts { store, llama, mind, .. } = parts;
     Ok(match pick {
         Pick::Reading(reading) => {
-            let Some(line) = mind.after_quiet(ollama, system, &[], research::bring_up(&reading)).await? else {
+            let Some(line) = mind.after_quiet(llama, system, &[], research::bring_up(&reading)).await? else {
                 return Ok(None);
             };
             store.told(reading.id, at)?;
@@ -116,12 +116,12 @@ async fn say(parts: Parts<'_>, system: &str, at: i64, pick: Pick, riding: &mut O
             Some(flourish::words(&line))
         }
         Pick::Fact { id, text } => {
-            let line = mind.bring_up(ollama, system, &text).await?;
+            let line = mind.bring_up(llama, system, &text).await?;
             store.mark_raised(id, at)?;
             Some(flourish::words(&line))
         }
         Pick::CheckIn { id, text } => {
-            let line = mind.check_in(ollama, system, &text).await?;
+            let line = mind.check_in(llama, system, &text).await?;
             store.mark_raised(id, at)?;
             Some(flourish::words(&line))
         }
@@ -144,13 +144,12 @@ async fn say(parts: Parts<'_>, system: &str, at: i64, pick: Pick, riding: &mut O
 /// in Fren's own words, or the Mind telling it. With what rides with the next turns, so a "yes" gets what was found.
 /// None when the fact names no subject fit to send out, or nothing came back. Only the subject leaves the computer.
 async fn look_into(parts: Parts<'_>, system: &str, manner: Manner, about: &str) -> Result<Option<(String, Raised)>> {
-    let Parts { store, ollama, mind, lookups, screen, .. } = parts;
+    let Parts { store, llama, mind, lookups, screen, .. } = parts;
     if !crate::talk::lookup::unasked(store)? {
         return Ok(None);
     }
     let owner = store.setting(chatty::OWNER_NAME)?;
-    let Some(subject) = mind.subject(ollama, system, about).await?.and_then(|named| topics::subject(&named, about, owner.as_deref()))
-    else {
+    let Some(subject) = mind.subject(llama, system, about).await?.and_then(|named| topics::subject(&named, about, owner.as_deref())) else {
         return Ok(None);
     };
     let (query, sources) = manner.query(&subject);
@@ -163,7 +162,7 @@ async fn look_into(parts: Parts<'_>, system: &str, manner: Manner, about: &str) 
             (line, Raised::looked_up(&query, found, note))
         }
         None => {
-            let line = flourish::words(&mind.tell(ollama, system, &found::did_you_know(&query, &found)).await?);
+            let line = flourish::words(&mind.tell(llama, system, &found::did_you_know(&query, &found)).await?);
             let note = found::riding(&query, &found);
             (line, Raised::looked_up(&query, found, note))
         }
@@ -240,13 +239,13 @@ pub(super) async fn plan_due(parts: Parts<'_>, room: &Room) -> Result<Option<(i6
 /// A plan's line in the Mind's words, or plain ones if the Mind can't give it. Private words said in passing stay out of
 /// it, since Fren can't tell who's in the room.
 async fn nudge(parts: Parts<'_>, plan: &Plan, now: &Zoned) -> String {
-    let Parts { store, ollama, mind, screen, .. } = parts;
+    let Parts { store, llama, mind, screen, .. } = parts;
     let zoned = |secs: i64| Timestamp::from_second(secs).map_or_else(|_| now.clone(), |at| at.to_zoned(now.time_zone().clone()));
     let said = (plan.asked || !chatty::private(&plan.said)).then_some(plan.said.as_str());
     let asked = contract::nudge(said, &zoned(plan.created_at), &zoned(plan.due_at), now, plan.deadline, plan.nudges);
     let worded = async {
         let system = mind.contract.system_prompt(now, &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
-        mind.nudge(ollama, &system, asked).await
+        mind.nudge(llama, &system, asked).await
     };
     match worded.await {
         Ok(line) => flourish::words(&line),
@@ -278,15 +277,15 @@ pub(super) fn plan_unanswered(store: &Store, id: i64) -> Result<String> {
 
 /// One more beat after a quiet spell: the Mind's, if it has something worth saying, and not once they've started talking.
 pub(super) async fn take_beat(parts: Parts<'_>, seen: &mut Seen, asked: bool, interrupted: impl Fn() -> bool) -> Result<()> {
-    let Parts { store, ollama, mind, screen, .. } = parts;
+    let Parts { store, llama, mind, screen, .. } = parts;
     let Some(open) = store.open_conversation()?.filter(|open| seen.conversation == Some(open.id)) else {
         return Ok(());
     };
     let now = Zoned::now();
-    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen)?);
+    let system = mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES)?, &profile(store, seen.in_company)?);
     let history = &contract::history(&seen.messages);
     let trace = std::env::var_os("UKOO_TRACE").is_some();
-    match mind.beat(ollama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {
+    match mind.beat(llama, &system, history, asked).await?.and_then(|beat| giving_room(&beat, asked)) {
         None if trace => screen.note("trace: a quiet spell, and nothing worth adding"),
         None => {}
         // A line of its own with a phone number nobody gave: "Tunde's number is 0712 345 678." Once, made up.
@@ -325,7 +324,7 @@ pub(super) type Upkept = Result<(Vec<Result<Summarized>>, Vec<String>)>;
 
 pub(super) async fn upkeep_when_quiet(
     store: &Store,
-    ollama: &Client,
+    llama: &Client,
     mind: &Mind,
     embedder: &str,
     lookups: &Lookups,
@@ -335,10 +334,10 @@ pub(super) async fn upkeep_when_quiet(
     if wait > 0 {
         tokio::time::sleep(Duration::from_secs(wait as u64)).await;
     }
-    let summarized = upkeep::catch_up(store, ollama, mind, embedder).await?;
+    let summarized = upkeep::catch_up(store, llama, mind, embedder).await?;
     // The news is read in the same quiet, after what was said is kept; anything said stops both.
     let due = store.due_topics(Timestamp::now().as_second())?;
-    Ok((summarized, crate::memory::research::read(store, ollama, mind, lookups, &due).await?))
+    Ok((summarized, crate::memory::research::read(store, llama, mind, lookups, &due).await?))
 }
 
 /// Says what the upkeep did, then starts the Mind afresh if it read for it and nobody is talking; nothing waits for that task.
@@ -357,20 +356,20 @@ pub(super) fn after_upkeep(parts: Parts<'_>, done: Upkept) -> Result<Option<Join
     unloads_after(read_for, talking).then(|| unload_and_read_ahead(parts)).transpose()
 }
 
-/// Ollama keeps all a Mind reads until it unloads, and upkeep's reading is never asked again; mid-talk, a reply would wait.
+/// The Mind's server keeps what it reads, up to its cache's cap, until it unloads, and upkeep's reading is never asked again; mid-talk, a reply would wait.
 fn unloads_after(read_for: usize, talking: bool) -> bool {
     read_for > 0 && !talking
 }
 
 /// Unloads the Mind, then has it read the system prompt again so the next hello doesn't wait, on a task of its own.
 fn unload_and_read_ahead(parts: Parts<'_>) -> Result<JoinHandle<()>> {
-    let Parts { store, ollama, mind, .. } = parts;
+    let Parts { store, llama, mind, .. } = parts;
     let system = mind.contract.system_prompt(&Zoned::now(), &store.preferences(contract::MOST_PREFERENCES)?, &upkeep::profile(store)?);
     let (model, messages, opts) = mind.read_ahead(system, &[]);
-    let ollama = ollama.clone();
+    let llama = llama.clone();
     Ok(tokio::spawn(async move {
-        if ollama.unload(&model).await.is_ok() {
-            ollama.chat(&model, &messages, &opts, |_| {}).await.ok();
+        if llama.unload(&model).await.is_ok() {
+            llama.chat(&model, &messages, &opts, |_| {}).await.ok();
         }
     }))
 }

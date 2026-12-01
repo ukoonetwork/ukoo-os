@@ -6,7 +6,7 @@ pub mod plan;
 pub mod uninstall;
 
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
@@ -15,8 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::audio::keywords;
 use crate::body::eyes;
-use crate::mind::ollama::Client;
-use plan::{DOWNLOADS, Download, Found, Have, MINDS, MindFound, Part, With, size};
+use plan::{DOWNLOADS, Download, Found, Have, Part, With, size};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -51,31 +50,26 @@ impl Args {
 /// What `ukoo setup --check` exits with when something is missing.
 pub const NEEDS_SETUP: i32 = 2;
 
-const OLLAMA_STARTS_WITHIN: Duration = Duration::from_secs(60);
 // Long enough to answer macOS's question about the microphone.
 const MICROPHONE_WAIT: Duration = Duration::from_secs(30);
 const SHOW_EVERY: Duration = Duration::from_millis(250);
 
-pub async fn run(ollama: &Client, args: Args) -> Result<()> {
+pub async fn run(args: Args) -> Result<()> {
     let root = crate::ukoo_folder();
     std::fs::create_dir_all(&root)?;
-    // Its models are only counted once it's up.
-    #[cfg(windows)]
-    serve_ollama(ollama).await.ok();
     if let Some(stop) = machine_check()?.first() {
         bail!("{stop}");
     }
     // Quick, with no fingerprints: the app asks at every start.
     if args.check {
-        let installed = ollama.installed().await.unwrap_or_default();
-        if !voices_missing() && plan::can_talk(&installed) {
+        if !voices_missing() && !missing(Part::Mind) {
             return Ok(());
         }
         std::process::exit(NEEDS_SETUP);
     }
 
     let with = args.with();
-    get_parts(ollama, with, args.yes).await?;
+    get_parts(with, args.yes).await?;
     // The program runs its models: ONNX Runtime from beside it, and the end-of-turn model on it.
     tokio::task::spawn_blocking(|| crate::audio::turn::Turn::load(&crate::models_folder()))
         .await?
@@ -93,7 +87,7 @@ pub async fn run(ollama: &Client, args: Args) -> Result<()> {
 
 /// Gets what talking and `with` need that this computer lacks, after saying what and asking, unless `yes`. Whether it's
 /// all here afterwards.
-pub async fn get_parts(ollama: &Client, with: With, yes: bool) -> Result<bool> {
+pub async fn get_parts(with: With, yes: bool) -> Result<bool> {
     let root = crate::ukoo_folder();
     println!("Looking at what's here…");
     let found = {
@@ -101,10 +95,6 @@ pub async fn get_parts(ollama: &Client, with: With, yes: bool) -> Result<bool> {
         tokio::task::spawn_blocking(move || DOWNLOADS.iter().map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>())
             .await??
     };
-    let running = ollama.version().await.is_ok();
-    let app = ollama_app();
-    let installed = if running { ollama.installed().await? } else { Vec::new() };
-    let minds: Vec<_> = MINDS.iter().map(|mind| (mind, plan::mind_found(&installed, mind))).collect();
     let any_voice = crate::models_folder().join(keywords::ANY_VOICE);
     if !any_voice.is_file() {
         println!(
@@ -112,8 +102,8 @@ pub async fn get_parts(ollama: &Client, with: With, yes: bool) -> Result<bool> {
             any_voice.display()
         );
     }
-    let have = Have { ollama: running || app.is_some(), ffmpeg: runs(&eyes::ffmpeg(), "-version").await };
-    let plan = plan::plan(&found, &minds, have, with);
+    let have = Have { ffmpeg: runs(&eyes::ffmpeg(), "-version").await };
+    let plan = plan::plan(&found, have, with);
 
     if plan.is_empty() {
         println!("Everything Fren needs is here.");
@@ -121,9 +111,6 @@ pub async fn get_parts(ollama: &Client, with: With, yes: bool) -> Result<bool> {
         println!("Fren needs these, downloaded once and checked:");
         for line in plan.listing() {
             println!("  {line}");
-        }
-        if !running {
-            println!("Ollama isn't running, so its models are counted whole; it's asked what it has once it's up.");
         }
         let (need, free) = (plan.disk_needed(), free_disk(&root)?);
         println!("{} to download, {} of disk needed, {} free.", size(plan.to_download()), size(need), size(free));
@@ -133,15 +120,15 @@ pub async fn get_parts(ollama: &Client, with: With, yes: bool) -> Result<bool> {
             println!("Nothing was downloaded.");
             return Ok(false);
         }
-        get(&root, ollama, &plan, running, app).await?;
+        get(&root, &plan).await?;
     }
     Ok(true)
 }
 
-/// Gets everything `plan` lists, in order: the voice and Library models, the Mind, ffmpeg.
-async fn get(root: &Path, ollama: &Client, plan: &plan::Plan<'_>, running: bool, app: Option<PathBuf>) -> Result<()> {
+/// Gets everything `plan` lists, in order: the voice and Library models, llama.cpp and the Minds, sight, ffmpeg.
+async fn get(root: &Path, plan: &plan::Plan<'_>) -> Result<()> {
     let http = fetch::client()?;
-    for download in plan.downloads.iter().filter(|d| matches!(d.part, Part::Voice | Part::Library)) {
+    for download in plan.downloads.iter().filter(|d| d.part != Part::Camera) {
         if download.is_archive() {
             let archive = fetch::archive(root, download);
             if !archive.is_file() {
@@ -153,51 +140,6 @@ async fn get(root: &Path, ollama: &Client, plan: &plan::Plan<'_>, running: bool,
             fetch::fetch(&http, download, &root.join(download.to), shown(download.what)).await?;
         }
     }
-
-    if !running {
-        let app = match app {
-            Some(app) => app,
-            None => install_ollama(root, &http).await?,
-        };
-        start_ollama(ollama, &app).await?;
-    }
-    let installed = ollama.installed().await?;
-    for mind in &plan.minds {
-        if plan::mind_found(&installed, mind) == MindFound::Tested {
-            continue;
-        }
-        let mut show = shown(mind.name);
-        // Only the model's big files: its small ones would each print a line.
-        ollama
-            .pull(mind.from, |_, done, total| {
-                if total >= 1_000_000 {
-                    show(done, total);
-                }
-            })
-            .await?;
-        if mind.from != mind.name {
-            ollama.copy(mind.from, mind.name).await?;
-        }
-        if let MindFound::Other(digest) = plan::mind_found(&ollama.installed().await?, mind) {
-            let (then, now) = (&mind.digest[..12], &digest[..digest.len().min(12)]);
-            // Ukoo's own Minds are published under its account, so a changed one isn't the one this build was made
-            // for; ollama.com's own models change upstream now and then.
-            if mind.from.contains('/') {
-                for model in [mind.name, mind.from] {
-                    ollama.delete(model).await.ok();
-                }
-                bail!(
-                    "{} on ollama.com isn't the one this Ukoo was tested on ({then}… expected, {now}… found), so it's not kept",
-                    mind.from
-                );
-            }
-            println!(
-                "  {} on ollama.com has changed since Fren was tested on it ({then}… then, {now}… now): Fren may talk a little differently.",
-                mind.from
-            );
-        }
-    }
-
     if let Some(ffmpeg) = plan.downloads.iter().find(|d| d.part == Part::Camera) {
         install_ffmpeg(root, &http, ffmpeg).await?;
     }
@@ -213,143 +155,6 @@ fn machine_check() -> Result<Vec<String>> {
 #[cfg(windows)]
 fn machine_check() -> Result<Vec<String>> {
     Ok(plan::check_windows(std::env::consts::ARCH, crate::windows::memory()?.0))
-}
-
-/// Ollama's server where setup unpacks it on Windows, beside the rest of Ukoo.
-#[cfg(windows)]
-fn ollama_app() -> Option<PathBuf> {
-    Some(crate::ukoo_folder().join("ollama/ollama.exe")).filter(|program| program.is_file())
-}
-
-#[cfg(windows)]
-async fn install_ollama(root: &Path, http: &reqwest::Client) -> Result<PathBuf> {
-    let download = tool(Part::Ollama);
-    let zip = root.join(download.to);
-    if fetch::found(root, download)? != Found::InPlace {
-        fetch::fetch(http, download, &zip, shown(download.what)).await?;
-    }
-    let (unzipping, place) = (root.join("downloads/ollama"), root.join("ollama"));
-    std::fs::remove_dir_all(&unzipping).ok();
-    fetch::unzip(&zip, &unzipping).await?;
-    ensure!(unzipping.join("ollama.exe").is_file(), "the Ollama download held no ollama.exe");
-    std::fs::remove_dir_all(&place).ok();
-    std::fs::rename(&unzipping, &place)?;
-    std::fs::remove_file(&zip).ok();
-    println!("  Ollama is in {}.", place.display());
-    Ok(place.join("ollama.exe"))
-}
-
-/// Starts Ollama's server in the background, with no window of its own, and waits for it to answer.
-#[cfg(windows)]
-async fn start_ollama(ollama: &Client, program: &Path) -> Result<()> {
-    println!("  Starting Ollama…");
-    serve(program)?;
-    wait_for(ollama).await
-}
-
-/// Starts the Ollama server setup installed when nothing answers: Windows has no Ollama app keeping it running.
-#[cfg(windows)]
-pub async fn serve_ollama(ollama: &Client) -> Result<()> {
-    if ollama.version().await.is_ok() {
-        return Ok(());
-    }
-    let Some(program) = ollama_app() else { return Ok(()) };
-    serve(&program)?;
-    wait_for(ollama).await
-}
-
-#[cfg(windows)]
-fn serve(program: &Path) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    // A process of its own with no console window, so closing Fren's window doesn't stop the Mind.
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let log = std::fs::File::create(crate::ukoo_folder().join("ollama.log"))?;
-    std::process::Command::new(program)
-        .arg("serve")
-        .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-        .spawn()
-        .with_context(|| format!("starting {}", program.display()))?;
-    Ok(())
-}
-
-/// Stops the Ollama server setup installed, and the runners it started, so its folder can go: Windows won't delete a
-/// running program. PowerShell can tell each process's program, which the engine's own Windows calls can't.
-#[cfg(windows)]
-pub fn stop_ollama() -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let folder = format!("{}\\", crate::ukoo_folder().join("ollama").display()).replace('\'', "''");
-    let script = format!(
-        "Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith('{folder}', [StringComparison]::OrdinalIgnoreCase) }} | \
-         ForEach-Object {{ Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; \
-         Wait-Process -Id $_.Id -Timeout 10 -ErrorAction SilentlyContinue }}"
-    );
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .context("running PowerShell")?;
-    Ok(())
-}
-
-#[cfg(windows)]
-async fn wait_for(ollama: &Client) -> Result<()> {
-    let until = Instant::now() + OLLAMA_STARTS_WITHIN;
-    while Instant::now() < until {
-        if ollama.version().await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("Ollama didn't answer within a minute of starting; see {}", crate::ukoo_folder().join("ollama.log").display())
-}
-
-/// The Ollama app, where macOS keeps apps.
-#[cfg(not(windows))]
-fn ollama_app() -> Option<PathBuf> {
-    [PathBuf::from("/Applications"), home().join("Applications")].into_iter().map(|apps| apps.join("Ollama.app")).find(|app| app.is_dir())
-}
-
-/// Downloads the Ollama app into /Applications, or ~/Applications when that isn't the person's to write to.
-#[cfg(not(windows))]
-async fn install_ollama(root: &Path, http: &reqwest::Client) -> Result<PathBuf> {
-    let download = tool(Part::Ollama);
-    let zip = root.join(download.to);
-    if fetch::found(root, download)? != Found::InPlace {
-        fetch::fetch(http, download, &zip, shown(download.what)).await?;
-    }
-    let system = PathBuf::from("/Applications");
-    let apps = if writable(&system) { system } else { home().join("Applications") };
-    let unzipping = apps.join(".ukoo-unzipping");
-    std::fs::remove_dir_all(&unzipping).ok();
-    fetch::unzip(&zip, &unzipping).await?;
-    let app = apps.join("Ollama.app");
-    std::fs::rename(unzipping.join("Ollama.app"), &app).context("the Ollama download held no Ollama.app")?;
-    std::fs::remove_dir_all(&unzipping).ok();
-    std::fs::remove_file(&zip).ok();
-    println!("  Ollama is in {}.", apps.display());
-    Ok(app)
-}
-
-/// Opens the Ollama app in the background and waits for it to answer.
-#[cfg(not(windows))]
-async fn start_ollama(ollama: &Client, app: &Path) -> Result<()> {
-    println!("  Starting Ollama…");
-    let status = tokio::process::Command::new("/usr/bin/open").arg("-g").arg(app).status().await?;
-    ensure!(status.success(), "macOS couldn't open {}", app.display());
-    let until = Instant::now() + OLLAMA_STARTS_WITHIN;
-    while Instant::now() < until {
-        if ollama.version().await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("Ollama didn't answer within a minute of opening; open it yourself, then run `ukoo setup` again")
 }
 
 /// ffmpeg into ~/.ukoo/bin, where the engine looks before the PATH.
@@ -368,10 +173,6 @@ async fn install_ffmpeg(root: &Path, http: &reqwest::Client, download: &Download
     std::fs::remove_file(&zip).ok();
     ensure!(runs(&ffmpeg, "-version").await, "ffmpeg is in {} but doesn't run", ffmpeg.display());
     Ok(())
-}
-
-fn tool(part: Part) -> &'static Download {
-    DOWNLOADS.iter().find(|d| d.part == part).expect("the manifest has each tool")
 }
 
 async fn runs(program: &Path, arg: &str) -> bool {
@@ -460,21 +261,8 @@ fn free_disk(path: &Path) -> Result<u64> {
     Ok(stats.f_bsize as u64 * stats.f_bavail)
 }
 
-#[cfg(not(windows))]
-fn writable(folder: &Path) -> bool {
-    let probe = folder.join(format!(".ukoo-{}", std::process::id()));
-    let written = std::fs::write(&probe, b"").is_ok();
-    std::fs::remove_file(&probe).ok();
-    written
-}
-
-#[cfg(not(windows))]
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
-}
-
 /// Whether a model file of `part` is missing, by its name alone: quick enough to ask before a feature is used. Not for
-/// the programs setup unpacks and then deletes the download of (Ollama, ffmpeg).
+/// ffmpeg, whose download setup deletes once it's unpacked.
 pub fn missing(part: Part) -> bool {
     let root = crate::ukoo_folder();
     DOWNLOADS.iter().filter(|d| d.part == part).any(|d| !root.join(d.to).exists())

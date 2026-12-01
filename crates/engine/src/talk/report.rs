@@ -19,7 +19,7 @@ use crate::memory::docs::{Kept, ReportDoc};
 use crate::memory::research;
 use crate::memory::store::Speaker;
 use crate::mind::Mind;
-use crate::mind::ollama::{ChatOpts, Client};
+use crate::mind::llama::{ChatOpts, Client};
 use crate::talk::chat::{Parts, Seen};
 use crate::talk::reply::{read_ahead, say_line};
 use crate::talk::screen::Screen;
@@ -206,7 +206,7 @@ fn shares(one: &str, other: &str) -> bool {
 
 /// The quiet's work on the report that waits, once the talk has been quiet PAUSE seconds since `quiet_since`: what the
 /// web or Wikipedia has on it, read; then the report, written from that. Nothing else waits for it.
-pub(super) async fn when_quiet(lookups: &Lookups, ollama: &Client, mind: &Mind, screen: &Screen, quiet_since: i64, step: Step) -> Came {
+pub(super) async fn when_quiet(lookups: &Lookups, llama: &Client, mind: &Mind, screen: &Screen, quiet_since: i64, step: Step) -> Came {
     let wait = quiet_since + PAUSE - Timestamp::now().as_second();
     if wait > 0 {
         tokio::time::sleep(Duration::from_secs(wait as u64)).await;
@@ -221,7 +221,7 @@ pub(super) async fn when_quiet(lookups: &Lookups, ollama: &Client, mind: &Mind, 
         Step::Write { topic, said, query, read } => {
             screen.note(&format!("Writing the report from {} pages…", read.len()));
             screen.prompt();
-            Came::Written(write(ollama, mind, &topic, &said, &read, &query).await)
+            Came::Written(write(llama, mind, &topic, &said, &read, &query).await)
         }
     }
 }
@@ -251,17 +251,10 @@ async fn read(lookups: &Lookups, query: &str) -> Result<Vec<Read>> {
 
 /// The report on `topic` from the pages read, in one call to the Mind that's talking, held to the pages by
 /// `report::checked`; none when too little of it held.
-pub(super) async fn write(
-    ollama: &Client,
-    mind: &Mind,
-    topic: &str,
-    said: &[String],
-    read: &[Read],
-    query: &str,
-) -> Result<Option<Report>> {
+pub(super) async fn write(llama: &Client, mind: &Mind, topic: &str, said: &[String], read: &[Read], query: &str) -> Result<Option<Report>> {
     let messages = [Message::system(report::WRITING.to_string()), Message::user(report::to_write(topic, said, read))];
     let opts = ChatOpts { temperature: report::TEMPERATURE, ..mind.opts(report::TOKENS, report::schema(read.len())) };
-    let written = ollama.chat(&mind.contract.model, &messages, &opts, |_| {}).await?;
+    let written = llama.chat(&mind.contract.model, &messages, &opts, |_| {}).await?;
     Ok(report::checked(&written.text, topic, read, query))
 }
 

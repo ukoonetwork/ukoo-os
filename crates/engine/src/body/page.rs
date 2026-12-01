@@ -111,6 +111,13 @@ pub enum FromPage {
         doc: i64,
         step: usize,
     },
+    /// An item of a plan's list, numbered from 1 as its card gives them, ticked off, or back on when not `done`.
+    TickItem {
+        doc: i64,
+        list: usize,
+        item: usize,
+        done: bool,
+    },
     Settings,
     Set(Setting),
     ForgetSpeech,
@@ -205,6 +212,7 @@ impl Replay {
             ToClient::Hello { .. }
             | ToClient::Pose(_)
             | ToClient::Docs { .. }
+            | ToClient::Studied { .. }
             | ToClient::Settings { .. }
             | ToClient::Words { .. }
             | ToClient::Library { .. }
@@ -216,8 +224,13 @@ impl Replay {
             | ToClient::MemoryLinks { .. }
             | ToClient::Conversation { .. }
             | ToClient::Recalled { .. } => {}
-            // Live words and read-along only make sense as they happen.
-            ToClient::Hearing { .. } | ToClient::Saying { .. } | ToClient::At { .. } => {}
+            // Live words, read-along and a document opened or closed by Fren only make sense as they happen: a page opened
+            // later has no `book` or `page` to show.
+            ToClient::Hearing { .. }
+            | ToClient::Saying { .. }
+            | ToClient::At { .. }
+            | ToClient::OpenBook { .. }
+            | ToClient::CloseBook { .. } => {}
         }
         if self.log.len() > REPLAYED {
             self.log.drain(..self.log.len() - REPLAYED);
@@ -303,6 +316,12 @@ impl Page {
         let text = json(&event);
         self.replay.lock().unwrap().keep(&event);
         self.events.send(text).ok();
+    }
+
+    /// What the page is sent from here on, as an open page reads it.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> broadcast::Receiver<String> {
+        self.events.subscribe()
     }
 }
 
@@ -528,6 +547,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Done { doc, step, part } => FromPage::Tick { doc, step, part, done: true },
                         FromClient::Undone { doc, step, part } => FromPage::Tick { doc, step, part, done: false },
                         FromClient::Expand { doc, step } => FromPage::Expand { doc, step },
+                        FromClient::Tick { doc, list, item, done } => FromPage::TickItem { doc, list, item, done },
                         FromClient::Settings => FromPage::Settings,
                         FromClient::Set(setting) => FromPage::Set(setting),
                         FromClient::Forget { what: Forgets::Speech } => FromPage::ForgetSpeech,
@@ -540,6 +560,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         | FromClient::Mark { .. }
                         | FromClient::Unmark { .. }
                         | FromClient::File { .. }
+                        | FromClient::RenameBook { .. }
                         | FromClient::RemoveBook { .. }
                         | FromClient::Study { .. }
                         | FromClient::Answer { .. }
@@ -697,6 +718,7 @@ mod tests {
             ToClient::Show(_) => "show",
             ToClient::Pose(_) => "pose",
             ToClient::Hide => "hide",
+            ToClient::Studied { .. } => "studied",
             ToClient::Docs { .. } => "docs",
             ToClient::Settings { .. } => "settings",
             ToClient::Words { .. } => "words",
@@ -704,6 +726,8 @@ mod tests {
             ToClient::Book { .. } => "book",
             ToClient::Page { .. } => "page",
             ToClient::At { .. } => "at",
+            ToClient::OpenBook { .. } => "open_book",
+            ToClient::CloseBook { .. } => "close_book",
             ToClient::FromPage { .. } => "from_page",
             ToClient::Found { .. } => "found",
             ToClient::Memory { .. } => "memory",
@@ -749,6 +773,7 @@ mod tests {
             ToClient::Show(card),
             ToClient::Pose(Pose { x: 0.0, y: 0.0, yaw: 0.0 }),
             ToClient::Hide,
+            ToClient::Studied { book: 0, kind: String::new(), pages: [0, 0], right: 0, of: 0, missed: Vec::new() },
             ToClient::Docs { docs: Vec::new() },
             ToClient::Settings {
                 keep_speech: true,
@@ -771,6 +796,8 @@ mod tests {
             },
             ToClient::Page { book: 0, page: 0, heading: String::new(), picture: None, parts: Vec::new(), marks: Vec::new() },
             ToClient::At { book: 0, page: 0, part: 0, mode: ukoo_protocol::Mode::Read, upto: None, ms: None },
+            ToClient::OpenBook { book: 0 },
+            ToClient::CloseBook { book: 0 },
             ToClient::FromPage { book: 0, cites: Vec::new() },
             ToClient::Found { text: String::new(), hits: Vec::new() },
             ToClient::Memory {

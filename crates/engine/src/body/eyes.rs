@@ -13,18 +13,14 @@ use ukoo_core::contract::NAME;
 use ukoo_protocol::{Card, Shows};
 
 use crate::memory::store::Store;
-use crate::mind::ollama::{ChatOpts, Client};
+use crate::mind::llama::{ChatOpts, Client};
 
 /// Chosen 4 Nov: with Whisper loaded, the 4b pushed the Mind out of memory and a look took 20 s; this fits beside both.
 pub const MODEL: &str = "qwen3-vl:2b-instruct";
 const SETTING: &str = "sight";
-// Loaded at the first look and gone after five idle minutes, so its 1.8 GB isn't held all day.
-const KEEP_ALIVE: &str = "5m";
 // Greedy notes looped ("a black rock" fifteen times) up to the length cap; this stopped it in every bench photo.
 const REPEAT_PENALTY: f32 = 1.15;
 const NOTE_TOKENS: i32 = 96;
-// The photo is about 1,100 tokens and the prompt and note 200 more; a smaller context leaves more room beside the Mind.
-const NUM_CTX: u32 = 2048;
 // The camera's first second comes out dark while its exposure settles.
 const SETTLED: &str = "select=gte(n\\,30)";
 const PHOTO_WAIT: Duration = Duration::from_secs(10);
@@ -56,7 +52,7 @@ pub fn switch(store: &Store, on: bool) -> Result<()> {
 }
 
 /// `ukoo sight`: turns sight on or off, or says which it is.
-pub async fn command(store: &Store, ollama: &Client, change: Option<Change>) -> Result<()> {
+pub async fn command(store: &Store, llama: &Client, change: Option<Change>) -> Result<()> {
     match change {
         Some(Change::On) => {
             switch(store, true)?;
@@ -64,7 +60,7 @@ pub async fn command(store: &Store, ollama: &Client, change: Option<Change>) -> 
                 "Sight on, from the next `ukoo talk`. Asked about what's around, {NAME} takes one photo with the camera and \
                  {MODEL} describes it; the photo isn't kept. It can't look while a body is connected."
             );
-            if let Err(e) = ollama.capabilities(MODEL).await {
+            if let Err(e) = llama.has(MODEL) {
                 println!("{e:#}");
             }
         }
@@ -104,22 +100,21 @@ impl Eyes {
     }
 
     /// Takes a photo and puts it into words, what answers `asked` first; the photo comes back too, as a card.
-    pub async fn look(&self, ollama: &Client, asked: &str) -> Result<(Look, Card)> {
+    pub async fn look(&self, llama: &Client, asked: &str) -> Result<(Look, Card)> {
         let started = Instant::now();
         let photo = self.photo().await?;
         let photo_took = started.elapsed();
         let image = base64::engine::general_purpose::STANDARD.encode(photo);
         let card = card(&image);
         let opts = ChatOpts {
-            num_ctx: NUM_CTX,
             num_predict: NOTE_TOKENS,
             think: None,
             format: None,
             temperature: 0.0,
             repeat_penalty: Some(REPEAT_PENALTY),
-            keep_alive: Some(crate::mind::budget::Budget::here().sight_keep_alive(KEEP_ALIVE)),
+            unload_after: crate::mind::budget::Budget::here().sight_unloads_after_a_look(),
         };
-        let generated = ollama.chat(&self.model, &[Message::showing(note_prompt(asked), image)], &opts, |_| {}).await?;
+        let generated = llama.chat(&self.model, &[Message::showing(note_prompt(asked), image)], &opts, |_| {}).await?;
         let note = without_skin(generated.text.trim());
         if note.is_empty() {
             bail!("{} described nothing", self.model);
@@ -257,10 +252,10 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn describes_a_photo() {
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let eyes = Eyes::new(MODEL, Some(PathBuf::from(std::env::var("UKOO_PHOTO").expect("UKOO_PHOTO: a photo"))));
         for asked in ["What do you see?", "What am I holding?", "What colour is my shirt?"] {
-            let (look, _) = eyes.look(&ollama, asked).await.unwrap();
+            let (look, _) = eyes.look(&llama, asked).await.unwrap();
             println!("{asked} ({:.1} s): {}", look.note_took.as_secs_f64(), look.note);
         }
     }

@@ -17,7 +17,7 @@ use ukoo_core::skills;
 use crate::body::show::Lookups;
 use crate::body::web::{self, Service, Web};
 use crate::memory::store::Store;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::mind::{Mind, pick};
 
 const CHOICE_TOKENS: i32 = 16;
@@ -220,10 +220,10 @@ pub fn heard(store: &Store, said: &str, riding: Option<&Raised>, at: i64) -> Res
 
 /// Reads the news on `topics`: for each, the Mind chooses the story most worth telling, reads it, and keeps a note.
 /// Says what came of each, for the screen; a topic that failed is tried again at the next quiet spell.
-pub async fn read(store: &Store, ollama: &Client, mind: &Mind, lookups: &Lookups, topics: &[Followed]) -> Result<Vec<String>> {
+pub async fn read(store: &Store, llama: &Client, mind: &Mind, lookups: &Lookups, topics: &[Followed]) -> Result<Vec<String>> {
     let mut done = Vec::new();
     for topic in topics {
-        done.push(match read_topic(store, ollama, mind, lookups, topic).await {
+        done.push(match read_topic(store, llama, mind, lookups, topic).await {
             Ok(Some(story)) => format!("Read about {}: \"{}\" ({}).", topic.words, story.title, story.source),
             Ok(None) => format!("Nothing new worth telling on {}.", topic.words),
             Err(e) => format!("Couldn't read the news on {}: {e:#}", topic.words),
@@ -233,7 +233,7 @@ pub async fn read(store: &Store, ollama: &Client, mind: &Mind, lookups: &Lookups
 }
 
 /// One topic's news: the story chosen, read and noted, or none when nothing new was worth it.
-async fn read_topic(store: &Store, ollama: &Client, mind: &Mind, lookups: &Lookups, topic: &Followed) -> Result<Option<Story>> {
+async fn read_topic(store: &Store, llama: &Client, mind: &Mind, lookups: &Lookups, topic: &Followed) -> Result<Option<Story>> {
     let mut stories = Vec::new();
     for story in search(lookups, &topic.words).await? {
         if stories.len() < research::MOST_STORIES && !store.knows(&story.link)? {
@@ -242,12 +242,12 @@ async fn read_topic(store: &Store, ollama: &Client, mind: &Mind, lookups: &Looku
     }
     let chosen = match stories.is_empty() {
         true => None,
-        false => choose(ollama, mind, topic, &stories).await?.map(|i| stories.swap_remove(i)),
+        false => choose(llama, mind, topic, &stories).await?.map(|i| stories.swap_remove(i)),
     };
     let now = Timestamp::now().as_second();
     if let Some(story) = &chosen {
         let text = article(lookups, &story.link).await.filter(|text| text.len() >= research::ENOUGH_TEXT);
-        let note = write_note(ollama, mind, story, text.as_deref().unwrap_or(&story.summary)).await?;
+        let note = write_note(llama, mind, story, text.as_deref().unwrap_or(&story.summary)).await?;
         store.keep_reading(topic.id, story, &note, now)?;
     }
     store.read_topic_at(topic.id, now)?;
@@ -278,25 +278,25 @@ pub(crate) async fn article(lookups: &Lookups, link: &str) -> Option<String> {
 }
 
 /// Which story the Mind would tell, from 0; none when none is worth it.
-async fn choose(ollama: &Client, mind: &Mind, topic: &Followed, stories: &[Story]) -> Result<Option<usize>> {
+async fn choose(llama: &Client, mind: &Mind, topic: &Followed, stories: &[Story]) -> Result<Option<usize>> {
     #[derive(Deserialize)]
     struct Choice {
         story: usize,
     }
     let messages = [Message::system(research::choosing()), Message::user(research::stories_to_choose(&topic.words, &topic.why, stories))];
     let generated =
-        ollama.chat(&mind.contract.model, &messages, &mind.opts(CHOICE_TOKENS, research::choice_schema(stories.len())), |_| {}).await?;
+        llama.chat(&mind.contract.model, &messages, &mind.opts(CHOICE_TOKENS, research::choice_schema(stories.len())), |_| {}).await?;
     let choice: Choice = serde_json::from_str(skills::first_value(&generated.text)).context("the Mind's choice wasn't JSON")?;
     Ok(choice.story.checked_sub(1).filter(|i| *i < stories.len()))
 }
 
-async fn write_note(ollama: &Client, mind: &Mind, story: &Story, text: &str) -> Result<String> {
+async fn write_note(llama: &Client, mind: &Mind, story: &Story, text: &str) -> Result<String> {
     #[derive(Deserialize)]
     struct Note {
         note: String,
     }
     let messages = [Message::system(research::noting()), Message::user(research::article_to_note(story, &day(story), text))];
-    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NOTE_TOKENS, research::note_schema()), |_| {}).await?;
+    let generated = llama.chat(&mind.contract.model, &messages, &mind.opts(NOTE_TOKENS, research::note_schema()), |_| {}).await?;
     let note: Note = serde_json::from_str(skills::first_value(&generated.text)).context("the Mind's note wasn't JSON")?;
     match note.note.trim() {
         "" => bail!("the Mind left the note empty"),
@@ -318,12 +318,12 @@ pub enum Command {
     Follow { words: Vec<String> },
     /// Stop following a topic
     Drop { words: Vec<String> },
-    /// Read the news on every topic now, without waiting for a quiet spell. Needs Ollama
+    /// Read the news on every topic now, without waiting for a quiet spell. Needs the Mind
     Now,
 }
 
 /// `ukoo research`: the topics followed and what was read, or a change to them.
-pub async fn command(store: &Store, ollama: &Client, change: Option<Command>) -> Result<()> {
+pub async fn command(store: &Store, llama: &Client, change: Option<Command>) -> Result<()> {
     let at = Timestamp::now().as_second();
     match change {
         None => list(store),
@@ -344,13 +344,9 @@ pub async fn command(store: &Store, ollama: &Client, change: Option<Command>) ->
             Ok(())
         }
         Some(Command::Now) => {
-            let (model, fallback) = pick::starting(pick::DEFAULT, &ollama.installed().await?);
-            if let Some(why) = fallback {
-                println!("{why}");
-            }
-            let mind = Mind::new(ollama, &model, Body::Nothing, Abilities::default()).await?;
+            let mind = Mind::new(llama, pick::DEFAULT, Body::Nothing, Abilities::default()).await?;
             let web = Web::from_keychain(&Service::order(web::first(store)?))?;
-            for line in read(store, ollama, &mind, &Lookups::new()?.with_web(web), &store.followed()?).await? {
+            for line in read(store, llama, &mind, &Lookups::new()?.with_web(web), &store.followed()?).await? {
                 println!("{line}");
             }
             Ok(())
@@ -492,8 +488,8 @@ mod tests {
     #[ignore]
     async fn reads_and_tells_the_news() {
         let web = Web::from_keychain(&Service::order(Service::Exa)).unwrap();
-        let (store, ollama, lookups) = (Store::in_memory().unwrap(), Client::for_evals(), Lookups::new().unwrap().with_web(web));
-        let mind = Mind::new(&ollama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities::default()).await.unwrap();
+        let (store, llama, lookups) = (Store::in_memory().unwrap(), Client::for_evals(), Lookups::new().unwrap().with_web(web));
+        let mind = Mind::new(&llama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities::default()).await.unwrap();
         for words in ["solid-state batteries", "cricket", "vertical farming"] {
             store.follow(words, "", 0).unwrap();
         }
@@ -501,7 +497,7 @@ mod tests {
         for topic in store.followed().unwrap() {
             let started = Instant::now();
             let stories: Vec<Story> = search(&lookups, &topic.words).await.unwrap().into_iter().take(research::MOST_STORIES).collect();
-            let Some(i) = choose(&ollama, &mind, &topic, &stories).await.unwrap() else {
+            let Some(i) = choose(&llama, &mind, &topic, &stories).await.unwrap() else {
                 println!("\n{}: {} stories, none chosen", topic.words, stories.len());
                 continue;
             };
@@ -509,7 +505,7 @@ mod tests {
             let story = &stories[i];
             let page = article(&lookups, &story.link).await.filter(|text| text.len() >= research::ENOUGH_TEXT);
             let read = page.clone().unwrap_or_else(|| story.summary.clone());
-            let note = write_note(&ollama, &mind, story, &read).await.unwrap();
+            let note = write_note(&llama, &mind, story, &read).await.unwrap();
             store.keep_reading(topic.id, story, &note, Timestamp::now().as_second()).unwrap();
             // What the Mind read: the article, and the line above it with the source, the day and the title.
             let missing = unfounded(&note, &format!("{} {} {} {read}", story.title, story.source, day(story)));
@@ -534,13 +530,13 @@ mod tests {
         for reading in store.untold(Timestamp::now().as_second(), 5).unwrap() {
             println!("\n[{}] {}", reading.topic, reading.title);
             for _ in 0..3 {
-                let line = mind.after_quiet(&ollama, &system, &[], research::bring_up(&reading)).await.unwrap().unwrap_or_default();
+                let line = mind.after_quiet(&llama, &system, &[], research::bring_up(&reading)).await.unwrap().unwrap_or_default();
                 long += usize::from(line.split_whitespace().count() > 45);
                 println!("  line:   {line}");
             }
             let hello =
                 contract::message("Hi Fren.", &[], Some(&crate::mind::opening(&crate::talk::chatty::Topic::Reading(reading.clone()))));
-            let opened = mind.after_quiet(&ollama, &system, &[], hello).await.unwrap().unwrap_or_default();
+            let opened = mind.after_quiet(&llama, &system, &[], hello).await.unwrap().unwrap_or_default();
             println!("  hello:  {opened}");
             let history = [Message::assistant(serde_json::json!({ "say": opened, "do": [] }).to_string())];
             // As a turn now answers it (contract v2.29): the story's page read on, or what rides when it won't open.
@@ -550,7 +546,7 @@ mod tests {
                 None => format!("{}\n{}", raised.this_turn().unwrap_or_default(), ukoo_core::lookup::read_on_failed(&reading.topic)),
             };
             let more = contract::message("Tell me more about that.", &[], Some(&note));
-            println!("  more:   {}", mind.after_quiet(&ollama, &system, &history, more).await.unwrap().unwrap_or_default());
+            println!("  more:   {}", mind.after_quiet(&llama, &system, &history, more).await.unwrap().unwrap_or_default());
         }
         println!(
             "\n{} of about {specifics} names and numbers not in what it read: {unfounded_all:?}; lines over 45 words: {long}",
@@ -564,8 +560,8 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn says_what_it_follows() {
-        let (store, ollama) = (Store::in_memory().unwrap(), Client::for_evals());
-        let mind = Mind::new(&ollama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities::default()).await.unwrap();
+        let (store, llama) = (Store::in_memory().unwrap(), Client::for_evals());
+        let mind = Mind::new(&llama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities::default()).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let lines = [
             ("Fren, keep me posted on solid-state batteries.", "solid-state batteries"),
@@ -578,7 +574,7 @@ mod tests {
             let note = heard(&store, said, None, 0).unwrap().expect("the engine hears it").note;
             for _ in 0..3 {
                 let reply =
-                    mind.after_quiet(&ollama, &system, &[], contract::message(said, &[], Some(&note))).await.unwrap().unwrap_or_default();
+                    mind.after_quiet(&llama, &system, &[], contract::message(said, &[], Some(&note))).await.unwrap().unwrap_or_default();
                 let says = reply.to_lowercase().replace('-', " ").contains(&topic.replace('-', " "));
                 named += usize::from(says);
                 // Asked only to follow it, any name or number it brings is news it hasn't read.

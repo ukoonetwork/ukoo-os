@@ -236,9 +236,9 @@ impl FirstMeeting {
 
     fn goodbye(&self) -> String {
         let camera = if self.sight_later { " The camera works from the next time you start me." } else { "" };
-        // Said once, at the start: what leaves the computer, and where to stop it.
-        const LOOKUPS: &str = " When a question needs it, I look things up on the web: only the words I search for leave this \
-                               computer, and Settings can turn that off.";
+        // Said once, at the start: what leaves the computer, and where to change it.
+        const LOOKUPS: &str = " When you ask, I look things up on the web: only the words I search for leave this \
+                               computer. Settings can let me look things up without asking.";
         let wake = if self.hears { format!(" Say \"{CALL}\" to wake me, and \"stop\" to cut me off.") } else { String::new() };
         format!("Thanks, that's everything.{wake}{camera}{LOOKUPS}")
     }
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(meeting.heard("Hmm."), Some(vec![Change::KeepSpeech(false)]), "unclear twice is a no");
         assert!(line(&meeting).starts_with("Want me"), "{}", line(&meeting));
         assert_eq!(meeting.heard("Yes."), Some(vec![Change::Sight(true)]));
-        assert!(line(&meeting).contains("to cut me off. The camera works from the next time you start me. When a question needs it"));
+        assert!(line(&meeting).contains("to cut me off. The camera works from the next time you start me. When you ask, I look things up"));
     }
 
     #[test]

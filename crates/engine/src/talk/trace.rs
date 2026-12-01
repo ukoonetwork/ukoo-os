@@ -1,5 +1,6 @@
 //! With UKOO_TRACE set, one line of JSON per turn in `evals/sessions/<started>.jsonl` beside the memory: how long each
-//! part took, which Mind answered, which memories were recalled (by id, never their text) and which skills were chosen.
+//! part took, which Mind answered, which memories were recalled (by id, never their text), which skills were chosen and
+//! which slips the engine caught and put right (by kind: "unkept_showing", "denied").
 //! The memory seals every file it keeps and this one isn't, so it's developer data like the eval results, off unless
 //! asked for.
 

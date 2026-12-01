@@ -9,7 +9,7 @@ use ukoo_core::contract::{Abilities, Body, message};
 use ukoo_core::corrections;
 
 use crate::mind::Mind;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::chatty;
 
 struct Case {
@@ -92,9 +92,9 @@ async fn redoes_a_corrected_ask() {
             misheard: "root",
         },
     ];
-    let ollama = Client::for_evals();
+    let llama = Client::for_evals();
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
-    let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+    let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
     let (mut answered, mut knew, mut misheard) = ([0, 0], [0, 0], [0, 0]);
     for case in &cases {
         let system = Message::system(mind.contract.system_prompt(&Zoned::now(), &[], &[case.known.to_string()]));
@@ -106,7 +106,7 @@ async fn redoes_a_corrected_ask() {
         let after = vec![system, Message::user(message(&redone, &[], chatty::note(false, &[], case.correction)))];
         for (i, messages) in [before, after].into_iter().enumerate() {
             for _ in 0..3 {
-                let say = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap().say;
+                let say = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap().say;
                 let marks = [has(&say, case.answers), has(&say, case.knows), has(&say, &[case.misheard])];
                 for (count, mark) in [&mut answered, &mut knew, &mut misheard].into_iter().zip(marks) {
                     count[i] += usize::from(mark);

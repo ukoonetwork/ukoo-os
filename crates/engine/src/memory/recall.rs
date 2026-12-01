@@ -8,7 +8,7 @@ use ukoo_core::text::{adds_nothing, same};
 
 use crate::memory::store::{EMBEDDER, Memory, MemoryId, Store};
 use crate::memory::when::{self, Asked};
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 
 /// The most memories one message carries.
 pub const MOST: usize = 2;
@@ -112,19 +112,19 @@ pub fn unsearchable(memories: &[Memory], dimensions: usize) -> usize {
 }
 
 /// Checks the memory can be searched with `embedder` before a chat starts; returns how many memories it can't search.
-pub async fn ready(store: &Store, ollama: &Client, embedder: &str) -> Result<usize> {
+pub async fn ready(store: &Store, llama: &Client, embedder: &str) -> Result<usize> {
     check_embedder(store, embedder)?;
     let memories = store.memories(None)?;
     if memories.is_empty() {
         return Ok(0);
     }
-    ollama.capabilities(embedder).await?;
-    let dimensions = ollama.embed(embedder, &[as_query(embedder, "hi")]).await?.first().map_or(0, Vec::len);
+    llama.has(embedder)?;
+    let dimensions = llama.embed(embedder, &[as_query(embedder, "hi")]).await?.first().map_or(0, Vec::len);
     Ok(unsearchable(&memories, dimensions))
 }
 
 /// Finds what to remember for the question, leaving out the conversation still going.
-pub async fn recall(store: &Store, ollama: &Client, embedder: &str, request: &Request<'_>, now: &Zoned) -> Result<Recall> {
+pub async fn recall(store: &Store, llama: &Client, embedder: &str, request: &Request<'_>, now: &Zoned) -> Result<Recall> {
     let start = Instant::now();
     check_embedder(store, embedder)?;
     let asked = when::asked(request.question, now.date());
@@ -133,7 +133,7 @@ pub async fn recall(store: &Store, ollama: &Client, embedder: &str, request: &Re
         Some(Asked::LastTime) => store.last_conversation(request.current)?.map(|(from, to)| (from, to + 1)),
         None => None,
     };
-    let query = unit(ollama.embed(embedder, &[as_query(embedder, request.question)]).await?.remove(0));
+    let query = unit(llama.embed(embedder, &[as_query(embedder, request.question)]).await?.remove(0));
     let memories = store.memories(request.current)?;
     let unsearchable = unsearchable(&memories, query.len());
     let mut scored = score(memories, &query, window, now.timestamp().as_second());
@@ -517,12 +517,12 @@ mod tests {
     #[ignore]
     async fn recalls_on_real_lines() {
         let store = Store::open(std::path::Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let now = Zoned::now();
         let lines = store.last_said(200).unwrap();
         let mut carried = [0usize; 3];
         for line in &lines {
-            let got = recall(&store, &ollama, "embeddinggemma", &Request { most: 5, ..Request::new(line) }, &now).await.unwrap();
+            let got = recall(&store, &llama, "embeddinggemma", &Request { most: 5, ..Request::new(line) }, &now).await.unwrap();
             for (total, most) in carried.iter_mut().zip([2, 3, 5]) {
                 *total += got.lines.len().min(most);
             }

@@ -72,7 +72,7 @@ const ENDS_A_TOPIC: &[&str] = &[
     "it's", "that's", "thanks", "thank", "fren", "okay", "ok", "too", "now", "daily", "as",
 ];
 // "Stop following that" names the story Fren just told.
-const POINTING: &[&str] = &["it", "that", "this", "them", "those", "these", "that one", "this one"];
+pub(crate) const POINTING: &[&str] = &["it", "that", "this", "them", "those", "these", "that one", "this one"];
 // Only the news kind: "keep an eye on" and "I'll follow" answer a pot on the stove or a rover told to follow.
 const PROMISES: &[&str] = &["keep you posted", "keep you updated", "keep you up to date", "keep you in the loop", "follow the news"];
 

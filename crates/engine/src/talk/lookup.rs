@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow};
 use ukoo_core::advice;
 use ukoo_core::lookup::{self, Earlier, Found, Lookup, Outcome, Site, Sources};
 use ukoo_core::research::Raised;
+use ukoo_core::skills::Skill;
 use ukoo_core::words;
 use ukoo_protocol::ToClient;
 
@@ -41,17 +42,17 @@ impl Looked {
     }
 }
 
-/// What a running Fren looks things up with: the web searches as well, in the order `ukoo web` set, when this Mac's
-/// keychain holds their keys. A keychain that won't answer is said on the screen, and lookups go on without the web.
-/// The setting that keeps Fren from looking things up unless asked: "off" leaves fact questions, advice and its own
-/// choices to look something up at home.
+/// The setting that lets Fren look things up without being asked: fact questions, advice and its own choices to look
+/// something up. Off until switched on, so only what someone asks for leaves the computer.
 pub const UNASKED: &str = "look_up_unasked";
 
-/// Whether Fren may look things up on the web without being asked, as it does by default.
+/// Whether Fren may look things up on the web without being asked.
 pub fn unasked(store: &Store) -> Result<bool> {
-    Ok(store.setting(UNASKED)?.as_deref() != Some("off"))
+    Ok(store.setting(UNASKED)?.as_deref() == Some("on"))
 }
 
+/// What a running Fren looks things up with: the web searches as well, in the order `ukoo web` set, when this Mac's
+/// keychain holds their keys. A keychain that won't answer is said on the screen, and lookups go on without the web.
 pub(super) fn lookups(store: &Store, screen: &Screen) -> Result<Lookups> {
     let web = web::first(store).and_then(|first| Web::from_keychain(&Service::order(first))).unwrap_or_else(|e| {
         screen.note(&format!("No web search for lookups: {e:#}"));
@@ -63,7 +64,8 @@ pub(super) fn lookups(store: &Store, screen: &Screen) -> Result<Lookups> {
 /// Looks up what they asked for. "Look it up" looks up what the turns before it named last; with nothing named, the note
 /// asks what. A website's address is opened, its name spelled as they taught it.
 pub(super) async fn look_up(store: &Store, lookups: &Lookups, screen: &Screen, asked: Lookup, conversation: i64) -> Result<Looked> {
-    let back = if asked.query.is_empty() { pointed_back(store, conversation)? } else { None };
+    let points = asked.query.is_empty() || lookup::points_back(&asked.query).is_some();
+    let back = if points { pointed_back(store, conversation)? } else { None };
     let Some((query, sources)) = lookup::what_to_look_up(asked, back) else {
         return Ok(Looked::not(lookup::nothing_to_look_up()));
     };
@@ -177,6 +179,21 @@ pub(super) fn put_right(store: &Store, screen: &Screen, turn: i64, spoken: &str,
     Ok(())
 }
 
+/// What Fren says after promising a lookup it didn't make, since nobody asked and unasked lookups are off.
+pub(super) const NOT_LOOKED_UP: &str = "Actually, I didn't look it up. Say \"look it up\" and I will.";
+
+/// A reply as its history keeps it after a promised lookup was taken back: without the promise and without
+/// NOT_LOOKED_UP, so neither is copied into the next reply.
+pub(super) fn taken_back(say: &str) -> String {
+    let without = say.replace(NOT_LOOKED_UP, "");
+    without
+        .split_inclusive(['.', '!', '?'])
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty() && !promises_a_lookup(sentence))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Whether a reply says it's about to look something up: "Let me look that up", "Let me try looking that up again".
 pub(super) fn promises_a_lookup(say: &str) -> bool {
     guardian::unkept(say, &[], &[], &[Claim::LookingUp]).is_some()
@@ -221,6 +238,20 @@ pub(super) fn pointed_back(store: &Store, conversation: i64) -> Result<Option<St
         Speaker::Ukoo => Earlier::Chose(turn.actions.as_deref().and_then(|actions| serde_json::from_str(actions).ok()).unwrap_or_default()),
     });
     Ok(lookup::pointed_back(before))
+}
+
+/// What Fren looked up earlier in this talk, from the lookups each of its turns chose.
+pub(super) fn looked_up_before(store: &Store, conversation: i64) -> Result<Vec<String>> {
+    let turns = store.turns(conversation)?;
+    let chosen = turns.iter().filter(|turn| turn.speaker == Speaker::Ukoo).filter_map(|turn| turn.actions.as_deref());
+    Ok(chosen
+        .filter_map(|actions| serde_json::from_str::<Vec<Skill>>(actions).ok())
+        .flatten()
+        .filter_map(|skill| match skill {
+            Skill::Lookup { query } => Some(query),
+            _ => None,
+        })
+        .collect())
 }
 
 /// What came back, for the screen.

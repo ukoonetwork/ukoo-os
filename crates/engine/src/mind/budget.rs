@@ -31,9 +31,9 @@ impl Budget {
         self.lean
     }
 
-    /// How long the sight model stays after a look.
-    pub fn sight_keep_alive(self, roomy: &'static str) -> &'static str {
-        if self.lean { "0" } else { roomy }
+    /// Whether sight's model leaves memory as soon as it has described the photo.
+    pub fn sight_unloads_after_a_look(self) -> bool {
+        self.lean
     }
 
     /// Parakeet's threads: on a small processor two hear faster than four while the Mind is writing (0.54 s against
@@ -89,10 +89,10 @@ mod tests {
     #[test]
     fn an_8_gb_pc_runs_lean_and_a_16_gb_mac_does_not() {
         let pc = Budget::for_memory(8 << 30);
-        assert_eq!((pc.sight_keep_alive("5m"), pc.hearing_threads(4)), ("0", 2));
+        assert_eq!((pc.sight_unloads_after_a_look(), pc.hearing_threads(4)), (true, 2));
         assert!(pc.mind_steps_aside_for_sight());
         let mac = Budget::for_memory(16 << 30);
-        assert_eq!((mac.sight_keep_alive("5m"), mac.hearing_threads(4)), ("5m", 4));
+        assert_eq!((mac.sight_unloads_after_a_look(), mac.hearing_threads(4)), (false, 4));
         assert!(!mac.mind_steps_aside_for_sight());
     }
 

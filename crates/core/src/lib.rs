@@ -2,12 +2,14 @@
 //! choose, how a reply's words come out, and which face shows. The engine and bench share them.
 
 pub mod advice;
+pub mod collate;
 pub mod contract;
 pub mod corrections;
 pub mod crisis;
 pub mod face;
 pub mod flourish;
 pub mod keeping;
+pub mod layout;
 pub mod library;
 pub mod lookup;
 pub mod manners;

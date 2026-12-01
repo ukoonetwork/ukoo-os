@@ -17,12 +17,13 @@ use crate::talk::chatty;
 use ukoo_core::Message;
 use ukoo_core::contract::{FORMER_NAMES, NAME};
 use ukoo_core::skills::{Lasts, Skill};
+use ukoo_core::text::{its_own, puts_right};
 use ukoo_core::words::put_back;
 
 use crate::memory::store::{EMBEDDER, MemoryId, Speaker, Store, Turn};
 use crate::memory::when;
 use crate::mind::Mind;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 
 const INSTRUCTIONS: &str = r#"You keep the memory of {name}, a robot that talks with people. Read the conversation and write:
 - "summary": 2 to 4 short sentences in the past tense, one topic each, about what people told {name}, asked it to do or decided, and what {name} did. Keep names, dates, numbers, plans and requests. Leave out questions {name} couldn't answer and anything it didn't remember. Copy day words and dates exactly as the conversation has them, brackets included; never add a date it doesn't have.
@@ -88,23 +89,24 @@ pub struct Summarized {
     pub gist: String,
     /// New facts and preferences kept.
     pub learned: usize,
-    /// Facts not kept: their evidence wasn't in what anyone said, they only quoted it, or a rule from them is over.
+    /// Facts not kept: their evidence wasn't in what anyone said, they only quoted it, they're Fren's own words, or a rule
+    /// from them is over.
     pub dropped: usize,
     pub took: Duration,
 }
 
 /// Ends the conversation if it has gone quiet, then summarizes every finished one, oldest first. One that fails
 /// doesn't hold up the rest; it's tried again next time.
-pub async fn catch_up(store: &Store, ollama: &Client, mind: &Mind, embedder: &str) -> Result<Vec<Result<Summarized>>> {
+pub async fn catch_up(store: &Store, llama: &Client, mind: &Mind, embedder: &str) -> Result<Vec<Result<Summarized>>> {
     store.end_if_silent(Timestamp::now().as_second())?;
     let mut done = Vec::new();
     for id in store.unsummarized()? {
-        done.push(summarize(store, ollama, mind, embedder, id).await);
+        done.push(summarize(store, llama, mind, embedder, id).await);
     }
     speech::tidy(store, Timestamp::now().as_second(), speakers::owners_lines)?;
     let learned = done.iter().any(|summarized| summarized.as_ref().is_ok_and(|s| s.learned > 0));
     if (learned || store.setting(PROFILE)?.is_none())
-        && let Err(e) = write_profile(store, ollama, mind).await
+        && let Err(e) = write_profile(store, llama, mind).await
     {
         done.push(Err(e.context("the profile wasn't written")));
     }
@@ -118,7 +120,7 @@ pub fn profile(store: &Store) -> Result<Vec<String>> {
 }
 
 /// Rewrites the profile from the facts Fren has. Private ones stay out, since it can't tell who's in the room.
-pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Result<()> {
+pub async fn write_profile(store: &Store, llama: &Client, mind: &Mind) -> Result<()> {
     #[derive(Deserialize)]
     struct Written {
         lines: Vec<String>,
@@ -141,7 +143,7 @@ pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Resul
         "required": ["lines"],
         "additionalProperties": false,
     });
-    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
+    let generated = llama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema), |_| {}).await?;
     let written: Written = serde_json::from_str(generated.text.trim()).context("the profile wasn't the JSON asked for")?;
     let lines: Vec<&str> = written.lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
     store.atomically(|| {
@@ -152,13 +154,11 @@ pub async fn write_profile(store: &Store, ollama: &Client, mind: &Mind) -> Resul
 
 /// Writes a finished conversation's summary, vectors and facts, worked out first and written in one transaction,
 /// so a failure or a dropped future leaves it to be summarized again instead of losing its facts.
-pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &str, id: i64) -> Result<Summarized> {
+pub async fn summarize(store: &Store, llama: &Client, mind: &Mind, embedder: &str, id: i64) -> Result<Summarized> {
     let start = Instant::now();
     store.conversation(id)?.with_context(|| format!("there's no conversation c{id}"))?;
     recall::check_embedder(store, embedder)?;
     let tz = TimeZone::system();
-    // No date in the heading: the Mind pinned it onto day words it couldn't date ("on Friday (28 October)").
-    let heading = "Conversation:".to_string();
 
     // The Mind dates day words wrongly, even when thinking, so the code dates the ones that are certain.
     let turns = store.turns(id)?;
@@ -166,19 +166,7 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
     if parts.is_empty() {
         bail!("c{id} has no turns to summarize");
     }
-    // A conversation too long to read at once is read in parts, each on its own, and keeps all their summaries and gists
-    // in order: handed the summary so far, both Minds kept little but the last part's.
-    let (mut summaries, mut gists, mut found) = (Vec::new(), Vec::new(), Vec::<WrittenFact>::new());
-    for part in &parts {
-        let messages = [Message::system(INSTRUCTIONS.replace("{name}", NAME)), Message::user(format!("{heading}\n{part}"))];
-        let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema()), |_| {}).await?;
-        let mut this: Written = serde_json::from_str(generated.text.trim()).context("the summary wasn't the JSON asked for")?;
-        found.append(&mut this.facts);
-        summaries.push(this.summary.trim().to_string());
-        gists.push(this.gist.trim().trim_end_matches('.').to_string());
-    }
-    let joined = |pieces: &[String], by: &str| pieces.iter().filter(|piece| !piece.is_empty()).cloned().collect::<Vec<_>>().join(by);
-    let (summary, gist) = (joined(&summaries, " "), joined(&gists, "; "));
+    let (summary, gist, found) = read(llama, mind, &parts).await?;
     // It still adds a date now and then, as in "on Friday (2023-04-28)", so any date it wasn't given goes.
     let said = parts.concat();
     let (summary, gist) = (keep_said_dates(summary.trim(), &said), keep_said_dates(gist.trim(), &said));
@@ -190,13 +178,20 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
         Vec::new()
     } else {
         let documents: Vec<String> = pieces(gist, Some(summary)).iter().map(|p| as_document(embedder, p)).collect();
-        ollama.embed(embedder, &documents).await?.into_iter().flat_map(unit).collect()
+        llama.embed(embedder, &documents).await?.into_iter().flat_map(unit).collect()
     };
 
     // A fact is kept only if its evidence is in what a person said: the evidence check that replaces Cortex's
     // reviewer models. It counts from the moment it was said, so "what did I tell you on Monday?" finds it.
     let person: Vec<(i64, String)> =
         turns.iter().filter(|t| t.speaker == Speaker::Person && !t.guest).map(|t| (t.at, plain(&dated(t, &tz)))).collect();
+    // Asked about ending an agreement, the Mind kept Fren's answer as a fact: its evidence was their question. What they
+    // told before is theirs too, though Fren says it: it recalls it, and a correction of it is worded with its words.
+    let lines =
+        |speaker: Speaker| -> Vec<String> { turns.iter().filter(|t| t.speaker == speaker && !t.guest).map(|t| dated(t, &tz)).collect() };
+    let mut learning = Learning::new(store)?;
+    let (their_lines, its) = (lines(Speaker::Person), lines(Speaker::Ukoo));
+    let theirs: Vec<String> = their_lines.iter().cloned().chain(learning.kept.iter().map(|(_, _, text, ..)| text.clone())).collect();
     let total = found.len();
     // A line that made a rule Fren keeps to while they talked stays the rule it made then.
     let (told, now) = (store.rules_told(id)?, Timestamp::now().as_second());
@@ -205,8 +200,9 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
     let kept: Vec<(WrittenFact, i64, Option<i64>)> = found
         .into_iter()
         .filter_map(|mut fact| {
-            let at = evidence_at(&fact.evidence, &person)?;
-            fact.text = put_back(&keep_said_dates(fact.text.trim(), &said), &taught, &taught_words::everyday);
+            let (at, evidence) = said_at(&fact.text, &fact.evidence, &person, &turns, &tz)?;
+            fact.evidence = evidence;
+            fact.text = put_back(&dates_said(fact.text.trim(), &said)?, &taught, &taught_words::everyday);
             if !is_preference(&fact.kind, &fact.text) {
                 fact.kind = "fact".to_string();
             }
@@ -215,28 +211,13 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
             let ends_at = if preference { ends(lasts, at, &tz) } else { None };
             let over = ends_at.is_some_and(|end| end <= now) || (preference && told.contains(&at));
             let quote = !preference && only_quotes(&fact.text, &fact.evidence);
-            (!fact.text.is_empty() && !over && !quote).then_some((fact, at, ends_at))
+            let asked = !preference && only_asked(&fact.text, &fact.evidence, &their_lines);
+            let answer = !preference && its_own(&fact.text, &theirs, &its);
+            (!fact.text.is_empty() && !over && !quote && !asked && !answer).then_some((fact, at, ends_at))
         })
         .collect();
     let dropped = total - kept.len();
-    let mut learning = Learning::new(store)?;
-    if !kept.is_empty() {
-        let documents: Vec<String> = kept.iter().map(|(fact, ..)| as_document(embedder, &fact.text)).collect();
-        let vectors = ollama.embed(embedder, &documents).await?.into_iter().map(unit);
-        for ((fact, at, ends_at), vector) in kept.into_iter().zip(vectors) {
-            let replaces = match learning.nearest(&fact.kind, &vector) {
-                Some((similarity, old, text)) if similarity >= ASK_AT => {
-                    match settle(compare(ollama, mind, &text, &fact.text).await?, learning.for_good(old), ends_at.is_none()) {
-                        Settled::Skip => continue,
-                        Settled::Replace => Some(old),
-                        Settled::Beside => None,
-                    }
-                }
-                _ => None,
-            };
-            learning.add(NewFact { kind: fact.kind, text: fact.text, evidence: fact.evidence, at, vector, replaces, ends_at });
-        }
-    }
+    learning.learn(llama, mind, embedder, kept).await?;
 
     let learned = store.atomically(|| {
         store.set_summary(id, summary, gist, &vectors)?;
@@ -249,8 +230,26 @@ pub async fn summarize(store: &Store, ollama: &Client, mind: &Mind, embedder: &s
     Ok(Summarized { id, gist: gist.to_string(), learned, dropped, took: start.elapsed() })
 }
 
+/// The parts' summaries and gists, joined in order, and every fact the Mind wrote. A conversation too long to read at
+/// once is read in parts, each on its own: handed the summary so far, both Minds kept little but the last part's.
+async fn read(llama: &Client, mind: &Mind, parts: &[String]) -> Result<(String, String, Vec<WrittenFact>)> {
+    // No date in the heading: the Mind pinned it onto day words it couldn't date ("on Friday (28 October)").
+    let heading = "Conversation:";
+    let (mut summaries, mut gists, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    for part in parts {
+        let messages = [Message::system(INSTRUCTIONS.replace("{name}", NAME)), Message::user(format!("{heading}\n{part}"))];
+        let generated = llama.chat(&mind.contract.model, &messages, &mind.opts(NUM_PREDICT, schema()), |_| {}).await?;
+        let mut this: Written = serde_json::from_str(generated.text.trim()).context("the summary wasn't the JSON asked for")?;
+        found.append(&mut this.facts);
+        summaries.push(this.summary.trim().to_string());
+        gists.push(this.gist.trim().trim_end_matches('.').to_string());
+    }
+    let joined = |pieces: &[String], by: &str| pieces.iter().filter(|piece| !piece.is_empty()).cloned().collect::<Vec<_>>().join(by);
+    Ok((joined(&summaries, " "), joined(&gists, "; "), found))
+}
+
 /// Writes every memory's vectors again with `embedder`, which becomes the memory's, in one transaction; returns how many.
-pub async fn reembed(store: &Store, ollama: &Client, embedder: &str) -> Result<usize> {
+pub async fn reembed(store: &Store, llama: &Client, embedder: &str) -> Result<usize> {
     let mut written = Vec::new();
     for (id, text, summary) in store.embedded()? {
         let words = match id {
@@ -258,7 +257,7 @@ pub async fn reembed(store: &Store, ollama: &Client, embedder: &str) -> Result<u
             MemoryId::Fact(_) => vec![text],
         };
         let documents: Vec<String> = words.iter().map(|piece| as_document(embedder, piece)).collect();
-        let vectors: Vec<f32> = ollama.embed(embedder, &documents).await?.into_iter().flat_map(unit).collect();
+        let vectors: Vec<f32> = llama.embed(embedder, &documents).await?.into_iter().flat_map(unit).collect();
         written.push((id, vectors));
     }
     store.atomically(|| {
@@ -290,16 +289,16 @@ pub enum Ruled {
 
 /// Keeps a rule as a preference the moment it's told, so it's in the system prompt from the next reply on, not only
 /// once the conversation is summarized. One close to a rule it has goes to the Mind, as a new fact does.
-pub async fn keep_rule(store: &Store, ollama: &Client, mind: &Mind, embedder: &str, rule: NewRule<'_>) -> Result<Ruled> {
+pub async fn keep_rule(store: &Store, llama: &Client, mind: &Mind, embedder: &str, rule: NewRule<'_>) -> Result<Ruled> {
     recall::check_embedder(store, embedder)?;
     let at = rule.now.timestamp().as_second();
     let ends_at = ends(rule.lasts, at, rule.now.time_zone());
-    let vector = ollama.embed(embedder, &[as_document(embedder, rule.text)]).await?.into_iter().map(unit).next();
+    let vector = llama.embed(embedder, &[as_document(embedder, rule.text)]).await?.into_iter().map(unit).next();
     let vector = vector.context("the embedder sent back no vector")?;
     let mut learning = Learning::new(store)?;
     let replaces = match learning.nearest("preference", &vector) {
         Some((similarity, old, text)) if similarity >= ASK_AT => {
-            match settle(compare(ollama, mind, &text, rule.text).await?, learning.for_good(old), ends_at.is_none()) {
+            match settle(compare(llama, mind, &text, rule.text).await?, learning.for_good(old), ends_at.is_none()) {
                 Settled::Skip => return Ok(Ruled::Already),
                 Settled::Replace => Some(old),
                 Settled::Beside => None,
@@ -401,6 +400,30 @@ impl Learning {
         self.new.push(fact);
     }
 
+    /// Adds each fact, with when it was said and when a rule for the day ends; one like a fact it has goes to the Mind,
+    /// which says whether it repeats, updates or sits beside it.
+    async fn learn(&mut self, llama: &Client, mind: &Mind, embedder: &str, facts: Vec<(WrittenFact, i64, Option<i64>)>) -> Result<()> {
+        if facts.is_empty() {
+            return Ok(());
+        }
+        let documents: Vec<String> = facts.iter().map(|(fact, ..)| as_document(embedder, &fact.text)).collect();
+        let vectors = llama.embed(embedder, &documents).await?.into_iter().map(unit);
+        for ((fact, at, ends_at), vector) in facts.into_iter().zip(vectors) {
+            let replaces = match self.nearest(&fact.kind, &vector) {
+                Some((similarity, old, text)) if similarity >= ASK_AT => {
+                    match settle(compare(llama, mind, &text, &fact.text).await?, self.for_good(old), ends_at.is_none()) {
+                        Settled::Skip => continue,
+                        Settled::Replace => Some(old),
+                        Settled::Beside => None,
+                    }
+                }
+                _ => None,
+            };
+            self.add(NewFact { kind: fact.kind, text: fact.text, evidence: fact.evidence, at, vector, replaces, ends_at });
+        }
+        Ok(())
+    }
+
     /// Writes the new facts in the order they were learned; returns how many.
     fn write(&self, store: &Store, conversation: i64) -> Result<usize> {
         let mut ids = Vec::with_capacity(self.new.len());
@@ -431,7 +454,7 @@ fn is_preference(kind: &str, text: &str) -> bool {
 }
 
 /// Whether a new note repeats, updates or sits beside an old one: the Mind's call, as words are what differ.
-async fn compare(ollama: &Client, mind: &Mind, old: &str, new: &str) -> Result<Verdict> {
+async fn compare(llama: &Client, mind: &Mind, old: &str, new: &str) -> Result<Verdict> {
     #[derive(Deserialize)]
     struct Answer {
         answer: Verdict,
@@ -443,7 +466,7 @@ async fn compare(ollama: &Client, mind: &Mind, old: &str, new: &str) -> Result<V
         "required": ["answer"],
         "additionalProperties": false,
     });
-    let generated = ollama.chat(&mind.contract.model, &messages, &mind.opts(16, schema), |_| {}).await?;
+    let generated = llama.chat(&mind.contract.model, &messages, &mind.opts(16, schema), |_| {}).await?;
     Ok(serde_json::from_str::<Answer>(generated.text.trim()).context("the comparison wasn't the JSON asked for")?.answer)
 }
 
@@ -455,6 +478,37 @@ fn evidence_at(evidence: &str, person: &[(i64, String)]) -> Option<i64> {
     }
     let evidence = format!(" {evidence} ");
     person.iter().find(|(_, said)| format!(" {said} ").contains(&evidence)).map(|&(at, _)| at)
+}
+
+/// When a person said a fact's evidence, and in which words. For a correction the Mind cited the line of Fren's it put
+/// right ("Zawadi turns five on 20 November." for "No, it's the 21st."), so their next line counts instead, when it has
+/// a word of the fact that Fren's line lacks.
+fn said_at(text: &str, evidence: &str, person: &[(i64, String)], turns: &[Turn], tz: &TimeZone) -> Option<(i64, String)> {
+    if let Some(at) = evidence_at(evidence, person) {
+        return Some((at, evidence.to_string()));
+    }
+    let cited = format!(" {} ", plain(evidence));
+    if !cited.trim().contains(' ') {
+        return None;
+    }
+    let from = turns.iter().position(|turn| turn.speaker == Speaker::Ukoo && format!(" {} ", plain(&dated(turn, tz))).contains(&cited))?;
+    let reply = turns[from + 1..].iter().find(|turn| turn.speaker == Speaker::Person).filter(|turn| !turn.guest)?;
+    let (said, put) = (dated(&turns[from], tz), dated(reply, tz));
+    puts_right(text, &put, &said).then_some((reply.at, put))
+}
+
+// How the Mind names the person, and what it writes when they only asked.
+const THEM: &[&str] = &["person", "the person", "they"];
+const ASKING: &[&str] = &["asked", "asks", "wondered", "inquired", "wanted to know", "wants to know"];
+
+/// Whether a fact only says what they asked, from a question of theirs: "Person asked about boiling eggs for soft
+/// yolks." Asking Fren to remember something tells it.
+fn only_asked(text: &str, evidence: &str, lines: &[String]) -> bool {
+    let text = plain(text);
+    let says_asked = THEM.iter().any(|them| ASKING.iter().any(|asking| text.starts_with(&format!("{them} {asking} "))));
+    let evidence = format!(" {} ", plain(evidence));
+    let asks = |sentence: &str| sentence.trim_end().ends_with('?') && format!(" {} ", plain(sentence)).contains(&evidence);
+    says_asked && !text.contains("remember") && lines.iter().flat_map(|line| line.split_inclusive(['.', '!', '?'])).any(asks)
 }
 
 // The verbs of a fact that only says who said its words.
@@ -552,9 +606,23 @@ pub(crate) fn parts(turns: &[Turn], tz: &TimeZone) -> Vec<String> {
     parts
 }
 
+// Words a sentence can't end on.
+const HANGING: &[&str] = &["the", "a", "an", "on", "of", "at", "by", "in", "for", "to", "until", "from", "before", "after", "since"];
+
+/// A fact without the dates `said` doesn't have, or none when cutting one leaves it hanging: "Zawadi's birthday is on
+/// the.".
+fn dates_said(text: &str, said: &str) -> Option<String> {
+    let kept = keep_said_dates(text, said);
+    let hangs = kept != text && plain(&kept).rsplit(' ').next().is_some_and(|last| HANGING.contains(&last));
+    (!hangs).then_some(kept)
+}
+
 /// `text` without the dates `said` doesn't have: a bracketed one goes whole, a bare "25 October" goes alone.
 fn keep_said_dates(text: &str, said: &str) -> String {
-    let known: HashSet<(i8, i8)> = when::day_months(said).into_iter().map(|(day, month, _)| (day, month)).collect();
+    let dates = when::day_months(said);
+    // A day said on its own ("No, it's the 21st.") is in the month of a date said around it.
+    let alone = when::lone_days(said).into_iter().flat_map(|day| dates.iter().map(move |&(_, month, _)| (day, month)));
+    let known: HashSet<(i8, i8)> = dates.iter().map(|&(day, month, _)| (day, month)).chain(alone).collect();
     let unknown = |part: &str| when::day_months(part).iter().any(|(day, month, _)| !known.contains(&(*day, *month)));
     let mut cuts: Vec<Range<usize>> = Vec::new();
 
@@ -597,155 +665,4 @@ fn keep_said_dates(text: &str, said: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_rule_for_the_day_never_replaces_another() {
-        assert_eq!(settle(Verdict::Updated, true, false), Settled::Beside, "the one for good is back the next day");
-        assert_eq!(settle(Verdict::Updated, false, false), Settled::Beside, "both rules for the day stay");
-        assert_eq!(settle(Verdict::Same, false, true), Settled::Replace, "said for good, it lasts");
-        assert_eq!(settle(Verdict::Same, true, false), Settled::Skip);
-        assert_eq!(settle(Verdict::Same, false, false), Settled::Skip);
-        assert_eq!(settle(Verdict::Updated, true, true), Settled::Replace);
-        assert_eq!(settle(Verdict::Updated, false, true), Settled::Replace);
-        assert_eq!(settle(Verdict::Different, false, false), Settled::Beside);
-    }
-
-    #[test]
-    fn a_preference_for_today_ends_that_night() {
-        let at =
-            |day: i8, hour: i8| jiff::civil::date(2026, 11, day).at(hour, 0, 0, 0).to_zoned(TimeZone::UTC).unwrap().timestamp().as_second();
-        assert_eq!(ends(Lasts::Today, at(11, 21), &TimeZone::UTC), Some(at(12, 4)));
-        assert_eq!(ends(Lasts::Always, at(11, 21), &TimeZone::UTC), None);
-    }
-
-    fn turn(speaker: Speaker, text: &str, actions: Option<&str>) -> Turn {
-        Turn { at: 0, speaker, text: text.into(), actions: actions.map(str::to_string), guest: false }
-    }
-
-    #[test]
-    fn evidence_must_be_what_a_person_said() {
-        let person = vec![(10, plain("My brother Baraka — he's back on Sunday!")), (20, plain("I don't take sugar."))];
-        assert_eq!(evidence_at("he's back on Sunday", &person), Some(10));
-        assert_eq!(evidence_at("My BROTHER, Baraka", &person), Some(10));
-        assert_eq!(evidence_at("I don\u{2019}t take sugar", &person), Some(20));
-        assert_eq!(evidence_at("Baraka is back", &person), None);
-        assert_eq!(evidence_at("sugar", &person), None);
-        assert_eq!(evidence_at("ther Baraka", &person), None);
-    }
-
-    #[test]
-    fn a_fact_that_only_quotes_its_evidence_isnt_kept() {
-        assert!(only_quotes("The person said 'the bus is late again.'", "The bus is late again."));
-        assert!(only_quotes("Amina mentioned \"the van is blue\".", "the van is blue"));
-        assert!(only_quotes("Otieno asked what time is it", "What time is it?"));
-        assert!(!only_quotes("The person likes beans and chapati.", "beans and chapati"), "no one says it");
-        assert!(!only_quotes("The bakery is called 'Pika Pika'.", "Pika Pika"), "a name, not a quote");
-        assert!(!only_quotes("Wanjiru said the shop opens at 9 on Saturdays, after the market.", "the shop opens at 9"), "says more");
-        assert!(!only_quotes("Otieno takes two sugars.", "I take two sugars"), "said in other words");
-    }
-
-    #[test]
-    fn a_preference_is_about_it() {
-        assert!(is_preference("preference", "A person prefers Fren to keep answers short."));
-        assert!(is_preference("preference", "Pebble keeps answers short."), "an older memory, from its name before");
-        assert!(!is_preference("preference", "The person likes beans, chapati, rice, and beef."));
-        assert!(!is_preference("fact", "Wanjiru loves football."));
-    }
-
-    fn new_fact(kind: &str, text: &str, vector: [f32; 2], replaces: Option<Replaces>) -> NewFact {
-        NewFact {
-            kind: kind.into(),
-            text: text.into(),
-            evidence: "they said so".into(),
-            at: 0,
-            vector: vector.to_vec(),
-            replaces,
-            ends_at: None,
-        }
-    }
-
-    #[test]
-    fn a_new_fact_meets_the_kept_ones_and_those_learned_before_it() {
-        let store = Store::in_memory().unwrap();
-        let id = store.start_conversation(0).unwrap();
-        let old = store.add_fact("fact", "Otieno takes no sugar.", "no sugar", id, 1, &[1.0, 0.0]).unwrap();
-        let preference = store.add_fact("preference", "Fren keeps answers short.", "keep it short", id, 1, &[1.0, 0.0]).unwrap();
-        let mut learning = Learning::new(&store).unwrap();
-        assert_eq!(learning.nearest("fact", &[1.0, 0.0]), Some((1.0, Replaces::Kept(old), "Otieno takes no sugar.".into())));
-        learning.add(new_fact("fact", "Otieno takes two sugars.", [0.8, 0.6], Some(Replaces::Kept(old))));
-        let nearest = |learning: &Learning, kind| learning.nearest(kind, &[1.0, 0.0]).map(|(_, which, _)| which);
-        assert_eq!(nearest(&learning, "fact"), Some(Replaces::New(0)), "the one it replaced is out of the running");
-        learning.add(new_fact("fact", "Otieno takes three sugars.", [0.8, 0.6], Some(Replaces::New(0))));
-        assert_eq!(nearest(&learning, "fact"), Some(Replaces::New(1)));
-        assert_eq!(nearest(&learning, "preference"), Some(Replaces::Kept(preference)), "kinds don't mix");
-
-        assert_eq!(learning.write(&store, id).unwrap(), 2);
-        let current: Vec<String> = store.current_facts("fact", 10).unwrap().into_iter().map(|(_, text, ..)| text).collect();
-        assert_eq!(current, ["Otieno takes three sugars."]);
-        let chain: Vec<(String, Option<i64>)> = store.facts(10).unwrap().into_iter().map(|f| (f.text, f.replaced_by)).collect();
-        assert!(chain.contains(&("Otieno takes no sugar.".into(), Some(old + 2))), "{chain:?}");
-        assert!(chain.contains(&("Otieno takes two sugars.".into(), Some(old + 3))), "{chain:?}");
-    }
-
-    #[test]
-    fn writes_the_transcript() {
-        let turns = [
-            turn(Speaker::Person, "Go to the red tent.", None),
-            turn(Speaker::Ukoo, "I can't move yet.", Some(r#"[{"skill":"drive_to","target":"red_tent"}]"#)),
-            turn(Speaker::Person, "Okay.", None),
-            turn(Speaker::Ukoo, "Anything else?", Some("[]")),
-        ];
-        assert_eq!(
-            parts(&turns, &TimeZone::UTC),
-            ["Person: Go to the red tent.\nFren: I can't move yet. (skills: drive_to red_tent)\nPerson: Okay.\nFren: Anything else?\n"]
-        );
-    }
-
-    #[test]
-    fn drops_dates_nobody_said() {
-        let said = "Person: We had a meeting on Friday. Call the vet tomorrow (Thursday 29 October). The demo is November 12th.\n";
-        assert_eq!(keep_said_dates("A meeting on Friday (2023-04-28) went well.", said), "A meeting on Friday went well.");
-        assert_eq!(keep_said_dates("A meeting on Friday (28 October 2026) went well.", said), "A meeting on Friday went well.");
-        assert_eq!(keep_said_dates("Baraka returns on Sunday 25 October 2026.", said), "Baraka returns on Sunday.");
-        assert_eq!(keep_said_dates("Call the vet on Thursday (29 October).", said), "Call the vet on Thursday (29 October).");
-        assert_eq!(keep_said_dates("The demo is on 12 November.", said), "The demo is on 12 November.");
-    }
-
-    #[test]
-    fn cuts_long_conversations_into_parts() {
-        let long = "word ".repeat(600);
-        let turns: Vec<Turn> = (0..5).map(|_| turn(Speaker::Person, &long, None)).collect();
-        let parts = parts(&turns, &TimeZone::UTC);
-        assert_eq!(parts.len(), 2);
-        assert!(parts.iter().all(|p| p.len() <= PART_CHARS));
-    }
-
-    #[tokio::test]
-    async fn a_long_conversation_keeps_every_part() {
-        let (ollama, script) = Client::scripted(&[
-            r#"{"summary": "They asked about quantum computers.", "gist": "talked about quantum computers", "facts": []}"#,
-            r#"{"summary": "They said they were going house hunting.", "gist": "talked about house hunting.", "facts": []}"#,
-        ]);
-        let (body, can) = (ukoo_core::contract::Body::Nothing, ukoo_core::contract::Abilities::default());
-        let mind = Mind::new(&ollama, "scripted", body, can).await.unwrap();
-        let store = Store::in_memory().unwrap();
-        let id = store.start_conversation(0).unwrap();
-        let long = "word ".repeat(1_200);
-        for at in 0..2 {
-            store.add_turn(id, at, Speaker::Person, &long, None).unwrap();
-        }
-        store.end_conversation(id).unwrap();
-        summarize(&store, &ollama, &mind, "scripted", id).await.unwrap();
-        let kept = store.conversation(id).unwrap().unwrap();
-        // its summary kept only the second part.
-        assert_eq!(kept.summary.as_deref(), Some("They asked about quantum computers. They said they were going house hunting."));
-        assert_eq!(kept.gist.as_deref(), Some("talked about quantum computers; talked about house hunting"));
-        let sent = script.lock().unwrap().sent.clone();
-        assert!(
-            sent.iter().flatten().all(|(_, content)| !content.contains("quantum")),
-            "the second part isn't read with the first's summary"
-        );
-    }
-}
+mod tests;

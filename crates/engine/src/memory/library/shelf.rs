@@ -321,6 +321,15 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// A document's new title; a blank one changes nothing.
+    pub fn rename_book(&self, book: i64, title: &str) -> Result<bool> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.library_tables()?.execute("UPDATE library SET title = ?2 WHERE id = ?1", params![book, title])? > 0)
+    }
+
     /// Takes a document off the shelf with its parts and marks; the name of its copy, to delete, if it was there.
     pub fn remove_book(&self, book: i64) -> Result<Option<String>> {
         let Some(gone) = self.book(book)? else { return Ok(None) };
@@ -603,11 +612,13 @@ mod tests {
     }
 
     #[test]
-    fn filing_and_removing_a_document() {
+    fn filing_renaming_and_removing_a_document() {
         let store = Store::in_memory().unwrap();
         let book = shelved(&store, "Lecture 4", 100);
         assert!(store.file_book(book, Some(" Microeconomics "), &["exam in June".into(), " ".into()]).unwrap());
+        assert!(store.rename_book(book, " Lecture 4b ").unwrap() && !store.rename_book(book, "  ").unwrap());
         let filed = store.book(book).unwrap().unwrap();
+        assert_eq!(filed.title, "Lecture 4b");
         assert_eq!((filed.folder.as_deref(), filed.tags.as_slice()), (Some("Microeconomics"), &["exam in June".to_string()][..]));
         store
             .add_mark(&Leaving { book, page: 1, part: None, kind: NOTE, body: &json!({ "text": "x" }), conversation: None, at: 140 })

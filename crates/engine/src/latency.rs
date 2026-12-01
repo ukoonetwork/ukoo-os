@@ -19,22 +19,22 @@ mod tests {
     use crate::audio::voices::{Voice, onset, starts_at};
     use crate::memory::{recall, store::Store, upkeep};
     use crate::mind::Mind;
-    use crate::mind::ollama::Client;
+    use crate::mind::llama::Client;
 
     fn median(mut values: Vec<f64>) -> f64 {
         values.sort_by(f64::total_cmp);
         values.get(values.len() / 2).copied().unwrap_or(0.0)
     }
 
-    /// cargo test --release -- --ignored reads_ahead_when_the_history_moves --nocapture (needs Ollama): a made-up
+    /// cargo test --release -- --ignored reads_ahead_when_the_history_moves --nocapture (needs the models): a made-up
     /// conversation at the turn where its history's start moves by a block, as every fourth turn's does, replied to
-    /// straight after the turn before, and again with the shortened prompt read ahead: what Ollama read for the reply.
+    /// straight after the turn before, and again with the shortened prompt read ahead: what the Mind read for the reply.
     #[tokio::test]
     #[ignore]
     async fn reads_ahead_when_the_history_moves() {
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let mind =
-            Mind::new(&ollama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
+            Mind::new(&llama, crate::mind::pick::DEFAULT, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
         let line = |i: usize| {
             format!(
@@ -57,12 +57,12 @@ mod tests {
         };
         assert_ne!(contract::history_start(&talk[..24]), contract::history_start(&talk));
         for ahead in [false, true] {
-            mind.reply(&ollama, &asked(&talk[..24], 24), Instant::now(), |_| {}).await.unwrap();
+            mind.reply(&llama, &asked(&talk[..24], 24), Instant::now(), |_| {}).await.unwrap();
             if ahead {
                 let (model, messages, opts) = mind.read_ahead(system.clone(), &contract::history(&talk));
-                ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
+                llama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
             }
-            let reply = mind.reply(&ollama, &asked(&talk, 26), Instant::now(), |_| {}).await.unwrap();
+            let reply = mind.reply(&llama, &asked(&talk, 26), Instant::now(), |_| {}).await.unwrap();
             println!(
                 "{}: read {} tokens in {:.2} s for the reply",
                 if ahead { "read ahead" } else { "as before" },
@@ -133,7 +133,7 @@ mod tests {
     }
 
     /// UKOO_CLIPS=<folder of 16 kHz WAVs> UKOO_DB=<a copy of a memory> [UKOO_MIND=<model>] \
-    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs Ollama): each stage as Fren does it now,
+    /// cargo test --release -- --ignored voice_round_trip --nocapture (needs the models): each stage as Fren does it now,
     /// Parakeet starting at the pause and openers made in advance, against Parakeet on all of it after the silence and
     /// the first clause made then. "Heard" also counts the silence Kokoro's sound starts with, before the voice.
     #[tokio::test]
@@ -142,15 +142,15 @@ mod tests {
         let models = crate::models_folder();
         let clips = PathBuf::from(std::env::var("UKOO_CLIPS").expect("UKOO_CLIPS: a folder of recordings"));
         let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let parakeet = Parakeet::load(&models).unwrap();
         // UKOO_MIND tries another model; Fren's is qwen3:14b.
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
         let now = Zoned::now();
         let system =
             mind.contract.system_prompt(&now, &store.preferences(contract::MOST_PREFERENCES).unwrap(), &upkeep::profile(&store).unwrap());
-        mind.warm_up(&ollama, &system, &[]).await.unwrap();
+        mind.warm_up(&llama, &system, &[]).await.unwrap();
 
         // Kokoro on a thread of its own, as in Fren, so it makes the first clause while the Mind writes the rest.
         // UKOO_KOKORO_THREADS tries another number of threads.
@@ -220,13 +220,13 @@ mod tests {
             parakeet.hear(&samples).unwrap();
             let hear_then = heard_at.elapsed();
             let recalled_at = Instant::now();
-            let memories = recall::recall(&store, &ollama, "embeddinggemma", &recall::Request::new(&said), &now).await.unwrap();
+            let memories = recall::recall(&store, &llama, "embeddinggemma", &recall::Request::new(&said), &now).await.unwrap();
             let recall = recalled_at.elapsed();
             let messages = [Message::system(system.clone()), Message::user(contract::message(&said, &memories.lines, None))];
             let (start, mut clauses, mut first): (Instant, Clauses, Option<(Duration, String)>) =
                 (Instant::now(), Clauses::default(), None);
             let reply = mind
-                .reply(&ollama, &messages, start, |piece| {
+                .reply(&llama, &messages, start, |piece| {
                     if first.is_none()
                         && let Some(clause) = clauses.push(piece).into_iter().next()
                     {

@@ -62,13 +62,18 @@ const TALK_CHARS: usize = 600;
 
 /// The talk the search is written from: the lines of `history` as spoken, without the notes under them, then theirs.
 pub fn talk(history: &[Message], said: &str) -> String {
+    talk_within(history, said, TALK_CHARS)
+}
+
+/// The talk as `talk` gives it, with up to `most` characters of what came before.
+pub fn talk_within(history: &[Message], said: &str, most: usize) -> String {
     let spoken = |message: &Message| match message.role {
         "user" => message.content.lines().next().map(|line| format!("They: {line}")),
         "assistant" => serde_json::from_str::<Value>(&message.content).ok()?.get("say")?.as_str().map(|say| format!("Friend: {say}")),
         _ => None,
     };
     let earlier = history.iter().filter_map(spoken).collect::<Vec<_>>().join("\n");
-    let start = earlier.len().saturating_sub(TALK_CHARS);
+    let start = earlier.len().saturating_sub(most);
     let earlier = &earlier[earlier.ceil_char_boundary(start)..];
     if earlier.is_empty() { format!("They ask now: {said}") } else { format!("Earlier:\n{earlier}\n\nThey ask now: {said}") }
 }

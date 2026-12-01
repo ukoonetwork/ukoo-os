@@ -137,6 +137,14 @@
     -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); box-shadow: var(--floatshadow); }
   .card-body { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; border-radius: 12px; background: #000; }
   .card-body .picture { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+  .photo { position: relative; width: 100%; overflow: hidden; cursor: zoom-in; touch-action: none; user-select: none; }
+  .photo .picture { transform-origin: 0 0; }
+  .card-body.photo-body { display: block; }
+  .card.wide:has(.card-body.photo-body) { height: calc(100% - var(--top) - 150px); }
+  .wide .photo { height: 100%; cursor: zoom-in; }
+  .wide .photo.zoomed { cursor: grab; }
+  .wide .photo.dragging { cursor: grabbing; }
+  .wide .photo .picture { width: 100%; height: 100%; max-height: none; }
   .card header { display: flex; gap: 10px; align-items: flex-start; margin: 12px 4px 0 6px; }
   .card header div { flex: 1; min-width: 0; }
   .card h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
@@ -146,8 +154,17 @@
   .card .close:hover { color: var(--text); background: var(--fill2); }
   .card footer { margin: 6px 6px 0; font-size: 11.5px; color: var(--text2); }
   .card footer a { color: var(--text2); }
-  .tiles { position: relative; width: 100%; overflow: hidden; background: #1a2125; }
+  .tiles { position: relative; width: 100%; height: min(200px, 30vh); overflow: hidden; background: #1a2125; cursor: zoom-in; touch-action: none; user-select: none; }
   .tiles img { position: absolute; width: 256px; height: 256px; }
+  .card-body.map { display: block; }
+  .card.wide:has(.card-body.map) { height: calc(100% - var(--top) - 150px); }
+  .wide .tiles { height: 100%; cursor: grab; }
+  .wide .tiles.dragging { cursor: grabbing; }
+  .zoom { position: absolute; right: 10px; top: 10px; display: none; flex-direction: column; gap: 6px; }
+  .wide .zoom { display: flex; }
+  .zoom button { width: 32px; height: 32px; border-radius: 10px; background: var(--float); color: var(--text); font-size: 18px; line-height: 32px;
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: var(--floatshadow); }
+  .zoom button:hover { background: var(--fill2); }
   .tiles .credit { position: absolute; right: 4px; bottom: 2px; font-size: 10px; color: #fff; opacity: .75; text-shadow: 0 0 2px #000; }
   .pin { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
     background: var(--text); box-shadow: 0 0 0 3px rgba(0, 0, 0, .55); }
@@ -207,21 +224,6 @@
   .plan .when { flex: none; font: 500 9px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--text2); white-space: nowrap; }
   .plan li.next > .row .when { color: var(--amber); }
   .plan .after { margin: 16px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
-  /* A report: its sections, each point marked with the page it came from, linked; then the pages, what was searched for,
-     and its exports. Its title is the card's. */
-  .card-body.report { display: block; place-items: normal; overflow-y: auto; padding: 4px 26px 18px; background: transparent; scrollbar-width: thin; }
-  .report section { margin: 0 0 18px; }
-  .report h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--bone); }
-  .report .lead { margin: 0 0 8px; font-size: 14.5px; line-height: 1.5; }
-  .report ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
-  .report li { font-size: 13.5px; line-height: 1.5; }
-  .report li::marker { color: var(--text2); }
-  .report sup a { margin-left: 3px; font: 500 8.5px var(--mono); color: var(--amber); text-decoration: none; }
-  .report sup a:hover { text-decoration: underline; }
-  .report .sources { margin: 0; padding: 14px 0 0 18px; border-top: .5px solid var(--line); display: grid; gap: 4px; font-size: 12px; color: var(--text2); }
-  .report .sources li { font-size: 12px; }
-  .report .sources a { color: var(--text); }
-  .report .looked { margin: 10px 0 0; font-size: 11px; line-height: 1.5; color: var(--text2); }
   .exports { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: .5px solid var(--line); }
   .exports button { height: 30px; padding: 0 13px; border-radius: 15px; font-size: 9px; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16); }
   .exports button:hover { background: var(--fill); }
@@ -360,15 +362,41 @@
     color: var(--text2); text-align: left; }
   .more:hover { color: var(--text); }
 
-  /* Settings, over the stage until they get a window of their own: Kept speech first. */
-  .sheet { width: min(560px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 0; border: 0; border-radius: 14px; color: var(--text); overflow: auto;
-    background: radial-gradient(60% 30% at 50% 0, rgba(255, 214, 160, .1), transparent 70%), var(--bg);
-    box-shadow: 0 0 0 1px var(--cardline), 0 30px 80px -30px #000; }
-  .sheet::backdrop { background: rgba(5, 5, 5, .62); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-  .sheet-top { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 18px; border-bottom: 1px solid var(--line); }
-  .sheet-top b { font-weight: 600; color: rgba(243, 238, 229, .72); }
-  .sheet-top button { width: 28px; height: 28px; border-radius: 14px; font-size: 18px; color: var(--text2); }
-  .sheet-top button:hover { background: var(--sel); color: var(--text); }
+  /* Settings as a view over the stage, like Memory (designs/thin, round 1, screen 8): its sections down the side, each with
+     what it's set to, and Privacy's three facts on top of its switches. */
+  .setv { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; grid-template-columns: 250px minmax(0, 1fr);
+    background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
+  body.set-open .setv { display: grid; }
+  body.set-open .stage, body.set-open .dockwrap { visibility: hidden; }
+  .srail { display: flex; flex-direction: column; gap: 2px; padding: 26px 14px 0 28px; border-right: .5px solid var(--line); }
+  .srail h1 { margin: 0 0 18px 10px; font: 600 34px/1 var(--disp); font-stretch: 116%; letter-spacing: -.035em; }
+  .srail button { display: flex; align-items: center; gap: 11px; height: 40px; padding: 0 12px; border-radius: 12px; text-align: left; font-size: 14px; color: #d6cfc3; }
+  .srail button:hover { background: var(--fill); }
+  .srail button[aria-pressed="true"] { background: var(--sel); color: var(--text); font-weight: 600; }
+  .srail .i { width: 16px; height: 16px; }
+  .srail em { margin-left: auto; font-style: normal; font-size: 11.5px; font-weight: 400; color: var(--text2); white-space: nowrap; }
+  .spane { min-width: 0; overflow-y: auto; padding: 28px 48px 90px; scrollbar-width: thin; }
+  .spane > section { max-width: 820px; }
+  .spane .pane { margin: 0; font: 600 26px/1.15 var(--disp); font-stretch: 112%; letter-spacing: -.025em; }
+  .spane .intro { margin: 8px 0 0; max-width: 640px; font-size: 14.5px; line-height: 1.5; color: #cfc8bc; }
+  .keeps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
+  .keeps div { padding: 16px; border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .keeps .mono { font-size: 8px; color: var(--text2); }
+  .keeps b { display: block; margin-top: 8px; font: 600 17px/1.25 var(--disp); font-stretch: 108%; letter-spacing: -.01em; }
+  .keeps span { display: block; margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--text2); }
+  .setv .set { margin: 14px 0 0; }
+  .sfoot { position: absolute; left: 250px; right: 0; bottom: 0; height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 48px;
+    border-top: .5px solid var(--line); font-size: 12.5px; color: var(--text2); background: var(--bg); }
+  .sfoot .i { width: 13px; height: 13px; }
+  @media (max-width: 760px) {
+    .setv { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .srail { flex-direction: row; flex-wrap: wrap; padding: 16px 16px 10px; border-right: 0; border-bottom: .5px solid var(--line); }
+    .srail h1 { width: 100%; margin: 0 0 10px; font-size: 28px; }
+    .srail em { display: none; }
+    .spane { padding: 20px 16px 90px; }
+    .keeps { grid-template-columns: minmax(0, 1fr); }
+    .sfoot { left: 0; padding: 0 16px; }
+  }
   .set { margin: 18px 20px 22px; padding: 16px 18px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); font-size: 13px; line-height: 1.45; }
   .set-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
   .set h2 { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.15; }
@@ -399,11 +427,11 @@
   .words .x { flex: none; width: 26px; height: 26px; border-radius: 13px; font-size: 16px; color: var(--text2); }
   .words .x:hover:not(:disabled) { background: var(--fill2); color: var(--text); }
   .words .none { padding: 2px 0 0; background: none; color: var(--text2); }
-  .sheet button:disabled { opacity: .45; }
+  .setv button:disabled { opacity: .45; }
   #uninstall-keep { margin-top: 14px; }
   .set .said { color: var(--text); }
   .set .left { margin: 8px 0 0; padding-left: 18px; color: var(--text2); overflow-wrap: anywhere; }
-  .sheet button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
+  .setv button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
 
   /* The Library over the stage: a list of the documents added, and a reader for one (LIBRARY.md, section 13; designs/library, round 2). */
   .lib { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow: hidden;
@@ -697,20 +725,7 @@
   .lib .litem .x { position: absolute; right: 8px; top: 8px; width: 22px; height: 22px; border-radius: 11px; color: var(--text2); font-size: 14px; opacity: 0; }
   .lib .litem:hover .x, .lib .litem .x:focus-visible { opacity: 1; }
   .lib .litem .x:hover { background: var(--fill2); color: var(--text); }
-  .lib .lquiz { margin-top: 10px; padding: 14px; border-radius: 14px; background: var(--card); box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .3); }
-  .lib .lquiz .mono { font-size: 8px; color: var(--amber); }
-  .lib .lquiz h5 { margin: 8px 0 12px; font: 600 15px/1.3 var(--disp); font-stretch: 112%; letter-spacing: -.02em; }
-  .lib .opt { display: flex; align-items: center; gap: 10px; width: 100%; margin-bottom: 6px; padding: 9px 12px; border-radius: 10px; text-align: left; font-size: 12.5px;
-    box-shadow: inset 0 0 0 1px var(--cardline); }
-  .lib .opt:hover:not(:disabled) { background: var(--fill); }
-  .lib .opt.right { background: rgba(127, 200, 169, .14); box-shadow: inset 0 0 0 1px rgba(127, 200, 169, .5); }
-  .lib .opt.wrong { background: rgba(255, 66, 69, .1); box-shadow: inset 0 0 0 1px rgba(255, 66, 69, .4); }
-  .lib .flash { width: 100%; margin-top: 10px; padding: 18px 16px; border-radius: 14px; background: var(--paper); color: var(--ink); text-align: center; }
-  .lib .flash .mono { font-size: 8px; color: #6e675c; }
-  .lib .flash b { display: block; margin: 8px 0; font: 600 18px/1.25 var(--disp); font-stretch: 112%; }
-  .lib .flash p { margin: 0; padding-top: 10px; border-top: 1px dashed #b9af9a; font: 14px/1.45 var(--serif); }
-  .lib .flash:not(.turned) p { visibility: hidden; }
-  .lib .lstudy + .lacts, .lib .flash + .lacts { justify-content: center; margin-top: 10px; }
+  .lib .lstudy + .lacts { justify-content: center; margin-top: 10px; }
 
   /* Narrower: the reader's bar keeps its icons, the margin's notes go under their words, and Fren's side under the page. */
   @media (max-width: 1000px) {
@@ -823,9 +838,45 @@
   .docview .plan > ol > li > .row > :is(.now, .when) { display: none; }
   .dside { display: flex; flex-direction: column; gap: 14px; }
   .dbox { padding: 14px 16px; border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
-  .dbox h3 { margin: 0 0 10px; font: 600 13.5px var(--ui); }
+  .dbox h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 0 0 10px; font: 600 13.5px var(--ui); }
+  .dbox h3 span { font-size: 11px; font-weight: 500; color: var(--text2); }
   .dbox p { margin: 0; font-size: 13px; line-height: 1.45; color: #cfc8bc; }
   .dbox.dtip p { color: var(--text2); }
+  /* Laid out by the Mind (screens B and C): what it's for under the title, a step's time, place and note under it, a
+     trip's days down a line, a goal's weeks as a bar with a checkpoint at the end of each phase, and lists beside them. */
+  .dgoal { margin: 0; max-width: 560px; font-size: 15px; line-height: 1.45; color: #cfc8bc; }
+  .plan .wbody { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; }
+  .plan .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+  .plan .chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px; font-size: 11.5px; color: #cfc8bc;
+    background: var(--fill); white-space: nowrap; }
+  .plan .chip .i { width: 12px; height: 12px; color: var(--text2); }
+  .plan .chip.place { color: #8aa6e6; background: rgba(138, 166, 230, .1); }
+  .plan .chip.time { font: 500 10px var(--mono); letter-spacing: .05em; }
+  .dtl.spine { margin-left: 9px; padding-left: 16px; border-left: 1.5px solid var(--line); }
+  .dtl.spine .plan .row { margin-left: -26px; }
+  button.dgroup { display: flex; width: 100%; text-align: left; }
+  button.dgroup:hover b { color: var(--bone); }
+  .dweeks { display: flex; gap: 6px; margin: 4px 0 2px; }
+  .dweeks span { flex: 1; height: 6px; border-radius: 3px; background: var(--fill2); }
+  .dweeks .d { background: #7fc8a9; }
+  .dweeks .n { background: var(--amber); }
+  .dcheck { display: flex; align-items: baseline; gap: 8px; margin: 4px 0 4px 32px; padding: 7px 10px; border-radius: 10px; font-size: 12.5px; color: var(--bone);
+    background: rgba(230, 220, 200, .06); box-shadow: inset 0 0 0 1px rgba(230, 220, 200, .14); }
+  .dcheck .mono { flex: none; font-size: 7.5px; color: var(--amber); }
+  .dli { display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 0; font-size: 13px; color: #d6cfc3; text-align: left; }
+  .dli .sq { flex: none; width: 14px; height: 14px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px rgba(243, 238, 229, .3); }
+  button.dli:hover .sq { box-shadow: inset 0 0 0 1.5px var(--bone); }
+  .dli.done { color: var(--text2); }
+  .dli.done .sq { background: #7fc8a9; box-shadow: none; }
+  .dli.plain .sq { background: var(--fill2); box-shadow: none; }
+  .dbk { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 0; border-top: .5px solid var(--line); font-size: 13px; }
+  .dbox h3 + .dbk { border-top: 0; }
+  .dbk small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text2); }
+  .dstat { flex: none; padding: 2px 0; font-size: 11px; color: var(--amber); }
+  .dstat.ok { color: #7fc8a9; }
+  .dstat:hover { text-decoration: underline; }
+  .dwarn { display: flex; gap: 9px; padding: 5px 0; font-size: 13px; line-height: 1.4; color: #d6cfc3; }
+  .dwarn i { flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 3px; background: var(--amber); }
   @container ddesk (max-width: 760px) {
     .dpage { grid-template-columns: minmax(0, 1fr); }
   }
@@ -839,6 +890,138 @@
     .dbar { gap: 6px; padding: 0 12px; }
     .dtool .w { display: none; }
     .ddesk { padding: 18px 16px 120px; }
+  }
+
+  /* A report as a document over the stage, as a plan is (designs/thin, round 1, screen 6): its title and opening line,
+     what's in it, its sections with each point's source numbered, and the sources beside them. */
+  .rpage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 56px; width: min(1180px, 100%); margin: 0 auto; padding: 8px 24px 0; }
+  .rmain h1 { margin: 12px 0 0; font: 600 42px/1.06 var(--disp); font-stretch: 114%; letter-spacing: -.035em; overflow-wrap: anywhere; }
+  .rdek { margin: 14px 0 0; max-width: 640px; font-size: 19px; line-height: 1.5; color: #d6cfc3; }
+  .rhow { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; font-size: 12.5px; color: var(--text2); }
+  .rhow .i { width: 14px; height: 14px; }
+  .rtoc { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .rtoc button { height: 30px; padding: 0 13px; border-radius: 15px; font-size: 12.5px; color: #d6cfc3; box-shadow: inset 0 0 0 1px var(--cardline); }
+  .rtoc button:hover { background: var(--fill); }
+  .rsec { margin-top: 32px; max-width: 660px; scroll-margin-top: 20px; }
+  .rsec h2 { margin: 0; font: 600 22px/1.2 var(--disp); font-stretch: 110%; letter-spacing: -.02em; }
+  .rsec .lead { margin: 8px 0 0; font-size: 16px; line-height: 1.55; color: #d6cfc3; }
+  .rsec ul { display: grid; gap: 9px; margin: 12px 0 0; padding: 0; list-style: none; }
+  .rsec li { position: relative; padding-left: 20px; font-size: 15px; line-height: 1.55; color: #e2dbcf; }
+  .rsec li::before { content: ""; position: absolute; left: 3px; top: .68em; width: 5px; height: 5px; border-radius: 3px; background: rgba(243, 238, 229, .35); }
+  .rsrc { display: inline-grid; place-items: center; min-width: 19px; height: 19px; margin-left: 6px; padding: 0 5px; border-radius: 10px; vertical-align: 2px;
+    font: 500 9px var(--mono); text-decoration: none; background: rgba(240, 180, 106, .14); color: var(--amber); }
+  .rsrc:hover, .rsrc.on { background: var(--amber); color: #1a1208; }
+  .rlab { font-size: 8.5px; color: var(--text2); }
+  .rcard { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 4px 12px; margin-top: 12px; padding: 14px 15px; border-radius: 16px; color: var(--text);
+    text-decoration: none; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .rcard:hover, .rcard.on { background: linear-gradient(160deg, rgba(240, 180, 106, .08), transparent 70%), var(--card); box-shadow: inset 0 0 0 1.5px rgba(240, 180, 106, .55); }
+  .rcard .num { grid-row: 1 / span 2; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font: 500 10px var(--mono);
+    background: var(--fill2); color: #d6cfc3; }
+  .rcard:hover .num, .rcard.on .num { background: var(--amber); color: #1a1208; }
+  .rcard b { font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere; }
+  .rcard span { font-size: 12px; color: var(--text2); overflow-wrap: anywhere; }
+  .rmade { margin: 22px 0 0; padding-top: 16px; border-top: .5px solid var(--line); font-size: 12.5px; line-height: 1.5; color: var(--text2); }
+  @container ddesk (max-width: 900px) {
+    .rpage { grid-template-columns: minmax(0, 1fr); gap: 28px; padding: 0; }
+    .rmain h1 { font-size: 32px; }
+  }
+  /* Quizzes and cards: one sheet over whatever is shown, the card or the question large in it (designs/thin, round 1). */
+  .study { position: absolute; inset: var(--top) 0 0 0; z-index: 6; overflow-y: auto; scrollbar-width: thin; background: rgba(11, 10, 9, .9);
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); --paper: #efe7d6; --ink: #1b1813; --serif: "Iowan Old Style", Palatino, Georgia, serif;
+    --green: #7fc8a9; --forget: #ff7a6e; }
+  .study[hidden] { display: none; }
+  body.studying .dockwrap { z-index: 7; visibility: visible; }
+  .study-in { width: min(720px, calc(100% - 2 * var(--gutter))); margin: 26px auto 140px; }
+  .study .sh { display: flex; align-items: center; gap: 12px; }
+  .study .sh .k { min-width: 0; font-size: 9px; color: var(--amber); }
+  .study .sh .n { margin-left: auto; font-size: 9px; color: var(--text2); white-space: nowrap; }
+  .study .sh .x { flex: none; width: 28px; height: 28px; border-radius: 14px; display: grid; place-items: center; background: var(--fill); color: var(--text2); }
+  .study .sh .x:hover { background: var(--fill2); color: var(--text); }
+  .study .sh .x .i { width: 12px; height: 12px; }
+  .study .sprog { display: flex; gap: 4px; margin-top: 12px; }
+  .study .sprog i { flex: 1; height: 4px; border-radius: 2px; background: rgba(243, 238, 229, .12); }
+  .study .sprog i.done, .study .sprog i.got { background: var(--bone); }
+  .study .sprog i.again { background: var(--amber); }
+  .study .sprog i.right { background: var(--green); }
+  .study .sprog i.wrong { background: var(--forget); }
+  .study .sprog i.now { background: transparent; box-shadow: inset 0 0 0 1.5px var(--bone); }
+  .study .deck { position: relative; width: min(620px, 100%); height: 330px; margin: 30px auto 0; perspective: 1600px; }
+  .study .under { position: absolute; inset: 0; border-radius: 20px; background: #d9d0bd; transform: translateY(9px) scale(.975); opacity: .22; }
+  .study .under.two { transform: translateY(18px) scale(.95); opacity: .1; }
+  .study .flip { position: absolute; inset: 0; transform-style: preserve-3d; transition: transform .55s cubic-bezier(.2, .7, .2, 1); cursor: pointer; }
+  .study .flip.turned { transform: rotateY(180deg); cursor: default; }
+  .study .paper { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 26px 30px; border-radius: 20px; background: var(--paper); color: var(--ink);
+    box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .9); -webkit-backface-visibility: hidden; backface-visibility: hidden; }
+  .study .paper.back { transform: rotateY(180deg); }
+  .study .pk { display: flex; justify-content: space-between; gap: 16px; font: 500 8.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: #7a7263; }
+  .study .term { flex: 1; display: grid; place-items: center; padding: 0 20px; text-align: center; font: 600 40px/1.12 var(--disp); font-stretch: 112%;
+    letter-spacing: -.03em; overflow-wrap: anywhere; }
+  .study .turn { align-self: center; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #7a7263; }
+  .study .turn .i { width: 14px; height: 14px; }
+  .study .meaning { flex: 1; display: flex; align-items: center; padding-right: 10px; font: 400 22px/1.45 var(--serif); color: #2a251d; overflow-wrap: anywhere; }
+  .study .from { align-self: flex-start; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #6e675c; text-decoration: underline;
+    text-underline-offset: 3px; }
+  .study .from .i { width: 13px; height: 13px; }
+  .study .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 5px; font: 500 9px var(--mono);
+    box-shadow: inset 0 0 0 1px currentColor; opacity: .55; }
+  .study .acts { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+  .study .sbtn { display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 20px; border-radius: 22px; font-size: 14px; font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(243, 238, 229, .18); }
+  .study .sbtn:hover:not(:disabled) { background: var(--fill); }
+  .study .sbtn:disabled { opacity: .45; }
+  .study .sbtn.bone { background: var(--bone); color: var(--onbone); box-shadow: none; }
+  .study .sbtn.bone:hover:not(:disabled) { background: #f1e8d6; }
+  .study .sbtn.plain { box-shadow: none; color: var(--text2); }
+  .study .sbtn .i { width: 15px; height: 15px; }
+  .study .say { margin: 14px 0 0; text-align: center; font-size: 12.5px; color: var(--text2); }
+  .study .say.left { text-align: left; }
+  .study .say q { color: #d6cfc3; quotes: "“" "”"; }
+  .study .q { margin: 34px 0 0; font: 600 31px/1.22 var(--disp); font-stretch: 112%; letter-spacing: -.025em; overflow-wrap: anywhere; }
+  .study .opts { display: grid; gap: 10px; margin-top: 28px; }
+  .study .opt { display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 10px 20px 10px 14px; border-radius: 18px; text-align: left;
+    font-size: 17px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .study .opt:hover:not(:disabled), .study .opt.picked { box-shadow: inset 0 0 0 1.5px rgba(230, 220, 200, .45); }
+  .study .opt .l { flex: none; width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; font: 500 12px var(--mono);
+    background: var(--fill2); color: #d6cfc3; }
+  .study .opt .t { flex: 1; min-width: 0; }
+  .study .opt .tag { display: flex; align-items: center; gap: 6px; font: 500 8.5px var(--mono); letter-spacing: .13em; text-transform: uppercase; white-space: nowrap; }
+  .study .opt .tag .i { width: 13px; height: 13px; }
+  .study .opt.right { background: linear-gradient(90deg, rgba(127, 200, 169, .16), rgba(127, 200, 169, .05)); box-shadow: inset 0 0 0 1.5px rgba(127, 200, 169, .6); }
+  .study .opt.right .l { background: var(--green); color: #0d1a14; }
+  .study .opt.right .tag { color: var(--green); }
+  .study .opt.wrong { box-shadow: inset 0 0 0 1.5px rgba(255, 122, 110, .55); }
+  .study .opt.wrong .l { background: rgba(255, 122, 110, .2); color: var(--forget); }
+  .study .opt.wrong .tag { color: var(--forget); }
+  .study .opt.quiet { opacity: .4; }
+  .study .why { display: flex; align-items: center; gap: 14px; margin-top: 20px; padding: 14px 18px; border-radius: 16px; background: rgba(243, 238, 229, .04);
+    box-shadow: inset 0 0 0 1px var(--cardline); }
+  .study .pg { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 16px; background: var(--fill2);
+    font-size: 12.5px; font-weight: 600; }
+  .study .pg:hover { background: rgba(243, 238, 229, .18); }
+  .study .pg .i { width: 13px; height: 13px; }
+  .study .why p { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
+  .study .end { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 34px; align-items: center; margin-top: 30px; }
+  .study .ring { position: relative; width: 200px; height: 200px; }
+  .study .ring svg { width: 200px; height: 200px; transform: rotate(-90deg); }
+  .study .ring .v { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+  .study .ring b { display: block; font: 600 52px/1 var(--disp); font-stretch: 112%; letter-spacing: -.04em; }
+  .study .ring span { display: block; margin-top: 6px; font: 500 9px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--text2); }
+  .study .end h2 { margin: 0; font: 600 30px/1.15 var(--disp); font-stretch: 112%; letter-spacing: -.025em; }
+  .study .end p { margin: 8px 0 0; font-size: 15px; line-height: 1.5; color: #cfc8bc; }
+  .study .miss { display: grid; gap: 8px; margin-top: 18px; }
+  .study .miss button { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 14px; text-align: left; font-size: 14px;
+    background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+  .study .miss button:hover { box-shadow: inset 0 0 0 1px rgba(230, 220, 200, .4); }
+  .study .miss .mono { font-size: 8.5px; color: var(--forget); white-space: nowrap; }
+  .study .miss .t { flex: 1; min-width: 0; }
+  .study .miss .p { font-size: 12px; color: var(--text2); white-space: nowrap; }
+  .study .end .acts { justify-content: flex-start; }
+  @media (max-width: 640px) {
+    .study .deck { height: 300px; }
+    .study .term { font-size: 30px; }
+    .study .meaning { font-size: 18px; }
+    .study .q { font-size: 24px; }
+    .study .end { grid-template-columns: 1fr; justify-items: center; }
   }
 
   /* Memory over the stage: what Fren remembers, where each came from, and forgetting it (designs/memory, round 2). */
@@ -1099,6 +1282,9 @@
     #print .what { flex: 1; }
     #print .when { font: 500 7.5pt var(--mono); letter-spacing: .1em; text-transform: uppercase; color: #6e675c; white-space: nowrap; }
     #print .after { margin: 14pt 0 0; color: #4a443b; }
+    #print .goal { margin: -10pt 0 6pt; }
+    #print .facts { margin: 0 0 14pt; font-size: 10.5pt; color: #4a443b; }
+    #print .check { margin: 0 0 9pt 19pt; font-size: 10.5pt; color: #4a443b; }
     #print h2 { margin: 16pt 0 4pt; font: 600 14pt/1.3 var(--disp); }
     #print .lead { margin: 0 0 5pt; }
     #print ul { margin: 0; padding-left: 14pt; }
@@ -1132,7 +1318,7 @@
       <button class="tb" id="controls-toggle" type="button" aria-label="Quick controls: Mind, voice, speed and volume" aria-expanded="false" aria-controls="controls">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
       </button>
-      <button class="tb" id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+      <button class="tb" id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-pressed="false" aria-controls="settings">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
       </button>
     </div>
@@ -1228,6 +1414,8 @@
     <div class="mdlg" id="mem-dlg" hidden><div class="mdbox" id="mem-dlg-box" role="dialog" aria-modal="true" aria-labelledby="mem-dlg-title"></div></div>
   </section>
 
+  <section class="study" id="study" aria-label="Study" hidden><div class="study-in" id="study-in"></div></section>
+
   <section class="docview" id="docview" aria-label="Plan">
     <div class="dbar" id="doc-bar"></div>
     <div class="ddesk" id="doc-desk"></div>
@@ -1288,62 +1476,92 @@
     <button class="more" id="more-settings" type="button">More in Settings…</button>
   </div>
 
-  <dialog class="sheet" id="settings" aria-labelledby="settings-title">
-    <header class="sheet-top"><b id="settings-title">Settings</b><button id="settings-close" type="button" aria-label="Close" title="Close (Esc)">×</button></header>
-    <section class="set">
-      <div class="set-head"><h2 class="disp" id="keep-title">Kept speech</h2>
-        <button class="sw" id="keep-speech" type="button" role="switch" aria-checked="false" aria-labelledby="keep-title"></button></div>
-      <p>Fren keeps the sound of what anyone in the room says to it, so it can learn your voice. The words stay in its memory either way. <b>The sound never leaves this computer.</b></p>
-      <div class="lab mono">How long<b id="kept-size">–</b></div>
-      <div class="seg" id="keep-for" role="radiogroup" aria-label="How long kept speech stays">
-        <button type="button" role="radio" aria-checked="false" data-for="month">30 days<small>Sound goes a month after it was said, except the talks it learned your voice from</small></button>
-        <button type="button" role="radio" aria-checked="false" data-for="my_voice">Keep my voice<small>Yours stays to learn from. Others' goes after 30 days, once Fren knows your voice</small></button>
-      </div>
-      <div class="set-row" id="forget-ask"><button class="pill red" id="forget-speech" type="button">Delete kept speech…</button></div>
-      <div class="set-row" id="forget-sure" hidden>
-        <span>Delete all the kept speech? It can't be brought back. The words stay in Fren's memory.</span>
-        <button class="pill red" id="forget-yes" type="button">Delete</button><button class="pill" id="forget-no" type="button">Cancel</button>
-      </div>
-    </section>
-    <section class="set">
-      <div class="set-head"><h2 class="disp" id="guard-title">Only my voice</h2>
-        <button class="sw" id="voice-guard" type="button" role="switch" aria-checked="true" aria-labelledby="guard-title"></button></div>
-      <p>On, what Fren remembers about you (your facts, people, plans, notes and past talks) answers only your voice or your typing. Anyone else gets the general Fren, and nothing they say is kept as yours. Until Fren knows your voice, it treats every voice as someone else's.</p>
-      <p>Off, <b>anyone who talks to Fren can hear what it remembers about you</b>, and what they say is kept as yours.</p>
-    </section>
-    <section class="set">
-      <div class="set-head"><h2 class="disp" id="sight-title">Camera</h2>
-        <button class="sw" id="sight" type="button" role="switch" aria-checked="false" aria-labelledby="sight-title"></button></div>
-      <p>On, when a question is about what's around, Fren takes one photo with this computer's camera, shows it to you and describes it. The photo isn't kept. It works from Fren's next start; the first time, its vision model downloads then.</p>
-    </section>
-    <section class="set">
-      <div class="set-head"><h2 class="disp" id="lookups-title">Look things up without asking</h2>
-        <button class="sw" id="look-up-unasked" type="button" role="switch" aria-checked="true" aria-labelledby="lookups-title"></button></div>
-      <p>On, Fren looks up questions on facts, advice and things to bring up on the web, even when you didn't ask it to. The words it searches for go to Wikipedia, the news, or the search service you set up; nothing else does.</p>
-      <p>Off, it looks something up only when you ask it to.</p>
-    </section>
-    <section class="set" aria-labelledby="words-title">
-      <h2 class="disp" id="words-title">Words you taught</h2>
-      <p>Fren hears these the way you spell them and says them the way you say them. Spell one to it ("It's spelled Z, U, R, I"), type it, or tell it how it's said ("It's pronounced zoo-ree").</p>
-      <ul class="words" id="words" aria-live="polite"></ul>
-    </section>
-    <section class="set" id="uninstall" aria-labelledby="uninstall-title" hidden>
-      <h2 class="disp" id="uninstall-title">Uninstall Ukoo</h2>
-      <p>Takes Ukoo off this computer: the app, and the voice, hearing and AI models it downloaded.</p>
-      <div class="seg" id="uninstall-keep" role="radiogroup" aria-label="What uninstalling keeps">
-        <button type="button" role="radio" aria-checked="true" data-keep="memory">Keep my memory<small>Conversations, voice and Library stay, for when you install it again</small></button>
-        <button type="button" role="radio" aria-checked="false" data-keep="nothing">Delete everything<small>Fren's memory goes too, for good</small></button>
-      </div>
-      <div class="set-row" id="uninstall-ask"><button class="pill red" id="uninstall-start" type="button">Uninstall Ukoo…</button></div>
-      <div class="set-row" id="uninstall-sure" hidden>
-        <span id="uninstall-question"></span>
-        <button class="pill red" id="uninstall-yes" type="button"></button><button class="pill" id="uninstall-no" type="button">Cancel</button>
-      </div>
-      <p class="said" id="uninstall-said" aria-live="polite" hidden></p>
-      <ul class="left" id="uninstall-left" hidden></ul>
-      <div class="set-row" id="uninstall-done" hidden><button class="pill" id="uninstall-close" type="button">Done</button></div>
-    </section>
-  </dialog>
+  <section class="setv" id="settings" aria-label="Settings">
+    <nav class="srail" id="set-rail" aria-label="Settings">
+      <h1>Settings</h1>
+      <button type="button" data-pane="privacy" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>Privacy<em id="rail-privacy"></em></button>
+      <button type="button" data-pane="sense" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="7" width="17" height="12" rx="3"/><circle cx="12" cy="13" r="3.2"/><path d="M8.5 7 10 4.5h4L15.5 7"/></svg>Camera and web<em id="rail-sense"></em></button>
+      <button type="button" data-pane="words" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18 8.5 6h1L14 18M5.8 13.5h7.4M17 9v9"/></svg>Words taught<em id="rail-words"></em></button>
+      <button type="button" data-pane="mac" aria-pressed="false" id="rail-mac"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>Ukoo on this Mac</button>
+    </nav>
+    <div class="spane" id="set-pane">
+      <section data-pane="privacy" aria-labelledby="pane-privacy">
+        <h2 class="pane" id="pane-privacy">Privacy</h2>
+        <p class="intro">Everything Fren knows stays on this Mac, encrypted. These decide whose words reach what it remembers, and whether the sound of them is kept.</p>
+        <div class="keeps">
+          <div><span class="mono">Memory</span><b>Encrypted here</b><span>Its key is in this Mac's keychain. An export is the only copy.</span></div>
+          <div><span class="mono">Who it remembers</span><b id="keeps-who">–</b><span id="keeps-who-says"></span></div>
+          <div><span class="mono">Sound</span><b id="keeps-sound">–</b><span id="keeps-sound-says"></span></div>
+        </div>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="guard-title">Only my voice</h2>
+            <button class="sw" id="voice-guard" type="button" role="switch" aria-checked="true" aria-labelledby="guard-title"></button></div>
+          <p>On, what Fren remembers about you (your facts, people, plans, notes and past talks) answers only your voice or your typing. Anyone else gets the general Fren, and nothing they say is kept as yours. Until Fren knows your voice, it treats every voice as someone else's.</p>
+          <p>Off, <b>anyone who talks to Fren can hear what it remembers about you</b>, and what they say is kept as yours.</p>
+        </section>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="keep-title">Kept speech</h2>
+            <button class="sw" id="keep-speech" type="button" role="switch" aria-checked="false" aria-labelledby="keep-title"></button></div>
+          <p>Fren keeps the sound of what anyone in the room says to it, so it can learn your voice. The words stay in its memory either way. <b>The sound never leaves this computer.</b></p>
+          <div class="lab mono">How long<b id="kept-size">–</b></div>
+          <div class="seg" id="keep-for" role="radiogroup" aria-label="How long kept speech stays">
+            <button type="button" role="radio" aria-checked="false" data-for="month">30 days<small>Sound goes a month after it was said, except the talks it learned your voice from</small></button>
+            <button type="button" role="radio" aria-checked="false" data-for="my_voice">Keep my voice<small>Yours stays to learn from. Others' goes after 30 days, once Fren knows your voice</small></button>
+          </div>
+          <div class="set-row" id="forget-ask"><button class="pill red" id="forget-speech" type="button">Delete kept speech…</button></div>
+          <div class="set-row" id="forget-sure" hidden>
+            <span>Delete all the kept speech? It can't be brought back. The words stay in Fren's memory.</span>
+            <button class="pill red" id="forget-yes" type="button">Delete</button><button class="pill" id="forget-no" type="button">Cancel</button>
+          </div>
+        </section>
+      </section>
+      <section data-pane="sense" hidden aria-labelledby="pane-sense">
+        <h2 class="pane" id="pane-sense">Camera and web</h2>
+        <p class="intro">What Fren may use beyond what you say: this Mac's camera when a question is about what's around, and the web.</p>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="sight-title">Camera</h2>
+            <button class="sw" id="sight" type="button" role="switch" aria-checked="false" aria-labelledby="sight-title"></button></div>
+          <p>On, when a question is about what's around, Fren takes one photo with this computer's camera, shows it to you and describes it. The photo isn't kept. It works from Fren's next start; the first time, its vision model downloads then.</p>
+        </section>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="lookups-title">Look things up without asking</h2>
+            <button class="sw" id="look-up-unasked" type="button" role="switch" aria-checked="false" aria-labelledby="lookups-title"></button></div>
+          <p>On, Fren looks up questions on facts, advice and things to bring up on the web, even when you didn't ask it to. The words it searches for go to Wikipedia, the news, or the search service you set up; nothing else does.</p>
+          <p>Off, it looks something up only when you ask it to.</p>
+        </section>
+      </section>
+      <section data-pane="words" hidden aria-labelledby="pane-words">
+        <h2 class="pane" id="pane-words">Words taught</h2>
+        <p class="intro">Names and words Fren was taught to hear and say your way.</p>
+        <section class="set" aria-labelledby="words-title">
+          <h2 class="disp" id="words-title">Words you taught</h2>
+          <p>Fren hears these the way you spell them and says them the way you say them. Spell one to it ("It's spelled Z, U, R, I"), type it, or tell it how it's said ("It's pronounced zoo-ree").</p>
+          <ul class="words" id="words" aria-live="polite"></ul>
+        </section>
+      </section>
+      <section data-pane="mac" hidden aria-labelledby="pane-mac">
+        <h2 class="pane" id="pane-mac">Ukoo on this Mac</h2>
+        <p class="intro">Taking Ukoo off this computer, with or without what Fren remembers.</p>
+        <section class="set" id="uninstall" aria-labelledby="uninstall-title" hidden>
+          <h2 class="disp" id="uninstall-title">Uninstall Ukoo</h2>
+          <p>Takes Ukoo off this computer: the app, and the voice, hearing and AI models it downloaded.</p>
+          <div class="seg" id="uninstall-keep" role="radiogroup" aria-label="What uninstalling keeps">
+            <button type="button" role="radio" aria-checked="true" data-keep="memory">Keep my memory<small>Conversations, voice and Library stay, for when you install it again</small></button>
+            <button type="button" role="radio" aria-checked="false" data-keep="nothing">Delete everything<small>Fren's memory goes too, for good</small></button>
+          </div>
+          <div class="set-row" id="uninstall-ask"><button class="pill red" id="uninstall-start" type="button">Uninstall Ukoo…</button></div>
+          <div class="set-row" id="uninstall-sure" hidden>
+            <span id="uninstall-question"></span>
+            <button class="pill red" id="uninstall-yes" type="button"></button><button class="pill" id="uninstall-no" type="button">Cancel</button>
+          </div>
+          <p class="said" id="uninstall-said" aria-live="polite" hidden></p>
+          <ul class="left" id="uninstall-left" hidden></ul>
+          <div class="set-row" id="uninstall-done" hidden><button class="pill" id="uninstall-close" type="button">Done</button></div>
+        </section>
+      </section>
+    </div>
+    <footer class="sfoot"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>Nothing here leaves this Mac.</footer>
+  </section>
 
   <aside class="dev" id="system" aria-label="Developer">
     <section>
@@ -1404,6 +1622,7 @@
       if (libShown()) libOpen(false);
       if (memShown()) memOpen(false);
       if (docShown) docView(false);
+      if (settingsShown()) settingsOpen(false);
       controls(false);
     }
     document.body.classList.toggle("docs-open", open);
@@ -1435,16 +1654,25 @@
     for (const button of $("settings").querySelectorAll(".set:not(#uninstall) button")) button.disabled = off;
     $("keep-speech").setAttribute("aria-checked", String(!!settings?.keep_speech));
     $("voice-guard").setAttribute("aria-checked", String(settings?.voice_guard !== false));
-    $("look-up-unasked").setAttribute("aria-checked", String(settings?.look_up_unasked !== false));
+    $("look-up-unasked").setAttribute("aria-checked", String(!!settings?.look_up_unasked));
     $("sight").setAttribute("aria-checked", String(!!settings?.sight));
     for (const button of $("keep-for").children) button.setAttribute("aria-checked", String(button.dataset.for === settings?.keep_speech_for));
     const bytes = settings?.kept_speech_bytes, size = SIZES.find(([from]) => bytes >= from);
     $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} on this Mac` : "Nothing kept yet";
+    const guarded = settings?.voice_guard !== false, voice = settings?.keep_speech_for === "my_voice";
+    const kept = !settings?.keep_speech ? "Not kept" : `${voice ? "Your voice" : "30 days"}${size ? `, ${size[1](bytes)}` : ""}`;
+    $("rail-privacy").textContent = off ? "" : guarded ? "Your voice" : "Anyone";
+    $("rail-sense").textContent = off ? "" : [settings.sight && "Camera", settings.look_up_unasked && "Web"].filter(Boolean).join(", ") || "Off";
+    $("keeps-who").textContent = off ? "–" : guarded ? "Only your voice" : "Anyone who talks";
+    $("keeps-who-says").textContent = off ? "" : guarded ? "Guests get the general Fren; nothing they say is kept as yours." : "Anyone who talks to Fren can hear what it remembers about you.";
+    $("keeps-sound").textContent = off ? "–" : kept;
+    $("keeps-sound-says").textContent = off || !settings.keep_speech ? "" : voice ? "Others' sound goes after 30 days." : "Sound goes a month after it was said.";
   }
   const sure = (asking) => { $("forget-ask").hidden = asking; $("forget-sure").hidden = !asking; };
   // The words taught: asked for as Settings open, and sent again whenever Fren learns or forgets one.
   let taught = null;
   function showWords() {
+    $("rail-words").textContent = taught?.length ? String(taught.length) : "";
     const list = $("words");
     if (!taught) return list.replaceChildren();
     if (!taught.length) return list.replaceChildren(Object.assign(document.createElement("li"), { className: "none", textContent: "None yet." }));
@@ -1471,7 +1699,7 @@
     }
     showSettings();
     showWords();
-    $("settings").showModal();
+    settingsOpen(true);
     send({ type: "settings" });
     send({ type: "words" });
   }
@@ -1480,12 +1708,26 @@
     showSettings();
     send({ type: "set", name, value });
   }
-  $("settings-toggle").addEventListener("click", openSettings);
-  $("more-settings").addEventListener("click", openSettings);
-  $("settings-close").addEventListener("click", () => $("settings").close());
-  $("settings").addEventListener("click", (e) => { if (e.target === $("settings") && !uninstalling) $("settings").close(); });
+  const settingsShown = () => document.body.classList.contains("set-open");
   // While Ukoo is uninstalled, Settings stay open to say how it went.
-  $("settings").addEventListener("cancel", (e) => { if (uninstalling) e.preventDefault(); });
+  function settingsOpen(open) {
+    if (!open && uninstalling) return;
+    if (open) {
+      if (libShown()) libOpen(false);
+      if (memShown()) memOpen(false);
+      if (docsShown()) docsOpen(false);
+      if (docShown) docView(false);
+    }
+    document.body.classList.toggle("set-open", open);
+    $("settings-toggle").setAttribute("aria-pressed", String(open));
+  }
+  function settingsPane(name) {
+    for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.setAttribute("aria-pressed", String(button.dataset.pane === name));
+    for (const pane of $("set-pane").children) pane.hidden = pane.dataset.pane !== name;
+  }
+  for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.addEventListener("click", () => settingsPane(button.dataset.pane));
+  $("settings-toggle").addEventListener("click", () => (settingsShown() ? settingsOpen(false) : openSettings()));
+  $("more-settings").addEventListener("click", openSettings);
   $("keep-speech").addEventListener("click", () => set("keep_speech", !settings.keep_speech));
   $("voice-guard").addEventListener("click", () => set("voice_guard", !settings.voice_guard));
   $("look-up-unasked").addEventListener("click", () => set("look_up_unasked", !settings.look_up_unasked));
@@ -1514,9 +1756,8 @@
   }
   const uninstallButtons = (on) => {
     for (const button of $("uninstall").querySelectorAll("button")) button.disabled = !on;
-    $("settings-close").disabled = !on;
   };
-  $("uninstall").hidden = app !== "serve";
+  $("uninstall").hidden = $("rail-mac").hidden = app !== "serve";
   showKeep();
   for (const button of $("uninstall-keep").children) button.addEventListener("click", () => { keep = button.dataset.keep; showKeep(); unsure(false); });
   $("uninstall-start").addEventListener("click", () => { unsure(true); $("uninstall-no").focus(); });
@@ -1848,13 +2089,13 @@
   }
   // `chip` is the conversation's chip a sketch is opened again from; a new sketch gets one of its own.
   function showCard(event, chip) {
-    const sketch = event.kind === "sketch", plan = event.kind === "plan", report = event.kind === "report";
+    const sketch = event.kind === "sketch", plan = event.kind === "plan";
     const lit = document.querySelector('.att[aria-pressed="true"]');
     $("card").hidden = false;
-    $("card").classList.toggle("wide", sketch || plan || report);
+    $("card").classList.toggle("wide", sketch || plan);
     pressed(null);
-    $("stage").classList.toggle("showing", sketch || plan || report);
-    $("stage").classList.toggle("showing-doc", plan || report);
+    $("stage").classList.toggle("showing", sketch || plan);
+    $("stage").classList.toggle("showing-doc", plan);
     $("stage").classList.add("showing-any");
     $("card-title").textContent = (plan ? event.topic : event.title) ?? "";
     $("card-caption").textContent = event.caption ?? "";
@@ -1871,32 +2112,22 @@
     body.className = "card-body";
     camp = null;
     if (event.kind === "image" || event.kind === "camera") {
-      body.append(Object.assign(new Image(), { className: "picture", alt: event.title ?? "", src: event.src }));
+      body.classList.add("photo-body");
+      const alt = event.title ?? "";
+      body.append(grows(photo(event.src, alt), "picture", `Open the picture${alt ? ` of ${alt}` : ""}`));
     } else if (event.kind === "map") {
-      body.append(tiles(event.lat, event.lon, event.zoom, body.clientWidth || 280));
+      body.classList.add("map");
+      const href = `https://www.openstreetmap.org/?mlat=${event.lat}&mlon=${event.lon}#map=${event.zoom}/${event.lat}/${event.lon}`;
+      body.append(grows(tiles(event.lat, event.lon, event.zoom), "map", `Open the map of ${event.title ?? "this place"}`, () =>
+        source.replaceChildren(Object.assign(document.createElement("a"), { href, target: "_blank", rel: "noopener", textContent: "Open in OpenStreetMap" }))));
     } else if (event.kind === "places") {
       camp = drawCamp(event);
       body.append(camp.svg);
     } else if (sketch) {
       drawSketch(body, event, !chip);
       pressed(chip ?? keepSketch(event));
-    } else if (event.kind === "quiz" || event.kind === "flashcard") {
-      body.className = "card-body plan";
-      $("card-title").textContent = event.kind === "quiz" ? `Quiz · ${event.n} of ${event.of}` : `Card ${event.n} of ${event.of}`;
-      if (event.kind === "quiz") {
-        body.append(Object.assign(document.createElement("p"), { textContent: event.question }));
-        event.options.forEach((option, i) => body.append(Object.assign(document.createElement("button"), {
-          className: "pill", type: "button", textContent: `${"ABC"[i]}. ${option}${event.right === i ? "  ✓" : ""}`, disabled: event.right != null,
-          onclick: () => send({ type: "answer", item: event.item, choice: i }), style: "display:block;margin:6px 0",
-        })));
-      } else {
-        body.append(Object.assign(document.createElement("p"), { textContent: event.front, style: "font-weight:600;font-size:17px" }),
-          Object.assign(document.createElement("p"), { textContent: event.back }));
-        for (const [label, choice] of [["Again", 0], ["Got it", 1]]) body.append(Object.assign(document.createElement("button"), { className: "pill", type: "button", textContent: label, onclick: () => send({ type: "answer", item: event.item, choice }), style: "margin-right:6px" }));
-      }
-    } else if (plan || report) {
-      if (plan) drawPlan(body, event);
-      else drawReport(body, event);
+    } else if (plan) {
+      drawPlan(body, event);
       // Asked for again by this page, from the Docs list or a tick, it's an earlier one: no chip goes on the latest line,
       // and what was lit for it stays lit.
       const again = asking === event.doc;
@@ -1958,7 +2189,13 @@
         }
         redraw();
       });
-      row.append(tickOf(i + 1, null, step), what);
+      // A laid-out step's time, place and note go under it.
+      const meta = [
+        step.time && span("chip time", step.time),
+        step.place && make("span", { className: "chip place" }, icon(ICONS.pin), step.place),
+        step.note && span("chip", step.note),
+      ].filter(Boolean);
+      row.append(tickOf(i + 1, null, step), meta.length ? make("div", { className: "wbody" }, what, make("div", { className: "meta" }, ...meta)) : what);
       if (i === next) row.append(span("now", "Next"));
       if (step.when) row.append(span("when", step.when));
       if (parts.length) {
@@ -2007,45 +2244,9 @@
   }
   // A report: its sections, each point marked with the number of the page it came from, which opens it; then the pages,
   // what was searched for, and its exports.
-  function drawReport(body, report) {
-    shownPlan = null;
-    body.classList.add("report");
-    const link = (source, text) => Object.assign(document.createElement("a"), { href: source.link, target: "_blank", rel: "noopener", textContent: text });
-    for (const section of report.sections) {
-      const part = document.createElement("section");
-      part.append(Object.assign(document.createElement("h3"), { textContent: section.heading }));
-      if (section.lead) part.append(Object.assign(document.createElement("p"), { className: "lead", textContent: section.lead }));
-      const points = document.createElement("ul");
-      points.append(...section.points.map((point) => {
-        const item = Object.assign(document.createElement("li"), { textContent: point.text });
-        const source = report.sources[point.source - 1];
-        if (source) {
-          const mark = document.createElement("sup");
-          mark.append(Object.assign(link(source, String(point.source)), { title: source.title }));
-          item.append(mark);
-        }
-        return item;
-      }));
-      part.append(points);
-      body.append(part);
-    }
-    const sources = Object.assign(document.createElement("ol"), { className: "sources" });
-    sources.append(...report.sources.map((source) => {
-      const item = document.createElement("li");
-      item.append(link(source, source.title));
-      if (source.site) item.append(` · ${source.site}`);
-      return item;
-    }));
-    body.append(sources);
-    if (report.looked_up) {
-      const looked = `Searched for "${report.looked_up}", and the pages above were opened to read it.`;
-      body.append(Object.assign(document.createElement("p"), { className: "looked", textContent: looked }));
-    }
-    body.append(exportsFor(report, [["PDF", printReport], ["Markdown", saveMarkdown]]));
-  }
   // The plan shown again as it is here: a step opened, folded, or being written for.
   function redraw() {
-    if (docShown) drawDoc(docShown);
+    if (docShown?.kind === "plan") drawDoc(docShown);
     if (!shownPlan || $("card").hidden) return;
     const body = $("card-body"), top = body.scrollTop;
     body.replaceChildren();
@@ -2071,7 +2272,7 @@
       ? docButton(doc.title, `Report · ${clockTime()} · ${doc.sources.length} sources`)
       : docButton(doc.topic, `Plan · ${clockTime()} · ${doc.steps.length} steps`);
     chip.dataset.doc = doc.doc;
-    chip.addEventListener("click", () => (doc.kind === "plan" ? openDoc(doc.doc) : showCard(doc, chip)));
+    chip.addEventListener("click", () => (doc.kind === "plan" ? openDoc(doc.doc) : showReport(doc)));
     turn.append(chip);
     return chip;
   }
@@ -2160,20 +2361,49 @@
     $("print").replaceChildren();
     add("h1", { textContent: plan.topic });
     add("p", { className: "made", textContent: plan.caption });
+    if (plan.goal) add("p", { className: "goal", textContent: plan.goal });
+    if (plan.facts?.length) add("p", { className: "facts", textContent: plan.facts.map((known) => `${known.label}: ${known.value}`).join(" · ") });
     const checklist = (items, className) => {
       const list = Object.assign(document.createElement("ol"), { className });
       list.append(...items.map((item) => {
         const row = Object.assign(document.createElement("li"), { className: item.done ? "done" : "" });
         const line = Object.assign(document.createElement("div"), { className: "line" });
         line.append(Object.assign(document.createElement("span"), { className: "box" }), Object.assign(document.createElement("span"), { className: "what", textContent: item.text }));
-        if (item.when) line.append(Object.assign(document.createElement("span"), { className: "when", textContent: item.when }));
+        // Laid out, a step's time, place and note stand where its when would.
+        const aside = [item.time, item.place, item.note].filter(Boolean).join(" · ") || item.when;
+        if (aside) line.append(Object.assign(document.createElement("span"), { className: "when", textContent: aside }));
         row.append(line);
         if (item.parts?.length) row.append(checklist(item.parts, "parts"));
         return row;
       }));
       return list;
     };
-    $("print").append(checklist(plan.steps, ""));
+    if (plan.phases?.length) {
+      for (const phase of plan.phases) {
+        add("h2", { textContent: phase.note ? `${phase.title}: ${phase.note}` : phase.title });
+        $("print").append(checklist(phase.steps.map((n) => plan.steps[n - 1]).filter(Boolean), ""));
+        const checkpoint = phase.checkpoint;
+        if (checkpoint) {
+          const when = checkpoint.reached ? `, reached ${dayMonth(checkpoint.reached)}` : checkpoint.by ? `, by ${dayMonth(checkpoint.by)}` : "";
+          add("p", { className: "check", textContent: `Checkpoint: ${checkpoint.text}${when}` });
+        }
+      }
+    } else {
+      $("print").append(checklist(plan.steps, ""));
+    }
+    for (const list of plan.lists ?? []) {
+      add("h2", { textContent: list.title });
+      const items = add("ul", {});
+      const ticks = list.kind === "check" || list.kind === "book";
+      for (const item of list.items) {
+        const mark = ticks ? (item.done ? "☑ " : "☐ ") : "";
+        items.append(Object.assign(document.createElement("li"), { textContent: `${mark}${item.text}${item.note ? ` (${item.note})` : ""}` }));
+      }
+    }
+    if (plan.check_in) {
+      add("h2", { textContent: "When to check in" });
+      add("p", { textContent: plan.check_in });
+    }
     if (plan.after) add("p", { className: "after", textContent: plan.after });
     add("footer", { textContent: "UKOO" });
     window.print();
@@ -2398,26 +2628,162 @@
   function pressed(chip) {
     for (const each of document.querySelectorAll(".att")) each.setAttribute("aria-pressed", String(each === chip));
   }
-  // OpenStreetMap's 256-pixel tiles around a point, with a pin on it.
-  function tiles(lat, lon, zoom, width) {
-    const box = Object.assign(document.createElement("div"), { className: "tiles" });
-    const n = 2 ** zoom, size = 256, height = Math.min(200, Math.round(innerHeight * .3)), rad = lat * Math.PI / 180;
-    box.style.height = `${height}px`;
-    const x = (lon + 180) / 360 * n * size;
-    const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n * size;
-    const left = x - width / 2, top = y - height / 2;
-    for (let tx = Math.floor(left / size); tx <= Math.floor((left + width) / size); tx++) {
-      for (let ty = Math.floor(top / size); ty <= Math.floor((top + height) / size); ty++) {
-        if (ty < 0 || ty >= n) continue;
-        const img = Object.assign(new Image(), { alt: "", src: `https://tile.openstreetmap.org/${zoom}/${((tx % n) + n) % n}/${ty}.png` });
-        img.style.left = `${tx * size - left}px`;
-        img.style.top = `${ty * size - top}px`;
-        box.append(img);
-      }
+  // Clicked, a map or picture takes the middle of the stage, where it drags and zooms.
+  function grows(view, what, label, grown) {
+    Object.assign(view, { tabIndex: 0, title: `Open the ${what}` });
+    view.setAttribute("role", "button");
+    view.setAttribute("aria-label", label);
+    const grow = () => {
+      if ($("card").classList.contains("wide")) return;
+      $("card").classList.add("wide");
+      $("stage").classList.add("showing");
+      for (const name of ["title", "role", "aria-label"]) view.removeAttribute(name);
+      grown?.();
+    };
+    view.addEventListener("click", grow);
+    view.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); grow(); } });
+    return view;
+  }
+  // A picture that, in the wide card, zooms up to 8 times around the pointer and drags while zoomed.
+  function photo(src, alt) {
+    const box = Object.assign(document.createElement("div"), { className: "photo" });
+    const img = Object.assign(new Image(), { className: "picture", alt, src, draggable: false });
+    let k = 1, x = 0, y = 0;
+    const live = () => box.closest(".wide") !== null;
+    // Kept so the picture never leaves an edge of the box bare.
+    const place = () => {
+      x = Math.min(0, Math.max(box.clientWidth * (1 - k), x));
+      y = Math.min(0, Math.max(box.clientHeight * (1 - k), y));
+      img.style.transform = k === 1 ? "" : `translate(${x}px, ${y}px) scale(${k})`;
+      box.classList.toggle("zoomed", k > 1);
+    };
+    const zoomAt = (by, mx = box.clientWidth / 2, my = box.clientHeight / 2) => {
+      const to = Math.min(8, Math.max(1, k * by));
+      x = mx - (mx - x) * (to / k);
+      y = my - (my - y) * (to / k);
+      k = to;
+      place();
+    };
+    let held = null;
+    box.addEventListener("pointerdown", (e) => {
+      if (!live() || k === 1 || e.button !== 0 || e.target.closest("button")) return;
+      held = { x: e.clientX, y: e.clientY };
+      box.setPointerCapture(e.pointerId);
+      box.classList.add("dragging");
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!held) return;
+      x += e.clientX - held.x;
+      y += e.clientY - held.y;
+      held = { x: e.clientX, y: e.clientY };
+      place();
+    });
+    const drop = () => { held = null; box.classList.remove("dragging"); };
+    box.addEventListener("pointerup", drop);
+    box.addEventListener("pointercancel", drop);
+    box.addEventListener("wheel", (e) => {
+      if (!live()) return;
+      e.preventDefault();
+      const at = box.getBoundingClientRect();
+      zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), e.clientX - at.left, e.clientY - at.top);
+    }, { passive: false });
+    box.addEventListener("dblclick", (e) => {
+      if (!live()) return;
+      const at = box.getBoundingClientRect();
+      zoomAt(2, e.clientX - at.left, e.clientY - at.top);
+    });
+    const zooms = Object.assign(document.createElement("div"), { className: "zoom" });
+    for (const [label, by] of [["Zoom in", 2], ["Zoom out", 0.5]]) {
+      zooms.append(Object.assign(document.createElement("button"), { type: "button", textContent: by > 1 ? "+" : "−", title: label, ariaLabel: label, onclick: () => zoomAt(by) }));
     }
-    box.append(Object.assign(document.createElement("i"), { className: "pin" }));
+    box.append(img, zooms);
+    new ResizeObserver(place).observe(box);
+    return box;
+  }
+  // OpenStreetMap's 256-pixel tiles around a point, with a pin on it. In the wide card it drags and zooms.
+  function tiles(lat, lon, zoom) {
+    const box = Object.assign(document.createElement("div"), { className: "tiles" });
+    const pin = Object.assign(document.createElement("i"), { className: "pin" });
+    const size = 256, rad = lat * Math.PI / 180;
+    const world = (z) => [(lon + 180) / 360 * size * 2 ** z, (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * size * 2 ** z];
+    let z = zoom, [cx, cy] = world(z);
+    const shown = new Map();
+    const draw = () => {
+      const w = box.clientWidth, h = box.clientHeight, n = 2 ** z, left = cx - w / 2, top = cy - h / 2, keep = new Set();
+      for (let tx = Math.floor(left / size); tx <= Math.floor((left + w) / size); tx++) {
+        for (let ty = Math.max(0, Math.floor(top / size)); ty <= Math.min(n - 1, Math.floor((top + h) / size)); ty++) {
+          const key = `${z}/${tx}/${ty}`;
+          keep.add(key);
+          let img = shown.get(key);
+          if (!img) {
+            img = Object.assign(new Image(), { alt: "", draggable: false, src: `https://tile.openstreetmap.org/${z}/${((tx % n) + n) % n}/${ty}.png` });
+            shown.set(key, img);
+            box.prepend(img);
+          }
+          img.style.left = `${tx * size - left}px`;
+          img.style.top = `${ty * size - top}px`;
+        }
+      }
+      for (const [key, img] of shown) if (!keep.has(key)) { img.remove(); shown.delete(key); }
+      const [px, py] = world(z);
+      pin.style.left = `${px - left}px`;
+      pin.style.top = `${py - top}px`;
+    };
+    const live = () => box.closest(".wide") !== null;
+    const pan = (dx, dy) => {
+      cx -= dx;
+      cy = Math.min(size * 2 ** z, Math.max(0, cy - dy));
+      draw();
+    };
+    // Zooms by whole steps, keeping the spot under (mx, my) where it is.
+    const zoomAt = (step, mx = box.clientWidth / 2, my = box.clientHeight / 2) => {
+      const to = Math.min(19, Math.max(2, z + step));
+      if (to === z) return;
+      const f = 2 ** (to - z), ox = mx - box.clientWidth / 2, oy = my - box.clientHeight / 2;
+      cx = (cx + ox) * f - ox;
+      cy = (cy + oy) * f - oy;
+      z = to;
+      draw();
+    };
+    let held = null;
+    box.addEventListener("pointerdown", (e) => {
+      if (!live() || e.button !== 0 || e.target.closest("button")) return;
+      held = { x: e.clientX, y: e.clientY };
+      box.setPointerCapture(e.pointerId);
+      box.classList.add("dragging");
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!held) return;
+      pan(e.clientX - held.x, e.clientY - held.y);
+      held = { x: e.clientX, y: e.clientY };
+    });
+    const drop = () => { held = null; box.classList.remove("dragging"); };
+    box.addEventListener("pointerup", drop);
+    box.addEventListener("pointercancel", drop);
+    // A trackpad's pinch comes as a wheel with ctrlKey and small deltas; a wheel's notches are about 100 each.
+    let wheel = 0;
+    box.addEventListener("wheel", (e) => {
+      if (!live()) return;
+      e.preventDefault();
+      wheel += e.ctrlKey ? e.deltaY * 8 : e.deltaY;
+      if (Math.abs(wheel) < 100) return;
+      const at = box.getBoundingClientRect();
+      zoomAt(wheel < 0 ? 1 : -1, e.clientX - at.left, e.clientY - at.top);
+      wheel = 0;
+    }, { passive: false });
+    box.addEventListener("dblclick", (e) => {
+      if (!live()) return;
+      const at = box.getBoundingClientRect();
+      zoomAt(1, e.clientX - at.left, e.clientY - at.top);
+    });
+    const zooms = Object.assign(document.createElement("div"), { className: "zoom" });
+    for (const [label, step] of [["Zoom in", 1], ["Zoom out", -1]]) {
+      zooms.append(Object.assign(document.createElement("button"), { type: "button", textContent: step > 0 ? "+" : "−", title: label, ariaLabel: label, onclick: () => zoomAt(step) }));
+    }
+    box.append(pin, zooms);
     // OpenStreetMap's licence wants this line wherever its map is shown.
     box.append(Object.assign(document.createElement("small"), { className: "credit", textContent: "© OpenStreetMap contributors" }));
+    new ResizeObserver(draw).observe(box);
     return box;
   }
   // The camp in metres, north up: its places, its no-go zones, and the rover, which moves as it drives.
@@ -2531,7 +2897,18 @@
           send({ type: "docs" });
           break;
         }
-        if (event.kind === "quiz" || event.kind === "flashcard") showStudy(event);
+        if (event.kind === "quiz" || event.kind === "flashcard") {
+          showStudied(event);
+          break;
+        }
+        if (event.kind === "report") {
+          // Asked for again here it's an earlier one; a new one gets its chip on Fren's line.
+          if (asking !== event.doc && opening !== event.doc) keepDoc(event);
+          if (asking === event.doc) asking = null;
+          if (opening === event.doc) opening = null;
+          showReport(event);
+          break;
+        }
         if (event.kind === "plan" && (opening === event.doc || docShown?.doc === event.doc)) {
           showDoc(event);
           break;
@@ -2544,6 +2921,8 @@
       case "book": showBook(event); break;
       case "page": showPage(event); break;
       case "at": showAt(event); break;
+      case "open_book": frenOpens(event); break;
+      case "close_book": frenCloses(event); break;
       case "from_page": showFromPage(event); break;
       case "found": showFound(event); break;
       case "docs": showDocs(event.docs); break;
@@ -2554,7 +2933,16 @@
         graph.links = event.links;
         if (graphShown()) graphBuild();
         break;
-      case "hide": hideCard(false); break;
+      case "hide":
+        hideCard(false);
+        // How a quiz or cards went stays up after the hide that ends them.
+        if (!studyNow.end) studyOpen(false);
+        break;
+      case "studied":
+        Object.assign(studyNow, { end: event, item: null });
+        studyOpen(true);
+        renderStudy();
+        break;
       case "pose": camp?.move(event); break;
       case "hearing":
         talk.live = event.text || null;
@@ -2621,7 +3009,7 @@
     socket = new WebSocket(`ws://${location.host}/talk${token ? `?token=${encodeURIComponent(token)}` : ""}`);
     socket.onopen = () => {
       send({ type: "hello", protocol: PROTOCOL });
-      if ($("settings").open) { send({ type: "settings" }); send({ type: "words" }); }
+      if (settingsShown()) { send({ type: "settings" }); send({ type: "words" }); }
       if (memShown()) {
         send({ type: "memory" });
         if (mem.asked) send({ type: "recall", text: mem.asked });
@@ -2679,8 +3067,12 @@
   $("card-close").addEventListener("click", () => hideCard(true));
   document.addEventListener("keydown", (e) => {
     // Open, Settings take the keys: Esc closes them, and Space presses their buttons.
-    if ($("settings").open) return;
+    if (settingsShown()) {
+      if (e.key === "Escape") settingsOpen(false);
+      return;
+    }
     const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+    if (studyKeys(e, typing)) return;
     // Esc closes the quick controls first; then it stops Fren talking, and when it isn't, closes what's shown.
     if (e.key === "Escape") {
       if (!$("controls").hidden) controls(false);
@@ -2704,9 +3096,11 @@
   // Everything shown comes from the engine; what's done here goes back to it as the Library's messages.
   const lib = {
     view: "shelf", books: [], folders: [], tags: [], filter: "all", found: null, adding: null, addError: null,
-    book: null, page: null, at: null, atAt: 0, from: 0, said: {}, turning: false, item: null, chose: null,
+    book: null, page: null, at: null, atAt: 0, from: 0, said: {}, turning: false,
     chosen: null, pictured: false, mode: "read", lesson: null, expect: false, qa: null, tab: "all", fold: null, tocAt: "",
     toc: wide.matches && remember("ukoo.lib.toc") === "1", nb: false, follow: true,
+    // The Library opened for a document Fren opened: Fren closing it closes the Library again, unless they've left it since.
+    fren: false,
   };
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const make = (tag, props = {}, ...kids) => {
@@ -2719,11 +3113,11 @@
     plus: "M12 5v14M5 12h14", find: "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0|m16 16 4.5 4.5", drop: "M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v5h14v-5",
     contents: "M5 7h14M5 12h14M5 17h9", notebook: "M6 4h10l3 3v13H6z|M9.5 10h6M9.5 14h6", page: "M6 4h10l3 3v13H6z",
     teach: "M4 9.5 12 5l8 4.5-8 4.5z|M7.5 11.5V16c3 2 6 2 9 0v-4.5", folder: "M3.5 7.5h6l2 2h9v9h-17z",
-    tag: "M4 12.5V4.5h8l8 8-8 8z|M9.7 8.5a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0", trash: "M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13",
+    pen: "M5 19.5l1-4.5 9.5-9.5a2.1 2.1 0 0 1 3 3L9 18z|M13.5 7.5l3 3", tag: "M4 12.5V4.5h8l8 8-8 8z|M9.7 8.5a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0", trash: "M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13",
     highlight: "m4 20 4-1 11-11-3-3L5 16z", note: "M6 4h12v16l-6-4-6 4z", ask: "M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z",
     mic: "M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z|M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21",
     pin: "M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z|M14.3 10a2.3 2.3 0 1 1-4.6 0 2.3 2.3 0 0 1 4.6 0",
-    check: "m5 12.5 4.5 4.5L19 7.5", save: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14",
+    check: "m5 12.5 4.5 4.5L19 7.5", turn: "M4 12a8 8 0 0 1 14-5.3M20 4v5h-5|M20 12a8 8 0 0 1-14 5.3M4 20v-5h5", save: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14",
     close: "M6 6l12 12M18 6 6 18", rule: "M5.5 21V4|M5.5 4.5h11l-2.2 4 2.2 4h-11", bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z|M10 20.5a2 2 0 0 0 4 0",
   };
   const icon = (d) => {
@@ -2747,16 +3141,23 @@
   const headingOn = (contents, page) => contents.filter((heading) => heading.page <= page).at(-1);
   const libShown = () => document.body.classList.contains("lib-open");
 
-  function libOpen(open) {
+  // The Library over the stage, or the stage again. `libOpen` is the person's doing, so it also tells the engine about the
+  // document in the reader; Fren's own opening and closing tell the engine nothing.
+  function libShow(open) {
     if (open && docShown) docView(false);
     if (open && memShown()) memOpen(false);
     if (open && docsShown()) docsOpen(false);
+    if (open && settingsShown()) settingsOpen(false);
     document.body.classList.toggle("lib-open", open);
     $("lib-toggle").setAttribute("aria-pressed", String(open));
     closeMenu();
     hidePop();
+    lib.fren = false;
+    if (open) send({ type: "library" });
+  }
+  function libOpen(open) {
+    libShow(open);
     if (open) {
-      send({ type: "library" });
       if (!lib.book) lib.view = "shelf";
       else if (lib.view === "reader") send({ type: "open_book", book: lib.book.book, ...(lib.page ? { page: lib.page.page } : {}) });
       renderLib();
@@ -2776,6 +3177,7 @@
   function libView(view) {
     if (view === "shelf" && lib.view === "reader" && lib.book) send({ type: "close_book", book: lib.book.book });
     lib.view = view;
+    lib.fren = false;
     closeMenu();
     hidePop();
     renderLib();
@@ -2797,7 +3199,7 @@
   }
 
   function openBook(id, page, mode) {
-    if (lib.book?.book !== id) Object.assign(lib, { book: null, page: null, lesson: null, qa: null, item: null, mode: "read" });
+    if (lib.book?.book !== id) Object.assign(lib, { book: null, page: null, lesson: null, qa: null, mode: "read" });
     if (mode) lib.mode = mode;
     lib.view = "reader";
     closeMenu();
@@ -2990,7 +3392,9 @@
         if (lib.view === "reader" && lib.book?.book === id) renderLib();
         else openBook(id);
       })),
-      make("div", { className: "msep" }), folder,
+      make("div", { className: "msep" }),
+      item("Rename…", ICONS.pen, () => renameForm(book)),
+      folder,
       item("Tags…", ICONS.tag, () => tagsForm(book)),
       make("div", { className: "msep" }),
       item("Remove from the Library…", ICONS.trash, () => removeForm(book), "mi red"),
@@ -3072,6 +3476,20 @@
     } }, make("p", { className: "mtitle", textContent: `Tags for “${book.title}”` }), chosen, input));
     input.focus();
   }
+  function renameForm(book) {
+    const input = make("input", { value: book.title, ariaLabel: "New title", autocomplete: "off" });
+    closeSub();
+    $("lib-menu").replaceChildren(make("form", { className: "mform", onsubmit: (e) => {
+      e.preventDefault();
+      const title = input.value.trim();
+      closeMenu();
+      if (title && title !== book.title) send({ type: "rename_book", book: book.book, title });
+    } }, make("p", { className: "mtitle", textContent: `Rename “${book.title}”` }), input,
+      make("div", { className: "mrow" }, make("button", { className: "lp sm", type: "button", textContent: "Cancel", onclick: closeMenu }),
+        make("button", { className: "lp sm bone", type: "submit", textContent: "Rename" }))));
+    input.focus();
+    input.select();
+  }
   function removeForm(book) {
     const left = [book.notes && plural(book.notes, "note"), book.talks && plural(book.talks, "talk")].filter(Boolean).join(" and ");
     const remove = () => {
@@ -3104,8 +3522,10 @@
     });
   }
   document.addEventListener("click", (e) => {
-    if (!$("lib-menu").hidden && !e.target.closest?.("#lib-menu, #lib-sub")) closeMenu();
-    if (!$("lib-pop").hidden && !e.target.closest?.("#lib-pop, #lib-page")) hidePop();
+    // The path, not the target: a menu item that swaps the menu's contents (Tags…, Remove…) is detached by now.
+    const within = (...ids) => e.composedPath().some((el) => ids.includes(el.id));
+    if (!$("lib-menu").hidden && !within("lib-menu", "lib-sub")) closeMenu();
+    if (!$("lib-pop").hidden && !within("lib-pop", "lib-page")) hidePop();
   });
 
   // The reader: the page on its paper, with the bar above it, the dock below, and Contents and the notebook to open beside it.
@@ -3524,7 +3944,7 @@
     return item;
   }
 
-  // Quiz me and Cards, the question or card under way, and the quizzes and cards taken before.
+  // Quiz me and Cards; what's under way is on the study sheet.
   function study(book) {
     const reached = Math.max(lib.page?.page ?? 1, shelved(book.book)?.page ?? 1), cards = book.marks.filter((mark) => mark.kind === "card").length;
     const out = [make("div", { className: "lstudy" },
@@ -3532,25 +3952,6 @@
         make("b", { textContent: "Quiz me" }), make("span", { textContent: `Pages 1 to ${reached}` })),
       make("button", { type: "button", onclick: () => send({ type: "study", book: book.book, kind: "cards" }) },
         make("b", { textContent: "Cards" }), make("span", { textContent: cards ? plural(cards, "card") : `From pages 1 to ${reached}` })))];
-    const item = lib.item?.book === book.book ? lib.item : null;
-    if (item?.kind === "quiz") {
-      const card = make("div", { className: "lquiz" }, make("span", { className: "mono", textContent: `Quiz · question ${item.n} of ${item.of}` }), make("h5", { textContent: item.question }));
-      item.options.forEach((option, i) => {
-        const answered = item.right != null;
-        const button = make("button", { className: "opt", type: "button", disabled: answered, textContent: `${"ABC"[i]}. ${option}`, onclick: () => { lib.chose = i; send({ type: "answer", item: item.item, choice: i }); } });
-        if (answered && i === item.right) button.classList.add("right");
-        if (answered && i === lib.chose && i !== item.right) button.classList.add("wrong");
-        card.append(button);
-      });
-      if (item.right != null && item.page) card.append(citeChip([{ page: item.page, part: item.part }]));
-      out.push(card);
-    } else if (item?.kind === "flashcard") {
-      const flash = make("button", { className: "flash", type: "button", onclick: () => flash.classList.toggle("turned") },
-        make("span", { className: "mono", textContent: `Card ${item.n} of ${item.of} · page ${item.page}` }), make("b", { textContent: item.front }), make("p", { textContent: item.back }));
-      out.push(flash, make("div", { className: "lacts" },
-        make("button", { className: "lp sm", type: "button", textContent: "Again", onclick: () => send({ type: "answer", item: item.item, choice: 0 }) }),
-        make("button", { className: "lp sm bone", type: "button", textContent: "Got it", onclick: () => send({ type: "answer", item: item.item, choice: 1 }) })));
-    }
     return out;
   }
   // The quizzes and cards kept from a document, by the pages they were made for, each to take again.
@@ -3660,6 +4061,25 @@
     lib.book = event;
     if (libShown()) renderLib();
   }
+  // A document Fren opened from words said or typed, after its `book` and `page`: the reader shows it. Nothing goes back,
+  // so one opened by voice still closes with its conversation.
+  function frenOpens(event) {
+    if (lib.book?.book !== event.book) return;
+    if (!libShown()) {
+      libShow(true);
+      lib.fren = true;
+    }
+    lib.view = "reader";
+    renderLib();
+  }
+  // Fren closed it without the page asking: the reader goes back to where they were before Fren opened it, and the Library
+  // opens on the shelf next time. The words that closed it aren't a question about the page, so no answer waits there.
+  function frenCloses(event) {
+    if (lib.book?.book !== event.book || lib.view !== "reader") return;
+    Object.assign(lib, { view: "shelf", qa: null, lesson: null });
+    if (lib.fren) libShow(false);
+    else if (libShown()) renderLib();
+  }
   function showPage(event) {
     const same = lib.page && lib.page.book === event.book && lib.page.page === event.page;
     if (same && !event.picture) event.picture = lib.page.picture;
@@ -3704,11 +4124,147 @@
     lib.found = event;
     if (lib.view === "shelf" && libShown()) renderLib();
   }
-  function showStudy(event) {
-    if (lib.item?.item !== event.item) lib.chose = null;
-    lib.item = event;
-    if (lib.book?.book === event.book) lib.nb = true;
-    if (lib.view === "reader" && libShown()) renderLib();
+  // Quizzes and cards, on one sheet over whatever is shown (designs/thin, round 1). A card turns over on a click or
+  // Enter, then 1 or 2 answers it; a question takes A, B or C. Answers by voice go to the engine as before: this page
+  // marks those done, not right or wrong, until `studied` says how it all went.
+  const studyNow = { item: null, turned: false, chose: null, sent: null, tally: {}, ids: {}, end: null };
+  function studyOpen(open) {
+    $("study").hidden = !open;
+    document.body.classList.toggle("studying", open);
+    if (!open) Object.assign(studyNow, { item: null, end: null, turned: false, chose: null, sent: null, tally: {}, ids: {} });
+  }
+  function studyClose() {
+    if (!studyNow.end) send({ type: "hide" });
+    studyOpen(false);
+  }
+  function showStudied(event) {
+    if (studyNow.end) Object.assign(studyNow, { end: null, tally: {}, ids: {} });
+    const was = studyNow.item, same = was?.item === event.item;
+    if (was && !same && !studyNow.tally[was.n]) studyNow.tally[was.n] = "done";
+    if (!same) Object.assign(studyNow, { turned: false, chose: null, sent: null });
+    if (event.kind === "quiz" && event.right != null) {
+      studyNow.tally[event.n] = studyNow.chose == null ? "done" : studyNow.chose === event.right ? "right" : "wrong";
+    }
+    studyNow.ids[event.n] = event.item;
+    studyNow.item = event;
+    studyOpen(true);
+    renderStudy();
+  }
+  function renderStudy() {
+    const { item, end } = studyNow;
+    if (!item && !end) return studyOpen(false);
+    const quiz = end ? end.kind === "quiz" : item.kind === "quiz", book = (end ?? item).book, of = end ? end.of : item.of;
+    const pages = end ? `Pages ${end.pages[0]} to ${end.pages[1]}` : item.caption;
+    const missed = new Set((end?.missed ?? []).map((one) => one.item));
+    const state = (n) => {
+      if (!end) return studyNow.tally[n] ?? (n === item.n ? "now" : "");
+      return missed.has(studyNow.ids[n]) ? (quiz ? "wrong" : "again") : quiz ? "right" : "got";
+    };
+    $("study-in").replaceChildren(
+      make("header", { className: "sh" },
+        make("span", { className: "k mono", textContent: [quiz ? "Quiz" : "Cards", shelved(book)?.title, pages].filter(Boolean).join(" · ") }),
+        make("span", { className: "n mono", textContent: end ? "Done" : `${item.n} of ${item.of}` }),
+        make("button", { className: "x", type: "button", ariaLabel: "Close", title: "Close (Esc)", onclick: studyClose }, icon(ICONS.close))),
+      make("div", { className: "sprog", ariaHidden: "true" }, ...Array.from({ length: of }, (_, i) => make("i", { className: state(i + 1) }))),
+      ...(end ? studyEnd(end) : quiz ? studyQuiz(item) : studyCard(item)));
+  }
+  function studyCard(item) {
+    const turned = studyNow.turned, answered = studyNow.sent === item.item;
+    const flip = make("div", { className: `flip${turned ? " turned" : ""}`, onclick: turnCard },
+      make("div", { className: "paper", ariaHidden: String(turned) },
+        make("div", { className: "pk" }, make("span", { textContent: `Page ${item.page}` }), make("span", { textContent: `Card ${item.n}` })),
+        make("div", { className: "term", textContent: item.front }),
+        make("div", { className: "turn" }, icon(ICONS.turn), "Turn it over", make("span", { className: "kbd", textContent: "Enter" }))),
+      make("div", { className: "paper back", ariaHidden: String(!turned) },
+        make("div", { className: "pk" }, make("span", { textContent: item.front }), make("span", { textContent: `Card ${item.n}` })),
+        make("div", { className: "meaning", textContent: item.back }),
+        make("button", { className: "from", type: "button", onclick: (e) => { e.stopPropagation(); studyPage(item.book, item.page); } },
+          icon(ICONS.page), `On page ${item.page} · open it`)));
+    return [make("div", { className: "deck" }, make("div", { className: "under two" }), make("div", { className: "under" }), flip),
+      turned
+        ? make("div", { className: "acts" },
+          make("button", { className: "sbtn", type: "button", disabled: answered, onclick: () => answerCard(0) }, make("span", { className: "kbd", textContent: "1" }), "Again"),
+          make("button", { className: "sbtn bone", type: "button", disabled: answered, onclick: () => answerCard(1) }, icon(ICONS.check), "Got it",
+            make("span", { className: "kbd", textContent: "2" })))
+        : make("p", { className: "say" }, "Or say ", make("q", { textContent: "got it" }), " or ", make("q", { textContent: "again" }), ".")];
+  }
+  function turnCard() {
+    if (studyNow.item?.kind !== "flashcard" || studyNow.turned) return;
+    studyNow.turned = true;
+    renderStudy();
+  }
+  function answerCard(choice) {
+    const item = studyNow.item;
+    if (item?.kind !== "flashcard" || studyNow.sent === item.item) return;
+    studyNow.sent = item.item;
+    studyNow.tally[item.n] = choice ? "got" : "again";
+    send({ type: "answer", item: item.item, choice });
+    renderStudy();
+  }
+  function studyQuiz(item) {
+    const answered = item.right != null;
+    return [make("div", { className: "q", textContent: item.question }),
+      make("div", { className: "opts" }, ...item.options.map((option, i) => {
+        const right = answered && i === item.right, yours = studyNow.chose === i;
+        const shown = answered ? (right ? "right" : yours ? "wrong" : "quiet") : yours ? "picked" : "";
+        return make("button", { className: `opt ${shown}`, type: "button", disabled: answered || studyNow.chose != null, onclick: () => answerQuiz(i) },
+          make("span", { className: "l", textContent: "ABC"[i] }), make("span", { className: "t", textContent: option }),
+          right && make("span", { className: "tag" }, icon(ICONS.check), "Right answer"),
+          answered && yours && !right && make("span", { className: "tag" }, icon(ICONS.close), "Yours"));
+      })),
+      answered
+        ? make("div", { className: "why" }, make("button", { className: "pg", type: "button", onclick: () => studyPage(item.book, item.page) }, icon(ICONS.page), `Page ${item.page}`),
+          make("p", { textContent: "It's on this page. The next question follows." }))
+        : make("p", { className: "say left" }, "Say ", make("q", { textContent: "A" }), ", ", make("q", { textContent: "B" }), " or ", make("q", { textContent: "C" }),
+          ", or the answer itself.")];
+  }
+  function answerQuiz(choice) {
+    const item = studyNow.item;
+    if (item?.kind !== "quiz" || item.right != null || studyNow.chose != null) return;
+    studyNow.chose = choice;
+    send({ type: "answer", item: item.item, choice });
+    renderStudy();
+  }
+  // How it went: right or known the first time, what to read again by page, and taking it again.
+  function studyEnd(end) {
+    const quiz = end.kind === "quiz", round = 2 * Math.PI * 88, missed = end.missed.length > 0;
+    const ring = make("div", { className: "ring" });
+    ring.innerHTML = `<svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="88" fill="none" stroke="rgba(243,238,229,.1)" stroke-width="10"/>`
+      + `<circle cx="100" cy="100" r="88" fill="none" stroke="var(--green)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${(end.of ? end.right / end.of : 0) * round} ${round}"/></svg>`;
+    ring.append(make("div", { className: "v" }, make("div", {}, make("b", { textContent: `${end.right}/${end.of}` }), make("span", { textContent: quiz ? "right" : "known" }))));
+    const said = quiz ? (missed ? "Worth reading again:" : "Every one right.")
+      : missed ? "The others came round again. Still worth going over:"
+      : end.right < end.of ? "The others came round again, and you knew them the second time." : "You knew every one.";
+    const again = { type: "study", book: end.book, kind: end.kind, ...(quiz ? { from: end.pages[0], to: end.pages[1] } : {}) };
+    return [make("div", { className: "end" }, ring, make("div", {},
+      make("h2", { textContent: quiz ? `${end.right} of ${end.of} right.` : `${end.right} of ${end.of} known the first time.` }),
+      make("p", { textContent: said }),
+      missed && make("div", { className: "miss" }, ...end.missed.map((one) => make("button", { type: "button", onclick: () => studyPage(end.book, one.page) },
+        make("span", { className: "mono", textContent: quiz ? "Missed" : "Again" }), make("span", { className: "t", textContent: one.text }),
+        make("span", { className: "p", textContent: `Page ${one.page}` })))),
+      make("div", { className: "acts" },
+        make("button", { className: "sbtn bone", type: "button", onclick: () => send(again) }, quiz ? "Take it again" : "Go over them again"),
+        missed && make("button", { className: "sbtn", type: "button", onclick: () => studyPage(end.book, end.missed[0].page) }, `Open page ${end.missed[0].page}`),
+        make("button", { className: "sbtn plain", type: "button", onclick: () => studyOpen(false) }, "Done"))))];
+  }
+  // The page a question or card rests on opens in the Library; the sheet steps aside and comes back with the next one.
+  function studyPage(book, page) {
+    $("study").hidden = true;
+    document.body.classList.remove("studying");
+    if (!libShown()) libOpen(true);
+    openBook(book, page);
+  }
+  // Enter turns a card, 1 and 2 answer it, A, B and C answer a question, and Esc closes the sheet.
+  function studyKeys(e, typing) {
+    if ($("study").hidden || typing || e.metaKey || e.ctrlKey || e.altKey) return false;
+    const item = studyNow.item, key = e.key.toLowerCase(), letter = "abc".indexOf(key);
+    if (e.key === "Escape") studyClose();
+    else if (item?.kind === "flashcard" && e.key === "Enter") turnCard();
+    else if (item?.kind === "flashcard" && studyNow.turned && (key === "1" || key === "2")) answerCard(key === "2" ? 1 : 0);
+    else if (item?.kind === "quiz" && key.length === 1 && letter >= 0 && letter < item.options.length) answerQuiz(letter);
+    else return false;
+    e.preventDefault();
+    return true;
   }
   // Words said while a document is open in the reader: Fren's answer goes beside the page.
   function libSaid(text) {
@@ -3759,9 +4315,65 @@
     if (first) $("doc-desk").scrollTop = 0;
   }
 
-  // What it is and how far along, the step up next, its steps by when, and Fren's note.
+  // A report as a document over the stage, as a plan is (designs/thin, round 1, screen 6). Its first section's lead is
+  // the line under the title, so that section starts with its points.
+  function showReport(report) {
+    if (libShown()) libOpen(false);
+    if (memShown()) memOpen(false);
+    if (docsShown()) docsOpen(false);
+    const first = docShown?.doc !== report.doc;
+    docShown = report;
+    docView(true);
+    drawReportDoc(report);
+    if (first) $("doc-desk").scrollTop = 0;
+  }
+  const hostOf = (link) => {
+    try { return new URL(link).hostname.replace(/^www\./, ""); } catch { return ""; }
+  };
+  function drawReportDoc(report) {
+    const exports = exportsFor(report, [["PDF", printReport], ["Markdown", saveMarkdown]]);
+    exports.firstChild.prepend(icon(ICONS.save));
+    $("doc-bar").replaceChildren(
+      make("button", { className: "dback", type: "button", title: "Back to Docs", onclick: () => { docView(false); docsOpen(true); } }, icon(ICONS.back), "Docs"),
+      make("button", { className: "dtool", type: "button", title: "Ask Fren about it", onclick: changeIt }, icon(ICONS.mic), make("span", { className: "w", textContent: "Ask Fren about it" })),
+      exports);
+    // The card's caption is "Report · 22 Nov".
+    const made = (report.caption ?? "").split(" · ")[1], lead = report.sections[0]?.lead;
+    const lit = (n, on) => { for (const each of $("doc-desk").querySelectorAll(`[data-source="${n}"]`)) each.classList.toggle("on", on); };
+    const marked = (element, n) => {
+      element.dataset.source = n;
+      element.addEventListener("mouseenter", () => lit(n, true));
+      element.addEventListener("mouseleave", () => lit(n, false));
+      return element;
+    };
+    const cite = (n) => {
+      const source = report.sources[n - 1];
+      return source && marked(make("a", { className: "rsrc", href: source.link, target: "_blank", rel: "noopener", title: source.title, textContent: n }), n);
+    };
+    const sections = report.sections.map((section, i) => make("section", { className: "rsec", id: `rsec-${i}` },
+      make("h2", { textContent: section.heading }),
+      i > 0 && section.lead && make("p", { className: "lead", textContent: section.lead }),
+      make("ul", {}, ...section.points.map((point) => make("li", {}, point.text, cite(point.source))))));
+    const main = make("article", { className: "rmain" },
+      make("span", { className: "dkind mono", textContent: ["Report", made && `made ${made}`, plural(report.sources.length, "source")].filter(Boolean).join(" · ") }),
+      make("h1", { textContent: report.title }),
+      lead && make("p", { className: "rdek", textContent: lead }),
+      report.looked_up && make("p", { className: "rhow" }, icon(ICONS.find),
+        `Looked up “${report.looked_up}” and read ${report.sources.length === 1 ? "one page" : `${report.sources.length} pages`}`),
+      report.sections.length > 1 && make("div", { className: "rtoc" }, ...report.sections.map((section, i) =>
+        make("button", { type: "button", textContent: section.heading, onclick: () => $(`rsec-${i}`).scrollIntoView({ behavior: "smooth", block: "start" }) }))),
+      ...sections);
+    const side = make("aside", { className: "rside" }, make("span", { className: "rlab mono", textContent: "Sources" }),
+      ...report.sources.map((source, i) => marked(make("a", { className: "rcard", href: source.link, target: "_blank", rel: "noopener" },
+        make("span", { className: "num", textContent: i + 1 }), make("b", { textContent: source.title }), make("span", { textContent: `${source.site || hostOf(source.link)} ↗` })), i + 1)),
+      make("p", { className: "rmade", textContent: "Fren wrote this from those pages and keeps it in Docs. Ask about it to go deeper." }));
+    $("doc-desk").replaceChildren(make("div", { className: "rpage" }, main, side));
+  }
+  // What it is and how far along, the step up next, its steps by when, and Fren's note; once the Mind has laid it out,
+  // what it's for and its facts, its steps under its phases, and its lists beside them (screens B and C).
   function drawDoc(plan) {
     const steps = plan.steps, done = steps.filter((step) => step.done).length, next = steps.findIndex((step) => !step.done);
+    const laid = Boolean(plan.form), goal = plan.form === "goal";
     const exports = exportsFor(plan, [["PDF", printPlan], ["PNG", savePng], ["Markdown", saveMarkdown]]);
     exports.firstChild.prepend(icon(ICONS.save));
     $("doc-bar").replaceChildren(
@@ -3770,34 +4382,110 @@
       exports);
     // The card's caption starts with the day the plan was made: "24 Nov, 14:20 · 1 of 2 done".
     const made = (plan.caption ?? "").split(/[,·]/)[0].trim();
+    const kind = { trip: "Trip plan", goal: "Goal plan" }[plan.form] ?? "Plan";
+    const kicker = plan.span ? `${kind} · ${plan.span}` : made ? `${kind} · made ${made}` : kind;
     const fact = (label, value) => make("div", {}, make("span", { className: "mono", textContent: label }), make("b", { textContent: value }));
+    // A trip's or a goal's facts take the place of how far along it is, which its ring says too.
+    const along = [fact("Steps", steps.length), fact("Done", done), fact("Next", next < 0 ? "All done" : steps[next].when || `Step ${next + 1}`)];
+    const facts = [...(plan.form === "trip" || goal ? [] : along), ...(plan.facts ?? []).map((known) => fact(known.label, known.value))];
     const head = make("header", { className: "dhead" },
-      make("div", {}, make("span", { className: "dkind mono", textContent: made ? `Plan · made ${made}` : "Plan" }), make("h1", { textContent: plan.topic }),
-        make("div", { className: "dfacts" }, fact("Steps", steps.length), fact("Done", done), fact("Next", next < 0 ? "All done" : steps[next].when || `Step ${next + 1}`))),
+      make("div", {}, make("span", { className: "dkind mono", textContent: kicker }), make("h1", { textContent: plan.topic }),
+        plan.goal && make("p", { className: "dgoal", textContent: plan.goal }), make("div", { className: "dfacts" }, ...facts)),
       ring(done, steps.length));
     const main = make("div", { className: "dmain" });
     if (next >= 0) {
+      const step = steps[next];
+      // Laid out, the kicker says when and the line under it the step's note; a goal's step is for its week now.
+      const when = laid ? step.when || (goal && plan.week ? `Week ${plan.week}` : "") : "";
+      const under = laid ? step.note : step.when;
       main.append(make("div", { className: "dnext" },
-        make("div", {}, make("span", { className: "mono", textContent: "Up next" }), make("b", { textContent: steps[next].text }),
-          steps[next].when && make("span", { className: "dwhen", textContent: steps[next].when })),
+        make("div", {}, make("span", { className: "mono", textContent: when ? `Up next · ${when}` : "Up next" }), make("b", { textContent: step.text }),
+          under && make("span", { className: "dwhen", textContent: under })),
         make("button", { className: "dok", type: "button", onclick: () => { asking = plan.doc; send({ type: "done", doc: plan.doc, step: next + 1 }); } }, icon(ICONS.check), "Done"),
-        make("button", { className: "dremind", type: "button", onclick: () => remindMe(steps[next].text) }, icon(ICONS.bell), "Remind me")));
+        make("button", { className: "dremind", type: "button", onclick: () => remindMe(step.text) }, icon(ICONS.bell), "Remind me")));
     }
-    const runs = [];
-    steps.forEach((step, i) => (runs.at(-1)?.when === step.when ? runs.at(-1).items.push([step, i]) : runs.push({ when: step.when, items: [[step, i]] })));
-    for (const run of runs) {
-      main.append(make("div", { className: "dgroup" }, make("b", { textContent: run.when || "Steps" }), make("span", { textContent: plural(run.items.length, "step") })),
-        make("div", { className: "plan" }, planSteps(plan, run.items)));
+    if (plan.phases?.length) {
+      main.append(phased(plan));
+    } else {
+      const runs = [];
+      steps.forEach((step, i) => (runs.at(-1)?.when === step.when ? runs.at(-1).items.push([step, i]) : runs.push({ when: step.when, items: [[step, i]] })));
+      for (const run of runs) {
+        main.append(make("div", { className: "dgroup" }, make("b", { textContent: run.when || "Steps" }), make("span", { textContent: plural(run.items.length, "step") })),
+          make("div", { className: "plan" }, planSteps(plan, run.items)));
+      }
     }
     const side = make("aside", { className: "dside" });
+    (plan.lists ?? []).forEach((list, n) => side.append(listBox(plan, list, n + 1)));
+    if (plan.check_in) side.append(make("section", { className: "dbox" }, make("h3", { textContent: "When to check in" }), make("p", { textContent: plan.check_in })));
     if (plan.after) side.append(make("section", { className: "dbox" }, make("h3", { textContent: "Fren's note" }), make("p", { textContent: plan.after })));
-    if (!steps.some((step) => step.parts?.length)) {
+    if ((!laid || plan.form === "steps") && !steps.some((step) => step.parts?.length)) {
       side.append(make("section", { className: "dbox dtip" }, make("h3", { textContent: "Smaller steps" }),
         make("p", { textContent: `Say “break step ${next < 0 ? 1 : next + 1} down”, or click a step, and its smaller steps appear under it.` })));
     }
     const desk = $("doc-desk"), top = desk.scrollTop;
     desk.replaceChildren(make("div", { className: "dpage" }, head, main, side));
     desk.scrollTop = top;
+  }
+  // A laid-out plan's steps under its phases: a trip's down a line through its days, and a goal's with its weeks as a
+  // bar, the phase for now open, the others folded until clicked, and a checkpoint at the end of each.
+  const phaseOpen = new Map();
+  function phased(plan) {
+    const goal = plan.form === "goal", trip = plan.form === "trip";
+    const line = make("div", { className: trip ? "dtl spine" : "dtl" });
+    plan.phases.forEach((phase, k) => {
+      const key = `${plan.doc}:${k}`, open = phaseOpen.get(key) ?? (!goal || phase.state === "now");
+      const items = phase.steps.map((n) => [plan.steps[n - 1], n - 1]).filter(([step]) => step);
+      // Beside its title: what it's for, a goal's state, the time all its steps share, or how many there are.
+      const shared = items.every(([step]) => step.when && step.when === items[0][0].when) ? items[0][0].when.toLowerCase() : "";
+      const aside = phase.note ?? (goal ? phase.state : shared || plural(items.length, "step"));
+      const parts = [make("b", { textContent: phase.title }), make("span", { textContent: aside })];
+      line.append(goal
+        ? make("button", { className: "dgroup", type: "button", ariaExpanded: String(open), onclick: () => { phaseOpen.set(key, !open); redraw(); } }, ...parts)
+        : make("div", { className: "dgroup" }, ...parts));
+      if (goal && k === 0 && plan.week) line.append(weeksBar(plan));
+      if (open && items.length) line.append(make("div", { className: "plan" }, planSteps(plan, items)));
+      if (phase.checkpoint && (open || phase.state === "done")) line.append(checkpointRow(phase.checkpoint));
+    });
+    return line;
+  }
+  // A goal's weeks, each green once its phase is done and the week it is now amber.
+  function weeksBar(plan) {
+    const total = Math.max(0, ...plan.phases.map((phase) => phase.weeks?.[1] ?? 0));
+    const bar = make("div", { className: "dweeks", role: "img", ariaLabel: `Week ${plan.week} of ${total}` });
+    for (let week = 1; week <= total; week++) {
+      const phase = plan.phases.find((phase) => phase.weeks && week >= phase.weeks[0] && week <= phase.weeks[1]);
+      bar.append(make("span", { className: phase?.state === "done" ? "d" : week === plan.week ? "n" : "" }));
+    }
+    return bar;
+  }
+  const dayMonth = (seconds) => new Date(seconds * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  function checkpointRow(checkpoint) {
+    const when = checkpoint.reached ? `reached ${dayMonth(checkpoint.reached)} ✓` : checkpoint.by ? `by ${dayMonth(checkpoint.by)}` : "";
+    return make("div", { className: "dcheck" }, make("span", { className: "mono", textContent: "Checkpoint" }),
+      make("span", { textContent: when ? `${checkpoint.text} · ${when}` : checkpoint.text }));
+  }
+  // A list beside a laid-out plan: what to bring ticks off, a booking is booked or to book, and what helps and what to
+  // watch out for are there to read. A tick goes to the engine, which sends the plan again.
+  function listBox(plan, list, n) {
+    const tick = (item, j) => () => { asking = plan.doc; send({ type: "tick", doc: plan.doc, list: n, item: j + 1, done: !item.done }); };
+    const ticked = list.items.filter((item) => item.done).length;
+    const count = { check: `${ticked} of ${list.items.length}`, book: String(list.items.length) }[list.kind];
+    const rows = list.items.map((item, j) => {
+      const text = make("span", { textContent: item.text });
+      switch (list.kind) {
+        case "check":
+          return make("button", { className: item.done ? "dli done" : "dli", type: "button", ariaPressed: String(item.done), onclick: tick(item, j) }, make("span", { className: "sq" }), text);
+        case "book":
+          return make("div", { className: "dbk" }, make("div", {}, text, item.note && make("small", { textContent: item.note })),
+            make("button", { className: item.done ? "dstat ok" : "dstat", type: "button", ariaPressed: String(item.done), ariaLabel: `${item.text}: ${item.done ? "booked" : "to book"}`,
+              onclick: tick(item, j) }, item.done ? "Booked" : "To book"));
+        case "watch":
+          return make("div", { className: "dwarn" }, make("i"), text);
+        default:
+          return make("div", { className: "dli plain" }, make("span", { className: "sq" }), text);
+      }
+    });
+    return make("section", { className: "dbox" }, make("h3", {}, list.title, count && make("span", { textContent: count })), ...rows);
   }
   function ring(done, total) {
     const box = make("div", { className: "dring", role: "img", ariaLabel: `${done} of ${total} done` });
@@ -3874,6 +4562,7 @@
       if (docShown) docView(false);
       controls(false);
       if (docsShown()) docsOpen(false);
+      if (settingsShown()) settingsOpen(false);
     }
     document.body.classList.toggle("mem-open", open);
     $("mem-toggle").setAttribute("aria-pressed", String(open));

@@ -18,7 +18,7 @@ A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren 
 - The memory is one encrypted file (SQLCipher), its key in the system keychain. `ukoo memory` exports, imports and forgets it.
 - The sound of what's said is kept only if you switch that on, and then it's everyone's in the room. It goes after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
-- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. Settings can stop Fren looking things up unless you ask. There's no telemetry.
+- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. Fren looks things up only when asked, unless you switch on looking things up without asking in Settings. Fren puts up a map or a picture only when you ask to see one. There's no telemetry.
 
 ## Looking things up
 
@@ -48,9 +48,19 @@ cargo build --release
 ```
 
 - `cargo xtask fetch` gets sherpa-onnx's libraries, which the engine links, and checks their fingerprint. On Linux it prints the `SHERPA_ONNX_LIB_DIR` line to export.
-- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, and Ollama and its models.
+- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, llama.cpp's server, the Mind and memory search. Each model runs in a `llama-server` of its own, which Fren starts when it's first needed, on this computer's own address behind a key made at each start, and stops to free its memory.
 - `ukoo talk` starts Fren and opens its face page. With an empty memory, Fren starts by getting to know you.
 - `cargo install --path crates/engine` puts `ukoo` on your PATH; `cargo xtask pack` makes the Ukoo app and its DMG on a Mac (it needs the Tauri CLI).
+
+### More than one Ukoo on a Mac
+
+Ukoo keeps everything, its memory too, in `~/.ukoo`. `--home <folder>` gives a Ukoo a folder of its own, `<folder>/.ukoo`, so it starts as a new person's would and never touches the first:
+
+```bash
+open -n -a Ukoo --args --home ~/ukoo-second
+```
+
+`ukoo` reads the same as `UKOO_HOME=~/ukoo-second ukoo talk`. Each home has its own memory, its own key in the keychain, its own logs and its own downloads; to share the voice models instead of fetching them again, link its `models` folder to the first one's before its first start (`mkdir -p ~/ukoo-second/.ukoo && ln -s ~/.ukoo/models ~/ukoo-second/.ukoo/models`). The Minds are in `models` too, so a linked home shares them. Opened again on a home whose Ukoo is running, Ukoo brings that one's window up.
 
 Every change passes these, as CI runs them:
 
@@ -60,7 +70,7 @@ cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 ```
 
-On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D warnings` and `cargo test --release -p ukoo-app`. The live evals (`#[ignore]`) need Ollama and the models: `cargo test --release -- --ignored <eval>`.
+On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D warnings` and `cargo test --release -p ukoo-app`. The live evals (`#[ignore]`) need the models `ukoo setup` fetches: `cargo test --release -- --ignored <eval>`. One that compares other Minds needs each as a GGUF in `~/.ukoo/models/minds`, named like `qwen3-14b.gguf` for `qwen3:14b`.
 
 ## What's here
 

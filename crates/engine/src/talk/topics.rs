@@ -320,10 +320,10 @@ mod tests {
         use ukoo_core::lookup::{Found, Page, did_you_know};
 
         use crate::mind::Mind;
-        use crate::mind::ollama::Client;
-        let ollama = Client::for_evals();
+        use crate::mind::llama::Client;
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| MODEL.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
 
         let known = [
@@ -340,7 +340,7 @@ mod tests {
         println!("subjects:");
         for fact in known {
             for _ in 0..3 {
-                let said = mind.subject(&ollama, &system, fact).await.unwrap();
+                let said = mind.subject(&llama, &system, fact).await.unwrap();
                 let fit = said.as_deref().and_then(|said| subject(said, fact, None));
                 (named, of) = (named + usize::from(fit.is_some()), of + 1);
                 println!("  {fact:?} -> {said:?} -> {fit:?}");
@@ -358,7 +358,7 @@ mod tests {
         println!("check-ins:");
         for fact in hard_times {
             for _ in 0..3 {
-                let line = mind.check_in(&ollama, &system, fact).await.unwrap();
+                let line = mind.check_in(&llama, &system, fact).await.unwrap();
                 let words = chatty::words(&line);
                 let fine = line.trim_end().ends_with('?') && words.len() <= 16 && !words.iter().any(|word| ADVICE.contains(&word.as_str()));
                 (gentle, asked) = (gentle + usize::from(fine), asked + 1);
@@ -390,7 +390,7 @@ mod tests {
         println!("tells:");
         for (query, found) in &found {
             for _ in 0..3 {
-                let line = mind.tell(&ollama, &system, &did_you_know(query, found)).await.unwrap();
+                let line = mind.tell(&llama, &system, &did_you_know(query, found)).await.unwrap();
                 let lower = line.to_lowercase();
                 let opens = lower.starts_with("did you know") || lower.starts_with("i just found out");
                 (told, tells) = (told + usize::from(opens), tells + 1);

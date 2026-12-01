@@ -11,16 +11,17 @@ use tokio::task::JoinHandle;
 use ukoo_core::library::asks::{self, Filing, Leave, Move, Study as Asked};
 use ukoo_core::library::teach::{self, How};
 use ukoo_core::library::{Kind, pdf};
-use ukoo_protocol::{Card, Cite, FromClient, Mode, Shows, ToClient};
+use ukoo_protocol::{Card, Cite, FromClient, Missed, Mode, Shows, ToClient};
 
 use crate::memory::library;
 use crate::memory::library::shelf::{self, Book, Kept, Leaving, Mark, Place};
 use crate::memory::store::{Speaker, Store};
-use crate::mind::ollama::{ChatOpts, Client};
+use crate::mind::llama::{ChatOpts, Client};
 use crate::setup::plan::{Part, With};
 use crate::talk::aloud::{BookAt, Leaf, Opened, Reader, Saved, Source, Text, Unread};
 use crate::talk::chat::{Parts, Seen};
 use crate::talk::reply::say_line;
+use crate::talk::screen::Screen;
 
 // A spoken explanation is at most five sentences.
 const EXPLAIN_TOKENS: i32 = 320;
@@ -136,7 +137,7 @@ pub(super) fn saved_leaf(store: &Store, saved: &Saved) -> Option<Leaf> {
 }
 
 /// Opens `book` on the face page at `page`, or where it was left: the document, then the page. `on_page` when the page
-/// opened it.
+/// opened it; otherwise the page is told Fren did, so its reader shows it.
 fn open(parts: Parts<'_>, seen: &mut Seen, book: &Book, page: Option<usize>, on_page: bool) -> Result<()> {
     let page = page.unwrap_or(book.place.page).clamp(1, book.pages.max(1));
     let desk = desk_for(seen, book, on_page);
@@ -149,6 +150,9 @@ fn open(parts: Parts<'_>, seen: &mut Seen, book: &Book, page: Option<usize>, on_
     let book = Book { place, ..book.clone() };
     parts.screen.to_page(library::book_shown(parts.store, &book)?);
     parts.screen.to_page(library::page_shown(parts.store, &book, page)?);
+    if !on_page {
+        parts.screen.to_page(ToClient::OpenBook { book: book.id });
+    }
     Ok(())
 }
 
@@ -164,10 +168,18 @@ fn desk_for<'a>(seen: &'a mut Seen, book: &Book, on_page: bool) -> &'a mut Desk 
     desk
 }
 
-/// Closes the document open, if one is: questions go with no document's parts after this.
-pub(super) fn close(seen: &mut Seen) {
-    if let Some(mut desk) = seen.desk.take() {
-        desk.stop_ahead();
+/// Closes the document open, if one is: questions go with no document's parts after this. The document it was.
+fn close(seen: &mut Seen) -> Option<i64> {
+    let mut desk = seen.desk.take()?;
+    desk.stop_ahead();
+    Some(desk.book)
+}
+
+/// Closes the document open without the page asking, as when told to or when one opened by voice ends with its talk, and
+/// tells the page, whose reader leaves it.
+pub(super) fn put_away(screen: &Screen, seen: &mut Seen) {
+    if let Some(book) = close(seen) {
+        screen.to_page(ToClient::CloseBook { book });
     }
 }
 
@@ -208,6 +220,10 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
         && let Ok(shown) = library::page_shown(store, &shown_book, page)
     {
         parts.screen.to_page(shown);
+    }
+    // The page's own Read opens the document first, so this reading opened it from words, as one picked back up does.
+    if !same_book {
+        parts.screen.to_page(ToClient::OpenBook { book: book.id });
     }
     let title = format!("{}, page {page}", book.title);
     if read_badly(&kept) {
@@ -330,9 +346,9 @@ fn keep_said(store: &Store, said: &str, at: i64) {
 
 /// Asks the Mind in the background; its reply's text.
 fn write(parts: Parts<'_>, messages: Vec<ukoo_core::Message>, tokens: i32, schema: Value) -> JoinHandle<Result<String>> {
-    let (ollama, model, opts): (Client, String, ChatOpts) =
-        (parts.ollama.clone(), parts.mind.contract.model.clone(), parts.mind.opts(tokens, schema));
-    tokio::spawn(async move { Ok(ollama.chat(&model, &messages, &opts, |_| {}).await?.text) })
+    let (llama, model, opts): (Client, String, ChatOpts) =
+        (parts.llama.clone(), parts.mind.contract.model.clone(), parts.mind.opts(tokens, schema));
+    tokio::spawn(async move { Ok(llama.chat(&model, &messages, &opts, |_| {}).await?.text) })
 }
 
 /// What a part's explanation is asked from: where it is, its words, what Fren said before it, and how.
@@ -381,7 +397,7 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
             let pdf = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf"));
             if pdf && crate::setup::missing(Part::Library) {
                 parts.screen.note("Getting the Library's PDF reader first (14 MB)…");
-                if let Err(e) = crate::setup::get_parts(parts.ollama, With::LIBRARY, true).await {
+                if let Err(e) = crate::setup::get_parts(With::LIBRARY, true).await {
                     parts.screen.note(&format!("Couldn't get the PDF reader: {e:#}"));
                 }
             }
@@ -406,7 +422,9 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
         // Left on the page: closed, unless Fren is reading it out, which goes on and closes with the conversation.
         FromClient::CloseBook { book } if seen.desk.as_ref().is_some_and(|desk| desk.book == book) => match reading {
             Some(read) if read == book => seen.desk.as_mut().expect("just checked").on_page = false,
-            _ => close(seen),
+            _ => {
+                close(seen);
+            }
         },
         FromClient::Hear { mark } => {
             if let Some(talk) = store.mark(mark)?.filter(|mark| mark.kind == shelf::TALK) {
@@ -435,6 +453,16 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
             store.file_book(book, folder.as_deref(), &tags)?;
             screen.to_page(library::shelf(store)?);
         }
+        FromClient::RenameBook { book, title } => {
+            // The open document's view carries its title too; sending another's would open it on the page.
+            if store.rename_book(book, &title)?
+                && seen.desk.as_ref().is_some_and(|desk| desk.book == book)
+                && let Some(found) = store.book(book)?
+            {
+                screen.to_page(library::book_shown(store, &found)?);
+            }
+            screen.to_page(library::shelf(store)?);
+        }
         FromClient::RemoveBook { book } => {
             if library::remove(store, book)? {
                 if seen.desk.as_ref().is_some_and(|desk| desk.book == book) {
@@ -459,7 +487,7 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
         }
         FromClient::Find { text, book } => {
             let near = seen.desk.as_ref().map(|desk| (desk.book, desk.page));
-            let found = library::search(store, parts.ollama, parts.embedder, &text, book, near, 20).await?;
+            let found = library::search(store, parts.llama, parts.embedder, &text, book, near, 20).await?;
             screen.to_page(library::found_shown(&text, &found));
         }
         _ => {}
@@ -514,7 +542,7 @@ fn between(words: &str, from: Option<usize>, to: Option<usize>) -> String {
 }
 
 /// The page and the document's marks shown again after one changed; the picture stays as the page has it.
-fn refresh(store: &Store, screen: &crate::talk::screen::Screen, book: i64, page: usize) -> Result<()> {
+fn refresh(store: &Store, screen: &Screen, book: i64, page: usize) -> Result<()> {
     if let Some(found) = store.book(book)? {
         screen.to_page(library::book_shown(store, &found)?);
         if let ToClient::Page { book, page, heading, parts, marks, .. } =
@@ -577,7 +605,7 @@ pub(super) async fn asked(parts: Parts<'_>, seen: &mut Seen, said: &str) -> Resu
         let (book, page, part, mode) = (desk.book, desk.page, desk.part, desk.mode);
         if asks::closes(said) {
             let title = desk.title.clone();
-            close(seen);
+            put_away(parts.screen, seen);
             return line(format!("Closed \"{title}\"."));
         }
         // Read or taught right now, a move is the floor's (`Turns`); with the document only open, it starts one here.
@@ -653,7 +681,14 @@ pub(super) async fn asked(parts: Parts<'_>, seen: &mut Seen, said: &str) -> Resu
     let Some(opening) = asks::opens(said) else { return Ok(None) };
     let books = store.books()?;
     let titles: Vec<&str> = books.iter().map(|book| book.title.as_str()).collect();
-    match asks::fitting(&opening.named, &titles).as_slice() {
+    let mut fits = asks::fitting(&opening.named, &titles);
+    if fits.is_empty() && asks::means_newest(&opening.named) {
+        if books.is_empty() {
+            return line(format!("The Library's empty. {ADD_HOW}"));
+        }
+        fits = asks::added_with_newest(&books.iter().map(|book| book.added_at).collect::<Vec<_>>());
+    }
+    match fits.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some(opened_by_name(parts, seen, &books[*one], opening.mode)?)),
         several => {
@@ -738,7 +773,7 @@ pub(super) async fn note(parts: Parts<'_>, seen: &mut Seen, said: &str) -> Resul
         return Ok(None);
     }
     let found =
-        library::search(parts.store, parts.ollama, parts.embedder, said, Some(desk.book), Some((desk.book, desk.page)), UNDER_A_QUESTION)
+        library::search(parts.store, parts.llama, parts.embedder, said, Some(desk.book), Some((desk.book, desk.page)), UNDER_A_QUESTION)
             .await?;
     if found.is_empty() {
         return Ok(None);
@@ -884,9 +919,32 @@ async fn next_item(parts: Parts<'_>, seen: &mut Seen) -> Result<String> {
         Drill::Quiz => format!("That's the quiz: {} of {} right.", study.right, study.items.len()),
         Drill::Cards => format!("That's all {} cards.", study.items.len()),
     };
+    let studied = studied(store, book, study)?;
     desk.study = None;
+    parts.screen.to_page(studied);
     parts.screen.to_page(ToClient::Hide);
     Ok(done)
+}
+
+/// How a quiz or cards went, for the page's end of it: right or known the first time, and what's worth going over again.
+fn studied(store: &Store, book: i64, study: &Studying) -> Result<ToClient> {
+    let mut missed = Vec::new();
+    for &item in &study.items {
+        let Some(mark) = store.mark(item)? else { continue };
+        let (gone_wrong, text) = match study.drill {
+            Drill::Quiz => (mark.body["answered"] != mark.body["right"], &mark.body["question"]),
+            // A card comes round twice at most, so one still not known came round again and was marked again.
+            Drill::Cards => (study.repeated.contains(&item) && mark.body["known"] == json!(false), &mark.body["term"]),
+        };
+        if gone_wrong {
+            missed.push(Missed { item, text: text.as_str().unwrap_or_default().to_string(), page: mark.page });
+        }
+    }
+    let (kind, right) = match study.drill {
+        Drill::Quiz => ("quiz", study.right),
+        Drill::Cards => ("cards", study.items.len() - study.repeated.len()),
+    };
+    Ok(ToClient::Studied { book, kind: kind.to_string(), pages: [study.pages.0, study.pages.1], right, of: study.items.len(), missed })
 }
 
 fn kind_of(drill: Drill) -> &'static str {
@@ -1003,8 +1061,8 @@ async fn answer(parts: Parts<'_>, seen: &mut Seen, item: i64, choice: usize) -> 
 
 /// One piece of the Library's quiet-time work: a batch of parts given their vectors, or else a scanned page read into
 /// words. A note when there's something to tell.
-pub(super) async fn tidy(store: &Store, ollama: &Client, embedder: &str) -> Result<Option<String>> {
-    if library::embed_some(store, ollama, embedder, library::EMBED_BATCH).await? > 0 {
+pub(super) async fn tidy(store: &Store, llama: &Client, embedder: &str) -> Result<Option<String>> {
+    if library::embed_some(store, llama, embedder, library::EMBED_BATCH).await? > 0 {
         return Ok(None);
     }
     read_a_scan(store).await
@@ -1098,6 +1156,63 @@ pub(super) async fn read_a_scan(store: &Store) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::memory::library::shelf::New;
+
+    fn studying(drill: Drill, items: Vec<i64>, right: usize, repeated: Vec<i64>) -> Studying {
+        Studying {
+            drill,
+            ready: Vec::new(),
+            from: Vec::new(),
+            most: items.len(),
+            items,
+            waiting: None,
+            right,
+            again: Vec::new(),
+            repeated,
+            pages: (1, 2),
+        }
+    }
+
+    fn kept(store: &Store, book: i64, page: usize, kind: &str, body: Value) -> i64 {
+        store.add_mark(&Leaving { book, page, part: Some(1), kind, body: &body, conversation: None, at: 100 }).unwrap()
+    }
+
+    fn shelved(store: &Store) -> i64 {
+        let parts = [Kept { page: 1, part: 1, kind: Kind::Text, words: "Demand falls as price rises.".into(), area: None, unsure: false }];
+        let new = New { title: "Economics 101", format: "pdf", file: "a.pdf", pages: 2, unread: &[], contents: &[], parts: &parts, at: 90 };
+        store.shelve(&new).unwrap()
+    }
+
+    #[test]
+    fn the_end_of_a_quiz_says_how_it_went_and_what_to_read_again() {
+        let store = Store::in_memory().unwrap();
+        let book = shelved(&store);
+        let question = |text: &str, answered: usize| json!({ "question": text, "options": ["Elastic", "Inelastic", "Fixed"], "right": 0, "answered": answered });
+        let right = kept(&store, book, 1, shelf::QUIZ, question("What does elasticity above one mean?", 0));
+        let wrong = kept(&store, book, 2, shelf::QUIZ, question("Which costs stay the same?", 2));
+        let ToClient::Studied { kind, right: first, of, missed, .. } =
+            studied(&store, book, &studying(Drill::Quiz, vec![right, wrong], 1, Vec::new())).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((kind.as_str(), first, of), ("quiz", 1, 2));
+        assert_eq!(missed, [Missed { item: wrong, text: "Which costs stay the same?".into(), page: 2 }]);
+    }
+
+    #[test]
+    fn the_end_of_cards_names_only_those_still_not_known_the_second_time() {
+        let store = Store::in_memory().unwrap();
+        let book = shelved(&store);
+        let card = |term: &str, known: bool| json!({ "term": term, "meaning": "…", "known": known });
+        let known = kept(&store, book, 1, shelf::CARD, card("Demand", true));
+        let learned = kept(&store, book, 1, shelf::CARD, card("Supply", true));
+        let still = kept(&store, book, 2, shelf::CARD, card("Elasticity", false));
+        let study = studying(Drill::Cards, vec![known, learned, still], 0, vec![learned, still]);
+        let ToClient::Studied { kind, right, of, missed, .. } = studied(&store, book, &study).unwrap() else { unreachable!() };
+        assert_eq!((kind.as_str(), right, of), ("cards", 1, 3), "known the first time: only the card that never came round again");
+        assert_eq!(missed, [Missed { item: still, text: "Elasticity".into(), page: 2 }]);
+    }
 
     /// UKOO_DB=<a copy of a memory, its library folder beside it> cargo test --release -- --ignored
     /// reads_the_shelf_again_after_the_reader_changed --nocapture: what reading the shelf's PDFs again would change.

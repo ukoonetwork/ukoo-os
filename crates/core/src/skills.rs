@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub mod defs;
+mod seeing;
 
 pub use defs::{Can, Claim, DEFS, Def, Target};
+pub use seeing::{promised_show, sketch_of_a_thing, unasked_show};
 
 pub const MAX_ACTIONS: usize = 3;
 /// The longest drive and the widest turn one skill may ask for; the Guardian holds every move to them too.

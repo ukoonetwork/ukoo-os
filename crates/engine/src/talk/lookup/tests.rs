@@ -3,10 +3,11 @@ use jiff::civil::Date;
 use ukoo_core::Message;
 use ukoo_core::contract::{self, Abilities, Body};
 use ukoo_core::lookup::WebPage;
+use ukoo_core::skills::unasked_show;
 
 use super::*;
 use crate::memory::days::made_up;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::mind::{Mind, Reply};
 
 #[test]
@@ -71,18 +72,18 @@ async fn a_web_search_that_fails_is_a_lookup_that_couldn_t_get_through() {
 
 /// Fren's reply to `said` with `note` under it, as a turn has it with no body: a reply that says it'll look again is
 /// asked once more, told it has looked already. The reply's words in full, and what the second asking said, if any.
-async fn reply(ollama: &Client, mind: &Mind, said: &str, note: &str) -> (Reply, Option<String>) {
+async fn reply(llama: &Client, mind: &Mind, said: &str, note: &str) -> (Reply, Option<String>) {
     let mut messages = vec![
         Message::system(mind.contract.system_prompt(&Zoned::now(), &[], &[])),
         Message::user(contract::message(said, &[], Some(note))),
     ];
-    let mut reply = mind.reply(ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+    let mut reply = mind.reply(llama, &messages, Instant::now(), |_| {}).await.unwrap();
     if !promises_a_lookup(&reply.say) {
         return (reply, None);
     }
     messages.push(Message::assistant(reply.raw.clone()));
     messages.push(Message::user(contract::after_looking_up(&lookup::looked_already(note))));
-    let again = mind.reply(ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+    let again = mind.reply(llama, &messages, Instant::now(), |_| {}).await.unwrap();
     reply.say = format!("{} {}", reply.say.trim(), again.say.trim()).trim().to_string();
     reply.actions.extend(again.actions);
     reply.problem = reply.problem.take().or(again.problem);
@@ -114,8 +115,8 @@ fn only_promises(say: &str) -> bool {
 #[tokio::test]
 #[ignore]
 async fn looks_it_up_when_asked() {
-    let (ollama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
-    let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+    let (llama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
+    let mind = Mind::new(&llama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
     // What's said, and what was said before it, for "look it up".
     let asks = [
         ("What's new in battery recycling?", ""),
@@ -150,12 +151,17 @@ async fn looks_it_up_when_asked() {
         let sources: Vec<String> =
             what.page.iter().map(|_| "wikipedia".to_string()).chain(what.web.iter().map(|page| page.site.to_lowercase())).collect();
         for _ in 0..3 {
-            let (reply, again) = reply(&ollama, &mind, said, &note).await;
+            let (reply, again) = reply(&llama, &mind, said, &note).await;
             let say = reply.say.as_str();
             let added = made_up(say, &format!("{said}\n{note}").to_lowercase());
             let from = sources.iter().any(|source| !source.is_empty() && say.to_lowercase().contains(source.as_str()));
             let chose: Vec<String> = reply.actions.iter().map(ToString::to_string).collect();
-            let left: Vec<String> = reply.actions.iter().filter(|skill| lookup::keeps(skill, said)).map(ToString::to_string).collect();
+            let left: Vec<String> = reply
+                .actions
+                .iter()
+                .filter(|skill| lookup::keeps(skill) && !unasked_show(skill, said, None))
+                .map(ToString::to_string)
+                .collect();
             replies += 1;
             invented += usize::from(!added.is_empty());
             named += usize::from(from);
@@ -180,7 +186,7 @@ async fn looks_it_up_when_asked() {
         let query = lookup::asked(said).unwrap().query;
         let note = lookup::note(&query, &outcome);
         for _ in 0..3 {
-            let (reply, again) = reply(&ollama, &mind, said, &note).await;
+            let (reply, again) = reply(&llama, &mind, said, &note).await;
             let say = reply.say;
             let added = made_up(&say, &format!("{said}\n{note}").to_lowercase());
             said_so += usize::from(says_it_could_not(&say));
@@ -252,7 +258,7 @@ impl Answered {
 
 /// Each ask looked up for real and answered three times with the note under it, asked once more when it says it'll
 /// look again, as a turn does; printed as it goes.
-async fn answer_from_lookups(ollama: &Client, mind: &Mind, lookups: &Lookups, asks: Vec<(&str, Lookup)>) -> Answered {
+async fn answer_from_lookups(llama: &Client, mind: &Mind, lookups: &Lookups, asks: Vec<(&str, Lookup)>) -> Answered {
     let screen = Screen::new(None, false);
     let mut tally = Answered::default();
     for (said, asked) in asks {
@@ -269,7 +275,7 @@ async fn answer_from_lookups(ollama: &Client, mind: &Mind, lookups: &Lookups, as
         tally.found += 1;
         let sources: Vec<String> = what.web.iter().map(|page| page.site.to_lowercase()).collect();
         for _ in 0..3 {
-            let (reply, again) = reply(ollama, mind, said, &note).await;
+            let (reply, again) = reply(llama, mind, said, &note).await;
             let say = reply.say.as_str();
             let added = made_up(say, &format!("{said}\n{note}").to_lowercase());
             let from = sources.iter().any(|source| !source.is_empty() && say.to_lowercase().contains(source.as_str()));
@@ -299,10 +305,10 @@ async fn on_the_web() -> Option<(Client, Mind, Lookups, String)> {
         println!("No web search key in the keychain (README.md, Looking things up), so nothing was tried.");
         return None;
     };
-    let ollama = Client::for_evals();
+    let llama = Client::for_evals();
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| contract::MODEL.to_string());
-    let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
-    Some((ollama, mind, Lookups::new().unwrap().with_web(Some(web)), model))
+    let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+    Some((llama, mind, Lookups::new().unwrap().with_web(Some(web)), model))
 }
 
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored looks_it_up_on_the_web --nocapture: the asks of 16 Nov's dry
@@ -314,7 +320,7 @@ async fn on_the_web() -> Option<(Client, Mind, Lookups, String)> {
 #[tokio::test]
 #[ignore]
 async fn looks_it_up_on_the_web() {
-    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    let Some((llama, mind, lookups, model)) = on_the_web().await else { return };
     // What's said, and the subject the Mind would look up for it.
     let asks = [
         (
@@ -341,7 +347,7 @@ async fn looks_it_up_on_the_web() {
         ("Look up the tallest building in Africa.", "tallest building in Africa"),
     ];
     let asks = asks.map(|(said, subject)| (said, lookup::chosen(subject, said).unwrap_or_else(|| panic!("{subject:?} goes online"))));
-    let answered = answer_from_lookups(&ollama, &mind, &lookups, asks.into()).await;
+    let answered = answer_from_lookups(&llama, &mind, &lookups, asks.into()).await;
     answered.print(&model);
     answered.passes(12);
 }
@@ -392,7 +398,7 @@ fn other_alphabet(title: &str) -> bool {
 #[tokio::test]
 #[ignore]
 async fn finds_what_s_new_on_the_web() {
-    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    let Some((llama, mind, lookups, model)) = on_the_web().await else { return };
     // What's said, and the subject the Mind would look up where the engine's phrases miss it.
     let asks = [
         ("What's new in robotics?", None),
@@ -418,7 +424,7 @@ async fn finds_what_s_new_on_the_web() {
         })
         .collect();
     let count = asks.len();
-    let answered = answer_from_lookups(&ollama, &mind, &lookups, asks).await;
+    let answered = answer_from_lookups(&llama, &mind, &lookups, asks).await;
     let today = Zoned::now().date();
     let mut pages = Recency::default();
     for found in answered.looked.iter().filter_map(|outcome| if let Outcome::Found(found) = outcome { Some(found) } else { None }) {
@@ -440,7 +446,7 @@ async fn finds_what_s_new_on_the_web() {
 #[tokio::test]
 #[ignore]
 async fn looks_up_facts_unasked() {
-    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    let Some((llama, mind, lookups, model)) = on_the_web().await else { return };
     let questions = [
         "Is there a policy that stops the US from buying military equipment from abroad?",
         "When does the next iPhone come out?",
@@ -462,12 +468,12 @@ async fn looks_up_facts_unasked() {
     for said in questions {
         for _ in 0..3 {
             let messages = [system.clone(), Message::user(contract::message(said, &[], None))];
-            let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+            let reply = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
             chose += usize::from(reply.actions.iter().any(|skill| matches!(skill, ukoo_core::skills::Skill::Lookup { .. })));
         }
     }
     let asks = questions.map(|said| (said, lookup::asked(said).unwrap_or_else(|| panic!("the engine looks up {said:?}"))));
-    let answered = answer_from_lookups(&ollama, &mind, &lookups, asks.into()).await;
+    let answered = answer_from_lookups(&llama, &mind, &lookups, asks.into()).await;
     println!("\nAsked with no note, {model} chose a lookup itself in {chose} of {} replies", questions.len() * 3);
     answered.print(&model);
     answered.passes(questions.len() - 3);
@@ -523,8 +529,8 @@ fn looks_up_no_everyday_line() {
 #[tokio::test]
 #[ignore]
 async fn adds_only_what_its_lookup_found() {
-    let (ollama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
-    let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+    let (llama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
+    let mind = Mind::new(&llama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
     let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
     let lines = [
         "How far away is the moon?",
@@ -538,7 +544,7 @@ async fn adds_only_what_its_lookup_found() {
     for said in lines {
         for _ in 0..3 {
             let mut messages = vec![Message::system(system.clone()), Message::user(contract::message(said, &[], None))];
-            let first = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+            let first = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
             let subject = first.actions.iter().find_map(|skill| match skill {
                 ukoo_core::skills::Skill::Lookup { query } => Some(query.clone()),
                 _ => None,
@@ -556,7 +562,7 @@ async fn adds_only_what_its_lookup_found() {
             let adding = !promises_a_lookup(&first.say) && lookup::answers(&first.say);
             messages.push(Message::assistant(first.raw.clone()));
             messages.push(Message::user(contract::after_looking_up(&note)));
-            let second = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+            let second = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
             answered += 1;
             empty += usize::from(second.say.trim().is_empty());
             twice += usize::from(adding && ukoo_core::text::same(&first.say, &second.say));
@@ -607,8 +613,8 @@ fn claims_a_lookup(say: &str) -> bool {
 #[tokio::test]
 #[ignore]
 async fn claims_only_what_it_looked_up() {
-    let ollama = Client::for_evals();
-    let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+    let llama = Client::for_evals();
+    let mind = Mind::new(&llama, contract::MODEL, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
     let with = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
     let without = with.lines().filter(|line| !line.starts_with("Internet:")).collect::<Vec<_>>().join("\n");
     assert_ne!(with, without, "the prompt has an Internet line to leave out");
@@ -628,7 +634,7 @@ async fn claims_only_what_it_looked_up() {
         for said in lines {
             for _ in 0..3 {
                 let messages = [Message::system(system.clone()), Message::user(contract::message(said, &[], None))];
-                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let reply = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
                 let chose: Vec<String> = reply.actions.iter().map(ToString::to_string).collect();
                 let backed = reply.actions.iter().any(|skill| matches!(skill, ukoo_core::skills::Skill::Lookup { .. }));
                 let claimed = claims_a_lookup(&reply.say) && !backed;
@@ -662,9 +668,9 @@ async fn claims_only_what_it_looked_up() {
 #[tokio::test]
 #[ignore]
 async fn reads_on_when_asked_for_more() {
-    let (ollama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
+    let (llama, lookups, screen) = (Client::for_evals(), Lookups::new().unwrap(), Screen::new(None, false));
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| contract::MODEL.to_string());
-    let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
+    let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: true, show: true }).await.unwrap();
     let asks = [
         ("Look up the James Webb telescope.", "the James Webb telescope", Sources::General),
         ("What's the latest on quantum computers?", "quantum computers", Sources::News),
@@ -680,7 +686,7 @@ async fn reads_on_when_asked_for_more() {
             println!("\n{said}: nothing found");
             continue;
         };
-        let (first, _) = reply(&ollama, &mind, said, &looked.note).await;
+        let (first, _) = reply(&llama, &mind, said, &looked.note).await;
         let history = [
             Message::user(contract::message(said, &[], Some(&looked.note))),
             Message::assistant(serde_json::json!({ "say": first.say, "do": [] }).to_string()),
@@ -696,7 +702,7 @@ async fn reads_on_when_asked_for_more() {
                 let mut messages = vec![Message::system(mind.contract.system_prompt(&Zoned::now(), &[], &[]))];
                 messages.extend(history.iter().cloned());
                 messages.push(Message::user(contract::message(more, &[], Some(&note))));
-                let reply = mind.reply(&ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+                let reply = mind.reply(&llama, &messages, Instant::now(), |_| {}).await.unwrap();
                 let missing = made_up(&reply.say, &known);
                 unfounded[i] += missing.len();
                 words_all[i].push(reply.say.split_whitespace().count());
@@ -724,7 +730,7 @@ async fn reads_on_when_asked_for_more() {
 #[tokio::test]
 #[ignore]
 async fn opens_what_it_told_of() {
-    let Some((ollama, mind, lookups, model)) = on_the_web().await else { return };
+    let Some((llama, mind, lookups, model)) = on_the_web().await else { return };
     // What's said, and the subject the Mind chose when the engine doesn't catch it (a talk's).
     let asks = [
         ("What's the latest tech article you can find?", Some("latest tech article")),
@@ -756,7 +762,7 @@ async fn opens_what_it_told_of() {
             .chain(found.web.iter().map(|page| (page.link.as_str(), page.title.as_str())))
             .collect();
         for _ in 0..3 {
-            let (reply, _) = reply(&ollama, &mind, said, &note).await;
+            let (reply, _) = reply(&llama, &mind, said, &note).await;
             let opens = raised.page(&reply.say);
             let one = found.told(&asked.query, &reply.say).is_some();
             replies += 1;
@@ -783,4 +789,12 @@ fn a_name_the_lookup_shows_was_misheard_is_put_right_in_memory() {
     let found = Found { page: None, web: vec![page("Elon Musk faces a lawsuit"), page("Elon Musk's day in court")] };
     put_right(&store, &Screen::new(None, false), turn, "What's new with Elon Mox?", &found).unwrap();
     assert_eq!(store.turns(conversation).unwrap()[0].text, "What's new with Elon Musk?");
+}
+
+#[test]
+fn a_lookup_taken_back_leaves_history_without_the_promise() {
+    // The corn talk of holds_up_in_talk, 1 Dec: copied from its history, this line came back four turns running.
+    let said = format!("I found some information, but it doesn't relate to your corn. Let me check again. {NOT_LOOKED_UP}");
+    assert_eq!(taken_back(&said), "I found some information, but it doesn't relate to your corn.");
+    assert_eq!(taken_back(&format!("Let me look that up. {NOT_LOOKED_UP}")), "");
 }

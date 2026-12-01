@@ -3,7 +3,7 @@
 Thank you. For anything bigger than a fix, open an issue first so we agree the approach.
 
 - Every change passes the checks in the README: `cargo fmt --check`, clippy with no warnings, and the unit tests. On a fresh clone, run `cargo xtask fetch` once first.
-- Decisions go in plain functions with unit tests that run in milliseconds; the microphone, speaker, Ollama, the network and the robot stay at the edges. When something must happen reliably, the engine decides and the Mind only words it.
+- Decisions go in plain functions with unit tests that run in milliseconds; the microphone, speaker, the Minds' servers, the network and the robot stay at the edges. When something must happen reliably, the engine decides and the Mind only words it.
 - A prompt is code: changing what the Mind reads changes `crates/core/tests/contract.txt` and the contract's version, and runs the live evals that cover it, before and after. Say which you ran and what changed.
 - No personal data in code, tests, evals or commit messages: invented names and lines only. Recordings, transcripts and memories never go in git.
 - A new crate, model or dataset names its source, size and licence in the pull request, and its licence must work with the AGPL-3.0.

@@ -31,6 +31,7 @@ cargo build --release                                       # from the repositor
 ./target/release/ukoo talk --line-every 5                   # try chatty mode: keep going after 5 s of quiet, calling at any hour
 ./target/release/ukoo talk --meet                           # the first conversation again, on a memory that has had it
 ./target/release/ukoo setup                                 # get and check what Fren needs on this Mac; again, only what's missing
+UKOO_HOME=~/ukoo-second ./target/release/ukoo talk          # a Ukoo with a folder and memory of its own, in ~/ukoo-second/.ukoo
 UKOO_TRACE=1 ./target/release/ukoo talk                     # also show speech that never became a turn, and why, and write a line a turn to ~/.ukoo/memory/evals/sessions
 ```
 

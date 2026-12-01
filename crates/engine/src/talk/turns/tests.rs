@@ -763,6 +763,21 @@ fn once_the_talk_goes_quiet_it_offers_once_to_go_back() {
 }
 
 #[test]
+fn an_unanswered_offer_to_go_back_is_not_asked_again() {
+    let start = Instant::now();
+    let mut turns = reading(start);
+    asked_over(&mut turns, start, 30, "Who is Ann Wanjiru?");
+    turns.chatty = Some(Chatty::new(None));
+    let offer = "Back to \"Batteries\"?".to_string();
+    assert_eq!(turns.step(Event::BeatDue { quiet: secs(6), talking: false }, &after(start, 38, true)), [Action::Say(offer)]);
+    let check = |quiet| Event::AnswerCheck { quiet: secs(quiet) };
+    assert_eq!(turns.step(check(10), &after(start, 48, true)), [], "no other subject and no call: going back is theirs");
+    assert!(turns.awaiting().is_none());
+    assert_eq!(turns.step(check(40), &after(start, 78, true)), []);
+    assert_eq!(turns.step(line("Yes."), &after(start, 90, true)), [Action::Echo, Action::ReadOn], "a later yes still goes back");
+}
+
+#[test]
 fn a_yes_to_the_offer_goes_back() {
     let start = Instant::now();
     let mut turns = reading(start);

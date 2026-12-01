@@ -1,5 +1,5 @@
-//! `ukoo uninstall`: takes Ukoo off this computer. What setup downloaded goes, with the Minds it pulled into Ollama, and
-//! the memory stays unless `--everything`. Settings' Uninstall runs it, then the app removes itself once it has quit
+//! `ukoo uninstall`: takes Ukoo off this computer. What setup downloaded goes, the Minds with it, and the memory stays
+//! unless `--everything`. Settings' Uninstall runs it, then the app removes itself once it has quit
 //! (app/src/uninstall.rs); on Windows the program's own files wait for its uninstaller.
 
 use std::ffi::OsString;
@@ -10,11 +10,10 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use ukoo_core::contract;
 
-use super::plan::MINDS;
 use crate::body::web;
 use crate::memory::cli;
 use crate::memory::vault::{self, KEY_STORE, Keychain};
-use crate::mind::ollama::{Client, same};
+use crate::mind::server;
 use crate::talk::chat;
 
 #[derive(clap::Args)]
@@ -55,64 +54,33 @@ fn installed(entry: &Entry) -> bool {
     entry.file && (name.ends_with(".exe") || name.ends_with(".dll") || name == "notices.md")
 }
 
-/// The names setup gives the Minds it pulls, once each: each under its own name and the one it was pulled as.
-fn ours() -> Vec<&'static str> {
-    let mut names = Vec::new();
-    for name in MINDS.iter().flat_map(|mind| [mind.name, mind.from]) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// The Minds setup pulled, by the names Ollama lists.
-pub fn pulled(installed: &[(String, String)]) -> Vec<String> {
-    let ours = ours();
-    installed.iter().map(|(name, _)| name).filter(|name| ours.iter().any(|our| same(name, our))).cloned().collect()
-}
-
-pub async fn run(ollama: &Client, db: &Path, args: Args) -> Result<()> {
+pub async fn run(db: &Path, args: Args) -> Result<()> {
     ensure!(db == crate::default_db(), "ukoo uninstall takes off Ukoo's own memory, not one named with --db; nothing was removed");
     let folder = crate::ukoo_folder();
     checked(&folder)?;
-    // On Windows Ollama is Ukoo's own, started when something needs it, and the Minds go through it.
-    #[cfg(windows)]
-    super::serve_ollama(ollama).await.ok();
     let memory = folder.join(MEMORY);
     // No Fren may be running on the memory while it goes, or while what Fren runs on goes.
     let held = if memory.is_dir() { Some(chat::lock(db).context("Fren is running: quit it first")?) } else { None };
     let entries = listing(&folder)?;
     let going = to_remove(&entries, args.everything, cfg!(windows));
-    let minds = ollama.installed().await.map(|installed| pulled(&installed)).ok();
-    if !args.yes && !asked(&folder, &going, minds.as_deref(), args.everything, db)? {
+    if !args.yes && !asked(&folder, &going, args.everything, db)? {
         println!("Nothing was removed.");
         return Ok(());
     }
 
     let mut left = Vec::new();
-    match minds {
-        Some(minds) => {
-            for mind in minds {
-                match ollama.delete(&mind).await {
-                    Ok(()) => println!("Deleted {mind} from Ollama."),
-                    Err(e) => left.push(format!("{mind} stays in Ollama: {e:#}")),
-                }
-            }
-        }
-        None => left.push(format!("Ukoo's AI models stay in Ollama, which didn't answer: `ollama rm {}` deletes them.", ours().join(" "))),
-    }
-    #[cfg(windows)]
-    if let Err(e) = super::stop_ollama() {
-        left.push(format!("Ukoo's Ollama may still be running, holding its folder: {e:#}"));
-    }
+    // A Mind's server an engine left running holds its files, which Windows won't delete.
+    server::stop_strays(&folder.join("run"));
     if args.everything {
         // As `ukoo memory forget everything` does it: the recordings still plain before the key, and the key before the
         // rest, so a file that won't go is left unreadable.
         if let Err(e) = vault::forget_everything(db, Some(&Keychain::new())) {
             left.push(format!("Some of the memory stays: {e:#}"));
         }
-        if let Err(e) = web::forget_keys() {
+        // A Ukoo in a home of its own reads the person's web search keys but never deletes them.
+        if crate::own_home().is_none()
+            && let Err(e) = web::forget_keys()
+        {
             left.push(format!("The web search's keys stay in {KEY_STORE}: {e:#}"));
         }
     }
@@ -180,16 +148,11 @@ fn listing(folder: &Path) -> Result<Vec<Entry>> {
 }
 
 /// Lists what goes and what stays, and asks for "uninstall" to be typed.
-fn asked(folder: &Path, going: &[&Entry], minds: Option<&[String]>, everything: bool, db: &Path) -> Result<bool> {
+fn asked(folder: &Path, going: &[&Entry], everything: bool, db: &Path) -> Result<bool> {
     let memory = folder.join(MEMORY);
     println!("This takes Ukoo off this computer, for good:");
     for entry in going.iter().filter(|entry| entry.name.to_str() != Some(MEMORY)) {
         println!("  - {}", folder.join(&entry.name).display());
-    }
-    match minds {
-        Some([]) => {}
-        Some(minds) => println!("  - from Ollama: {}", minds.join(", ")),
-        None => println!("  - nothing from Ollama, which doesn't answer: its models stay"),
     }
     if everything {
         for line in cli::everything(db, &memory, true) {
@@ -257,29 +220,14 @@ mod tests {
             entry("memory", false),
             entry("models", false),
             entry("NOTICES.md", true),
-            entry("ollama", false),
-            entry("ollama.log", true),
+            entry("run", false),
             entry("onnxruntime.dll", true),
             entry("ukoo-app.exe", true),
             entry("Uninstall.EXE", true),
         ];
-        assert_eq!(names(&to_remove(&entries, false, true)), ["models", "ollama", "ollama.log"]);
-        assert_eq!(names(&to_remove(&entries, true, true)), ["memory", "models", "ollama", "ollama.log"]);
+        assert_eq!(names(&to_remove(&entries, false, true)), ["models", "run"]);
+        assert_eq!(names(&to_remove(&entries, true, true)), ["memory", "models", "run"]);
         assert!(!to_remove(&[entry("ukoo.exe", false)], false, true).is_empty(), "a folder is setup's, whatever its name");
-    }
-
-    #[test]
-    fn only_the_minds_setup_pulled_go_from_ollama() {
-        // As Ollama lists them: once each, with ":latest" on a name without a tag.
-        let mut ours: Vec<String> = MINDS.iter().flat_map(|mind| [mind.from, mind.name]).map(crate::mind::ollama::tagged).collect();
-        ours.sort();
-        ours.dedup();
-        let mut installed: Vec<(String, String)> = ours.iter().map(|name| (name.clone(), "d".to_string())).collect();
-        installed.extend(["qwen3:14b", "llama3.2:latest", "ufren:0.1-4b-v5"].map(|name| (name.to_string(), "d".to_string())));
-        assert_eq!(pulled(&installed), ours);
-        assert!(pulled(&[("qwen3:14b".into(), "d".into())]).is_empty());
-        let named = super::ours();
-        assert!(named.iter().enumerate().all(|(at, name)| !named[..at].contains(name)), "each named once: {named:?}");
     }
 
     #[test]

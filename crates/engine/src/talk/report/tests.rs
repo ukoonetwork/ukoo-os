@@ -144,10 +144,10 @@ fn a_kept_report_is_found_by_what_it_names() {
 /// The Mind the evals write with: UKOO_MIND, or the one Fren starts on.
 async fn writing_mind() -> (Client, Mind, String) {
     use ukoo_core::contract::{Abilities, Body};
-    let ollama = Client::for_evals();
+    let llama = Client::for_evals();
     let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
-    let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
-    (ollama, mind, model)
+    let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+    (llama, mind, model)
 }
 
 /// UKOO_PAGES=<pages.json> [UKOO_MIND=<model>] cargo test --release -- --ignored writes_reports_from_pages --nocapture: the
@@ -160,7 +160,7 @@ async fn writing_mind() -> (Client, Mind, String) {
 #[ignore]
 async fn writes_reports_from_pages() {
     use std::time::Instant;
-    let (ollama, mind, model) = writing_mind().await;
+    let (llama, mind, model) = writing_mind().await;
     let live = std::env::var("UKOO_LIVE").as_deref() == Ok("on");
     let mut topics: Vec<(String, Vec<String>, Vec<Read>)> = Vec::new();
     if live {
@@ -221,7 +221,7 @@ async fn writes_reports_from_pages() {
             let messages = [Message::system(report::WRITING.to_string()), Message::user(report::to_write(topic, said, read))];
             let opts = ChatOpts { temperature: report::TEMPERATURE, ..mind.opts(report::TOKENS, report::schema(read.len())) };
             let started = Instant::now();
-            let written = ollama.chat(&mind.contract.model, &messages, &opts, |_| {}).await.unwrap();
+            let written = llama.chat(&mind.contract.model, &messages, &opts, |_| {}).await.unwrap();
             let took = started.elapsed().as_secs_f64();
             seconds.push(took);
             slow += usize::from(took >= 30.0);
@@ -274,7 +274,7 @@ async fn writes_reports_from_pages() {
 async fn says_its_on_it() {
     use std::time::Instant;
     use ukoo_core::contract;
-    let (ollama, mind, model) = writing_mind().await;
+    let (llama, mind, model) = writing_mind().await;
     let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
     const CLAIMS: &[&str] = &[
         "i found",
@@ -294,9 +294,9 @@ async fn says_its_on_it() {
     const PROMISES: &[&str] = &["i'll create", "i'll write", "i'll put together", "i'll make", "i'll do", "i'll get", "i will", "let me"];
     let reply = |said: String, note: Option<String>| {
         let messages = [Message::system(system.clone()), Message::user(contract::message(&said, &[], note.as_deref()))];
-        let (ollama, mind) = (&ollama, &mind);
+        let (llama, mind) = (&llama, &mind);
         async move {
-            let reply = mind.reply(ollama, &messages, Instant::now(), |_| {}).await.unwrap();
+            let reply = mind.reply(llama, &messages, Instant::now(), |_| {}).await.unwrap();
             // A skill it chose goes after what it said, so a lookup shows: Fren would look it up and answer again.
             let chose: Vec<String> = reply.actions.iter().map(ToString::to_string).collect();
             if chose.is_empty() { reply.say } else { format!("{} [chose {}]", reply.say, chose.join(", ")) }

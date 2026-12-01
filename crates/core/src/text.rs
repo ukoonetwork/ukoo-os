@@ -71,6 +71,61 @@ pub fn adds_nothing(piece: &str, given: &str) -> bool {
     !piece.is_empty() && piece.is_subset(&words(given))
 }
 
+/// Whether a fact is Fren's own words rather than theirs: more of its words only Fren told than they told. A question
+/// tells nothing: asked "What's the capital of Australia?", the Mind kept Fren's "The capital of Australia is Canberra.".
+pub fn its_own(fact: &str, theirs: &[impl AsRef<str>], its: &[impl AsRef<str>]) -> bool {
+    let said: HashSet<String> = theirs.iter().flat_map(|line| stems(line.as_ref())).collect();
+    let only_its: HashSet<String> = telling(its).difference(&said).cloned().collect();
+    let fact = stems(fact);
+    fact.intersection(&only_its).count() > fact.intersection(&telling(theirs)).count()
+}
+
+/// Whether `reply` puts right something `said` told, for `fact`: the fact has a word of the reply's that `said` lacks.
+pub fn puts_right(fact: &str, reply: &str, said: &str) -> bool {
+    let fact = stems(fact);
+    stems(reply).difference(&stems(said)).any(|word| fact.contains(word))
+}
+
+/// The stems of the sentences in `lines` that tell, not ask: a word Fren only asked about can be part of their answer.
+fn telling(lines: &[impl AsRef<str>]) -> HashSet<String> {
+    lines
+        .iter()
+        .flat_map(|line| line.as_ref().split_inclusive(['.', '!', '?']))
+        .filter(|sentence| !sentence.trim_end().ends_with('?'))
+        .flat_map(stems)
+        .collect()
+}
+
+/// The words that say what `text` is about, as stems.
+fn stems(text: &str) -> HashSet<String> {
+    let text = text.to_lowercase().replace('\u{2019}', "'");
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|word| word.trim_matches('\'').trim_end_matches("'s"))
+        .filter(|word| (word.len() >= 3 || word.chars().any(|c| c.is_ascii_digit())) && !FILLER.contains(word) && !SMALL.contains(word))
+        .map(stem)
+        .collect()
+}
+
+/// A word without the endings of its forms, roughly: "calls", "called" and "calling" are all "call", and "21st" is "21".
+fn stem(word: &str) -> String {
+    let ordinal = ["st", "nd", "rd", "th"].iter().find_map(|ending| word.strip_suffix(ending));
+    if let Some(number) = ordinal.filter(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())) {
+        return number.to_string();
+    }
+    let mut stem = match (word.strip_suffix("ies"), word.strip_suffix('s')) {
+        (Some(rest), _) if rest.len() >= 2 => format!("{rest}y"),
+        (_, Some(rest)) if rest.len() >= 3 && !rest.ends_with('s') => rest.to_string(),
+        _ => word.to_string(),
+    };
+    if let Some(rest) = ["ing", "ed"].iter().find_map(|ending| stem.strip_suffix(ending)).filter(|rest| rest.len() >= 3) {
+        stem = rest.to_string();
+    }
+    if stem.len() > 3 && stem.ends_with('e') {
+        stem.pop();
+    }
+    stem
+}
+
 /// A word as said: as written, in lower case, and whether a comma, a full stop or the like came straight after it.
 pub struct Word {
     pub text: String,
@@ -281,6 +336,55 @@ mod tests {
         assert!(!adds_nothing("The demo moved to 13 November", "The demo moved to 12 November"));
         assert!(!adds_nothing("Baraka loves pilau but hates rice", "Baraka loves pilau"));
     }
+
+    #[test]
+    fn a_fact_from_its_answer_is_its_own() {
+        let asked = ["How much notice do we need to give to end the Kibo Foods agreement?"];
+        let answered = ["Typically, you need at least 30 days' notice to terminate a commercial agreement like this. That gives Wanjiku \
+                         time to process the final invoices and make sure everything is in order."];
+        assert!(its_own("Typically, you need at least 30 days' notice to terminate a commercial agreement like this.", &asked, &answered));
+        assert!(its_own("The Kibo Foods agreement needs 30 days' notice to end.", &asked, &answered), "their words around its answer");
+        assert!(its_own("The capital of Australia is Canberra.", &["What's the capital of Australia?"], &["Canberra, not Sydney."]));
+        let gift = ["Should I bring a gift to Amina's wedding on Saturday?"];
+        assert!(!its_own("Amina's wedding is on Saturday.", &gift, &["Yes, a small gift is a kind touch."]), "what their question tells");
+    }
+
+    #[test]
+    fn a_fact_they_told_stays_theirs_beside_its_words() {
+        let told = ["My mum calls every Sunday evening from Kisumu.", "She turns seventy in March."];
+        let said = [
+            "That's lovely, a weekly call with your mother keeps you close even from far away.",
+            "Seventy in March! You could plan a surprise for her.",
+        ];
+        assert!(!its_own("Person's mother calls every Sunday evening from Kisumu.", &told, &said));
+        assert!(!its_own("Person's mother turns seventy in March.", &told, &said), "with its word for her");
+        assert!(its_own("The person could plan a surprise for their mother.", &told, &said));
+        let sleep = ["I've been sleeping badly since I started night shifts at the hospital."];
+        let advice = ["Night shifts are hard on sleep. Blackout curtains help most people."];
+        assert!(!its_own("Person has been sleeping badly since starting night shifts at the hospital.", &sleep, &advice));
+        assert!(its_own("Blackout curtains help most people sleep.", &sleep, &advice));
+        let answered = ["I'm off to the market later.", "Mama Rehema's, the one by the bus stop."];
+        let asked = ["Nice. Which stall do you buy your vegetables from?", "Mama Rehema's by the bus stop, got it."];
+        assert!(!its_own("The person buys vegetables from Mama Rehema's stall by the bus stop.", &answered, &asked), "what it asked");
+    }
+
+    #[test]
+    fn a_reply_puts_right_what_its_words_add() {
+        let (said, reply) = ("Zawadi turns five on 20 November.", "No, it's the 21st.");
+        assert!(puts_right("Zawadi's birthday is on the 21st of November.", reply, said));
+        assert!(!puts_right("Zawadi turns five on 20 November.", reply, said), "nothing of the reply's");
+        assert!(!puts_right("Zawadi turns five on 20 November.", "Zawadi turns five, yes.", said), "nothing the reply adds");
+    }
+
+    #[test]
+    fn a_words_forms_are_one_stem() {
+        assert_eq!(["calls", "called", "calling", "call"].map(stem), ["call"; 4]);
+        assert_eq!(["invoices", "invoice"].map(stem), ["invoic"; 2]);
+        assert_eq!(["deliveries", "delivery"].map(stem), ["delivery"; 2]);
+        assert_eq!(["need", "bus", "process", "red"].map(stem), ["need", "bus", "process", "red"], "no ending to take off");
+        assert_eq!(["21st", "21", "2nd", "path"].map(stem), ["21", "21", "2", "path"]);
+    }
+
     #[test]
     fn an_ask_is_read_as_it_was_said() {
         let beside = &["fren", "friend", "yeah", "please", "okay"];

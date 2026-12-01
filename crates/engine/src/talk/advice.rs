@@ -14,12 +14,12 @@ use crate::talk::lookup::{Looked, for_advice};
 /// What Fren found to advise from, when their words ask what to do and this Mac has a web search: without one a lookup
 /// reads the opening of a Wikipedia page, which answers no "how do I". None leaves the reply as it would have been.
 pub(super) async fn looked_up(parts: Parts<'_>, seen: &Seen, said: &str) -> Result<Option<Looked>> {
-    let Parts { store, ollama, mind, lookups, screen, .. } = parts;
+    let Parts { store, llama, mind, lookups, screen, .. } = parts;
     if lookups.web().is_none() || !matches!(mind.contract.body, Body::Nothing) || !advice::asked(said) {
         return Ok(None);
     }
     let talk = advice::talk(&contract::history(&seen.messages), said);
-    let written = match mind.search(ollama, &talk).await {
+    let written = match mind.search(llama, &talk).await {
         Ok(written) => written,
         Err(e) => {
             screen.note(&format!("Couldn't write a search to advise from: {e:#}"));
@@ -46,7 +46,7 @@ mod tests {
     use ukoo_core::contract::{Abilities, Body};
 
     use crate::mind::Mind;
-    use crate::mind::ollama::Client;
+    use crate::mind::llama::Client;
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored writes_a_search_to_advise_from --nocapture: the search the
     /// Mind writes for asks for advice, with no memory and no network, and whether each can go online: none may hold a
@@ -68,14 +68,14 @@ mod tests {
             ("I've got an interview on Friday and I always freeze when they ask about my weaknesses, any ideas?", &[]),
             ("My neighbour's dog barks all night and I'm not sure how to bring it up without a fight.", &[]),
         ];
-        let ollama = Client::for_evals();
+        let llama = Client::for_evals();
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
-        let mind = Mind::new(&ollama, &model, Body::Nothing, Abilities::default()).await.unwrap();
+        let mind = Mind::new(&llama, &model, Body::Nothing, Abilities::default()).await.unwrap();
         let mut fit = 0;
         for (said, told) in asks {
             assert!(advice::asked(said), "not taken for an ask: {said}");
             let names: Vec<String> = told.iter().map(ToString::to_string).collect();
-            let written = mind.search(&ollama, &advice::talk(&[], said)).await.unwrap();
+            let written = mind.search(&llama, &advice::talk(&[], said)).await.unwrap();
             let search = written.as_deref().and_then(|written| advice::search(written, &names));
             fit += usize::from(search.is_some());
             println!("  {said:?}\n    -> {written:?}{}", if search.is_some() { "" } else { "  (held back)" });

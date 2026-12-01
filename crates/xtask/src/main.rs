@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const VERSION: &str = "1.13.8";
+// The windows-parts release's any-voice.onnx, which windows.yml checks against the same fingerprint.
+const DETECTOR_SHA256: &str = "d8cb31d07a96c64b2caf65fb516ff0be220bf8d633d2fb6ceb60c50f8a0db212";
 
 /// sherpa-onnx's archive for this computer, and its SHA-256 from the release's own list.
 fn archive() -> Result<(&'static str, &'static str), String> {
@@ -79,9 +81,16 @@ fn pack() -> Result<(), String> {
     std::fs::copy(root.join("target/release/ukoo"), &sidecar).map_err(|e| e.to_string())?;
     // In the app the libraries are in Contents/Frameworks, never in this checkout.
     run(Command::new("install_name_tool").arg("-delete_rpath").arg(&lib).arg(&sidecar))?;
+    // The "Hey Fren" detector isn't in git or any download; the app carries it, as Windows' installer does.
+    let detector = root.join("models/keywords/any-voice.onnx");
+    let bytes = std::fs::read(&detector).map_err(|e| format!("{}: {e}", detector.display()))?;
+    if sha256(&bytes) != DETECTOR_SHA256 {
+        return Err(format!("{} isn't the detector the Windows build ships", detector.display()));
+    }
     let (name, identity) = worktree_name(&root);
-    let config =
-        format!(r#"{{"bundle": {{"externalBin": ["binaries/ukoo"], "macOS": {{"entitlements": "Entitlements.adhoc.plist"}}}}{identity}}}"#);
+    let config = format!(
+        r#"{{"bundle": {{"externalBin": ["binaries/ukoo"], "resources": {{"../../models/keywords/any-voice.onnx": "any-voice.onnx"}}, "macOS": {{"entitlements": "Entitlements.adhoc.plist"}}}}{identity}}}"#
+    );
     // The app builds into target/app, so Tauri's copy of the sidecar doesn't replace the engine's own build; a branch's
     // into target/app.noindex, which Spotlight skips, so its app isn't found beside the real Ukoo.
     let out = if identity.is_empty() { "target/app" } else { "target/app.noindex" };

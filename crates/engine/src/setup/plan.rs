@@ -2,7 +2,7 @@
 //! and whether this Mac can run Fren.
 
 use crate::body::eyes;
-use crate::mind::ollama::same;
+use crate::mind::wire::Kind;
 
 /// What a download is for, in the order setup gets them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,8 +11,10 @@ pub enum Part {
     Voice,
     /// The Library's PDFs and scanned pages: PDFium and the text recognition models (LIBRARY.md).
     Library,
-    /// The Ollama app, only when the Mac has none.
-    Ollama,
+    /// llama.cpp's server, the Mind and memory search: talking needs them all.
+    Mind,
+    /// The model that describes the camera's photo, which only sight needs.
+    Sight,
     /// ffmpeg for sight's photo, only when the Mac has none.
     Camera,
 }
@@ -203,7 +205,11 @@ pub const DOWNLOADS: &[Download] = &[
         to: "models/ocr/en_PP-OCRv3/en_PP-OCRv3_rec_infer.onnx",
         inside: &[],
     },
-    OLLAMA,
+    LLAMA,
+    UFREN,
+    EMBEDDINGGEMMA,
+    EYES,
+    EYES_PROJECTOR,
     FFMPEG,
 ];
 
@@ -222,15 +228,28 @@ mod system {
         to: "models/pdfium/chromium-8125-mac-arm64",
         inside: &[("lib/libpdfium.dylib", "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a")],
     };
-    pub const OLLAMA: Download = Download {
-        what: "Ollama 0.40.13, which runs the Mind",
-        part: Part::Ollama,
-        url: "https://github.com/ollama/ollama/releases/download/v0.40.13/Ollama-darwin.zip",
-        bytes: 229_773_910,
-        sha256: "da3189f87034d224beb0708d77b95180bc03872f6e269d59bd888a216055c58a",
+    // llama.cpp's own build for Apple chips, with Metal; its server and the libraries it loads are checked.
+    pub const LLAMA: Download = Download {
+        what: "llama.cpp b12887, which runs the Minds",
+        part: Part::Mind,
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-macos-arm64.tar.gz",
+        bytes: 16_978_103,
+        sha256: "d850c2c7d0a38ff672b1f205e9ad00d1ce8988a20096f712afeccd7ee32b0d8a",
         licence: "MIT",
-        to: "downloads/Ollama-darwin.zip",
-        inside: &[],
+        to: crate::mind::server::FOLDER,
+        inside: &[
+            ("llama-server", "efc5ce8b125ba4aecb4e18381a916fd4ccbac944ec45319403a0c5f7d77605e2"),
+            ("libllama-server-impl.dylib", "94d77ca124a0b3ce80f43691a6c458ae941484033b28ca9d2188ee5a97f9de1e"),
+            ("libllama-common.1.dylib", "35ada31c98d4f7b5873ce210639611ae5f8ce5f215f67b25264aaae016e3df08"),
+            ("libmtmd.1.dylib", "3cc51ba004df2ba67e7f44f333496a3c714f4c3bfb5e0d93107b6602536c076c"),
+            ("libllama.1.dylib", "88e527adbcbb37c12409743e55dd64351561e178ca3076686814722120db5b2a"),
+            ("libggml.1.dylib", "6d0644931b7dab1c316b13a204544aceaf4f819905bbf3ddf3309134c1673af5"),
+            ("libggml-cpu.1.dylib", "572f294f90db1d54e7d3f48420244de3b0dbd705ff4bdaa0d5b1e9bf41f2ed0a"),
+            ("libggml-blas.1.dylib", "c6c1e0ce695ba9f5332b2927fc98ef468677e5dcb2e4972748df3b1bb051cb93"),
+            ("libggml-metal.1.dylib", "9a97666950f7e48200f3b555841d3ad27f25f05ba362fc25403460d68af4f0e2"),
+            ("libggml-rpc.1.dylib", "7870e6c3f8a71c7ee753c95ff07a5dc818423a4a06c778e6016aab55c84a9922"),
+            ("libggml-base.1.dylib", "4257da42c4742c32691c61575fc68e752ecf95661d0e9175b28db2c05fcd49e4"),
+        ],
     };
     pub const FFMPEG: Download = Download {
         what: "ffmpeg 9.0.2, for sight's photo",
@@ -261,16 +280,29 @@ mod system {
         to: "models/pdfium/chromium-8125-win-x64",
         inside: &[("bin/pdfium.dll", "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994")],
     };
-    // The standalone server, which Fren starts itself; Ollama's installer would add its own tray icon and updater.
-    pub const OLLAMA: Download = Download {
-        what: "Ollama 0.40.16, which runs the Mind",
-        part: Part::Ollama,
-        url: "https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-windows-amd64.zip",
-        bytes: 1_618_244_995,
-        sha256: "50fcf5ad54277f2fa5d173ebfc93bcb017adbc0c9ef2314daabc96ca9e6aa64e",
+    // llama.cpp's Vulkan build: NVIDIA, AMD and Intel graphics, or the processor without them (LLAMA-CPP.md). Its
+    // server and the libraries it loads are checked; the processor's other builds load by what the PC has.
+    pub const LLAMA: Download = Download {
+        what: "llama.cpp b12887, which runs the Minds",
+        part: Part::Mind,
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-win-vulkan-x64.zip",
+        bytes: 40_125_428,
+        sha256: "5dfb1ec69c76bfdc967092fb48f9f6c320ddd04f487f5fa5cc89a272798f246e",
         licence: "MIT",
-        to: "downloads/ollama-windows-amd64.zip",
-        inside: &[],
+        to: crate::mind::server::FOLDER,
+        inside: &[
+            ("llama-server.exe", "8912792337e6932810d912c5b242ca8351ab012e29c4c6669e684aa8b2746aca"),
+            ("llama-server-impl.dll", "fba2143c3d51b27cc57017e730b12f9ed07c9cc0cbdd5cba84d2cd99961dbad9"),
+            ("llama.dll", "545ecff2b7cd3dd6ace1d4b6407bfcd9c8bad2437fd61cff51af56dbdf4c3845"),
+            ("llama-common.dll", "b15bd61c64d7f71e63654ddd8895edbb0691e4c7c085585bc7f58e23fb2ae3a7"),
+            ("mtmd.dll", "003cea810d1e3a6173454715cc86b16ef106d2a65967f8083504eda64dd731a4"),
+            ("ggml.dll", "b0f3e2ebbfaf21d1ea037c02888f9da18627944b27ca17a8f96f30147cc395c0"),
+            ("ggml-base.dll", "9c3d9fcc03e1e9e73463838c9eb1e40fb8e45eb68f9b44a2802def9c2a6f4df6"),
+            ("ggml-vulkan.dll", "163f9905577884d3169d925a0529df2e92d3d2fce7e3818ac18e9463691e70ea"),
+            ("ggml-rpc.dll", "261d1426a80041e8ef8f9310b42cb76b7c8b59fc36bec5cbc2469c8e0fb2c0c9"),
+            ("ggml-cpu-x64.dll", "8a9669ddded60525ce9ffd76bda6a0edd28452c73685bc39ee930406cb3f9e95"),
+            ("libomp.dll", "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+        ],
     };
     pub const FFMPEG: Download = Download {
         what: "ffmpeg 9.0.2, for sight's photo",
@@ -287,61 +319,73 @@ mod system {
 }
 
 pub use system::FFMPEG_IN_ARCHIVE;
-use system::{FFMPEG, OLLAMA, PDFIUM};
+use system::{FFMPEG, LLAMA, PDFIUM};
 
-/// UFren at Q4_K_M, as GGUF: it passed every choice bar (SMALL-MIND-LORA.md), and on the Mac it answered sooner than
-/// the MLX build (1.07 s to the first sound against 1.27 s, 30 Nov).
-const UFREN: Mind = Mind {
-    name: "ufren:0.1-4b",
-    from: "ukoo/ufren:0.1-4b-q4km",
-    what: "the Mind",
-    digest: "e74e9afa65687874ddffafc4eef255d9cc521eae7f7a2b97b7efb5a4c5f34b92",
-    bytes: 2_497_291_999,
+/// UFren 0.1 at Q4_K_M, the file ollama.com serves as `ukoo/ufren:0.1-4b-q4km`: it passed every choice bar
+/// (SMALL-MIND-LORA.md), and llama-server keeps its read-ahead, where Ollama's MLX build lost it under memory pressure
+/// (0 of 10 turns read again, against 17 of 37, 1 Dec).
+const UFREN: Download = Download {
+    what: "UFren 0.1, the Mind",
+    part: Part::Mind,
+    url: "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:e8ed1b0f0930136c062cccf5dcaa6c18e8a7664be4d8ffa5f353e20bb259fb93",
+    bytes: 2_497_278_944,
+    sha256: "e8ed1b0f0930136c062cccf5dcaa6c18e8a7664be4d8ffa5f353e20bb259fb93",
     licence: "Apache-2.0",
+    to: "models/minds/ufren-0.1-4b.gguf",
+    inside: &[],
 };
 
-/// A model Ollama pulls, with the digest Fren was tested on: `/api/tags` gives it, the fingerprint of its manifest.
+/// EmbeddingGemma as ggml-org converts it: Ollama's own copy is in a layout llama.cpp can't read. Its vectors match the
+/// ones memory already holds (LLAMA-CPP.md, 1 Dec).
+const EMBEDDINGGEMMA: Download = Download {
+    what: "EmbeddingGemma 300M, memory search",
+    part: Part::Mind,
+    url: "https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/0f741b5a6585bd53aeb15cd1372c56f2a0f65e12/embeddinggemma-300M-Q8_0.gguf",
+    bytes: 333_590_944,
+    sha256: "b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63",
+    licence: "Gemma terms",
+    to: "models/memory/embeddinggemma-300M-Q8_0.gguf",
+    inside: &[],
+};
+
+/// Qwen3-VL 2B as ollama.com serves `qwen3-vl:2b-instruct`: the model, and the picture reader beside it.
+const EYES: Download = Download {
+    what: "Qwen3-VL 2B, sight",
+    part: Part::Sight,
+    url: "https://registry.ollama.ai/v2/library/qwen3-vl/blobs/sha256:bd2179e37645d5435e0214e5399e5997408a7e9685ba527cbb60726e6a32fd99",
+    bytes: 1_108_016_576,
+    sha256: "bd2179e37645d5435e0214e5399e5997408a7e9685ba527cbb60726e6a32fd99",
+    licence: "Apache-2.0",
+    to: "models/sight/qwen3-vl-2b-instruct.gguf",
+    inside: &[],
+};
+
+const EYES_PROJECTOR: Download = Download {
+    what: "Qwen3-VL 2B's picture reader",
+    part: Part::Sight,
+    url: "https://registry.ollama.ai/v2/library/qwen3-vl/blobs/sha256:4dc7bc5863d7fc3ad784acf677f72f009ab5fd3758855f1996b678b621817190",
+    bytes: 822_540_352,
+    sha256: "4dc7bc5863d7fc3ad784acf677f72f009ab5fd3758855f1996b678b621817190",
+    licence: "Apache-2.0",
+    to: "models/sight/qwen3-vl-2b-instruct-projector.gguf",
+    inside: &[],
+};
+
+/// A model Fren runs, by the name it knows it by, and where setup puts its files under ~/.ukoo.
 #[derive(Debug)]
 pub struct Mind {
-    /// The name Fren knows it by.
     pub name: &'static str,
-    /// What Ollama pulls: the same name for ollama.com's own models, `<account>/<name>` for one published under an
-    /// account there, which setup then names `name`.
-    pub from: &'static str,
-    pub what: &'static str,
-    pub digest: &'static str,
-    pub bytes: u64,
-    pub licence: &'static str,
+    pub kind: Kind,
+    pub model: &'static str,
+    /// Sight's picture reader, beside its model.
+    pub projector: Option<&'static str>,
 }
 
-impl Mind {
-    /// Where it comes from, as the list shows it: ollama.com, or the account there that published it.
-    pub fn host(&self) -> String {
-        match self.from.split_once('/') {
-            Some((account, _)) => format!("ollama.com/{account}"),
-            None => "ollama.com".to_string(),
-        }
-    }
-}
-
+/// Ukoo's own models. Any other Mind is a GGUF in `mind::llama::MINDS_FOLDER`.
 pub const MINDS: &[Mind] = &[
-    UFREN,
-    Mind {
-        name: crate::EMBEDDER,
-        from: crate::EMBEDDER,
-        what: "memory search",
-        digest: "85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1",
-        bytes: 621_875_917,
-        licence: "Gemma terms",
-    },
-    Mind {
-        name: eyes::MODEL,
-        from: eyes::MODEL,
-        what: "sight",
-        digest: "afc393e3572c07db0bc84aa460d928a16c75f3fbb9ca9e0dccc4fbd2dafb573e",
-        bytes: 1_930_568_531,
-        licence: "Apache-2.0",
-    },
+    Mind { name: crate::mind::pick::DEFAULT, kind: Kind::Talk, model: UFREN.to, projector: None },
+    Mind { name: crate::EMBEDDER, kind: Kind::Embed, model: EMBEDDINGGEMMA.to, projector: None },
+    Mind { name: eyes::MODEL, kind: Kind::Sight, model: EYES.to, projector: Some(EYES_PROJECTOR.to) },
 ];
 
 /// How a download stands on this Mac.
@@ -354,36 +398,6 @@ pub enum Found {
     },
     /// There, with another fingerprint: downloaded again.
     Changed,
-}
-
-/// How a Mind stands in Ollama.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MindFound {
-    Missing,
-    Tested,
-    /// Installed under the name, but not the one Fren was tested on.
-    Other(String),
-}
-
-/// Whether `name` is installed and is the tested Mind, from Ollama's list of names and digests.
-pub fn mind_found(installed: &[(String, String)], mind: &Mind) -> MindFound {
-    match installed.iter().find(|(name, _)| same(name, mind.name)) {
-        None => MindFound::Missing,
-        Some((_, digest)) if digest == mind.digest => MindFound::Tested,
-        Some((_, digest)) => MindFound::Other(digest.clone()),
-    }
-}
-
-impl Mind {
-    /// The model that describes the camera's photo, which only sight needs.
-    pub fn for_sight(&self) -> bool {
-        self.name == eyes::MODEL
-    }
-}
-
-/// Whether Ollama has the two Minds Fren can't talk without, the Mind and memory search, whatever their digests.
-pub fn can_talk(installed: &[(String, String)]) -> bool {
-    [UFREN.name, crate::EMBEDDER].iter().all(|needed| installed.iter().any(|(name, _)| same(name, needed)))
 }
 
 /// What to do with a part file of `have` bytes, for a file of `bytes`.
@@ -411,8 +425,6 @@ pub struct Plan<'a> {
     pub downloads: Vec<&'a Download>,
     /// Bytes of them already in part files.
     pub have: u64,
-    /// Minds to pull; when Ollama isn't running yet, all of them, since it can't be asked.
-    pub minds: Vec<&'a Mind>,
 }
 
 /// What setup gets beyond talking. Each also comes by itself the first time it's used, so a first run gets only what
@@ -431,12 +443,12 @@ impl With {
     pub const LIBRARY: With = With { sight: false, library: true };
 }
 
-/// What `found` leaves to do, of talking and what `with` adds. Ollama and ffmpeg come only when the computer has none.
-pub fn plan<'a>(found: &[(&'a Download, Found)], minds: &[(&'a Mind, MindFound)], have: Have, with: With) -> Plan<'a> {
+/// What `found` leaves to do, of talking and what `with` adds. ffmpeg comes only when the computer has none.
+pub fn plan<'a>(found: &[(&'a Download, Found)], have: Have, with: With) -> Plan<'a> {
     let wanted = |download: &Download| match download.part {
-        Part::Voice => true,
+        Part::Voice | Part::Mind => true,
         Part::Library => with.library,
-        Part::Ollama => !have.ollama,
+        Part::Sight => with.sight,
         Part::Camera => with.sight && !have.ffmpeg,
     };
     let mut plan = Plan::default();
@@ -449,31 +461,23 @@ pub fn plan<'a>(found: &[(&'a Download, Found)], minds: &[(&'a Mind, MindFound)]
             plan.have += have;
         }
     }
-    plan.minds = minds
-        .iter()
-        .filter(|(mind, state)| *state != MindFound::Tested && (with.sight || !mind.for_sight()))
-        .map(|(mind, _)| *mind)
-        .collect();
     plan
 }
 
 /// What setup found already on the Mac, beside the downloads.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Have {
-    pub ollama: bool,
     pub ffmpeg: bool,
 }
 
 impl Plan<'_> {
     pub fn is_empty(&self) -> bool {
-        self.downloads.is_empty() && self.minds.is_empty()
+        self.downloads.is_empty()
     }
 
     /// Bytes still to download, beside what part files already hold.
     pub fn to_download(&self) -> u64 {
-        let files: u64 = self.downloads.iter().map(|d| d.bytes).sum();
-        let minds: u64 = self.minds.iter().map(|m| m.bytes).sum();
-        files - self.have + minds
+        self.downloads.iter().map(|d| d.bytes).sum::<u64>() - self.have
     }
 
     /// Disk it takes, with room to spare: an archive and what it unpacks to sit side by side for a moment.
@@ -494,9 +498,6 @@ impl Plan<'_> {
             }
             let count = if files > 1 { format!(" ({files} files)") } else { String::new() };
             lines.push(format!("{:>9}  {}{count}, from {} ({})", size(bytes), first.what, host(first.url), first.licence));
-        }
-        for mind in &self.minds {
-            lines.push(format!("{:>9}  {}, {}, from {} ({})", size(mind.bytes), mind.name, mind.what, mind.host(), mind.licence));
         }
         lines
     }
@@ -560,13 +561,17 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// The site a download comes from.
-pub fn host(url: &str) -> &str {
+/// The site a download comes from, with the account on sites that hold many: ollama.com's own models are its
+/// "library".
+pub fn host(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split('/').next().unwrap_or(rest);
-    match rest.split('/').nth(1) {
-        Some(owner) if host == "huggingface.co" || host == "github.com" => &rest[..host.len() + 1 + owner.len()],
-        _ => host,
+    let mut parts = rest.split('/');
+    let host = parts.next().unwrap_or(rest);
+    match (host, parts.next(), parts.next()) {
+        ("huggingface.co" | "github.com", Some(owner), _) => format!("{host}/{owner}"),
+        ("registry.ollama.ai", Some("v2"), Some("library")) => "ollama.com".to_string(),
+        ("registry.ollama.ai", Some("v2"), Some(owner)) => format!("ollama.com/{owner}"),
+        _ => host.to_string(),
     }
 }
 
@@ -597,38 +602,34 @@ mod tests {
                 assert_eq!(sha.len(), 64, "{file}");
             }
         }
-        for mind in MINDS {
-            assert_eq!(mind.digest.len(), 64, "{}", mind.name);
+        // ollama.com names a file by its fingerprint, so its address pins it.
+        for d in DOWNLOADS.iter().filter(|d| d.url.contains("registry.ollama.ai")) {
+            assert!(d.url.ends_with(&format!("/blobs/sha256:{}", d.sha256)), "{}", d.what);
         }
     }
 
     #[test]
     fn a_first_run_gets_only_what_talking_needs() {
         let found: Vec<_> = DOWNLOADS.iter().map(|d| (d, Found::Missing { have: 0 })).collect();
-        let minds: Vec<_> = MINDS.iter().map(|mind| (mind, MindFound::Missing)).collect();
-        let talk = plan(&found, &minds, Have::default(), With::default());
-        assert!(talk.downloads.iter().all(|d| matches!(d.part, Part::Voice | Part::Ollama)), "{:?}", talk.listing());
-        assert!(!talk.minds.iter().any(|mind| mind.for_sight()));
-        let sight = plan(&found, &minds, Have::default(), With::SIGHT);
-        assert!(sight.downloads.iter().any(|d| d.part == Part::Camera) && sight.minds.iter().any(|mind| mind.for_sight()));
+        let talk = plan(&found, Have::default(), With::default());
+        assert!(talk.downloads.iter().all(|d| matches!(d.part, Part::Voice | Part::Mind)), "{:?}", talk.listing());
+        let sight = plan(&found, Have::default(), With::SIGHT);
+        assert_eq!(sight.downloads.iter().filter(|d| matches!(d.part, Part::Sight | Part::Camera)).count(), 3);
         let lines = talk.listing();
         assert!(lines.iter().any(|line| line.contains("Parakeet") && line.contains("(4 files)")), "{lines:?}");
-        assert_eq!(lines.len(), 10, "seven for the voice, then Ollama, the Mind and memory search: {lines:#?}");
-        let library = plan(&found, &minds, Have::default(), With::LIBRARY);
+        assert_eq!(lines.len(), 10, "seven for the voice, then llama.cpp, the Mind and memory search: {lines:#?}");
+        let library = plan(&found, Have::default(), With::LIBRARY);
         assert_eq!(library.downloads.iter().filter(|d| d.part == Part::Library).count(), 3);
     }
 
     #[test]
-    fn fren_can_talk_once_the_mind_and_memory_search_are_installed() {
-        let pair = |name: &str| (name.to_string(), "abc".to_string());
-        assert!(can_talk(&[pair("ufren:0.1-4b"), pair("embeddinggemma:latest"), pair("qwen3:14b")]));
-        assert!(!can_talk(&[pair("embeddinggemma:latest")]));
-        assert!(!can_talk(&[]));
-    }
-
-    #[test]
-    fn setup_installs_the_mind_fren_starts_on() {
-        assert!(MINDS.iter().any(|mind| same(mind.name, crate::mind::pick::DEFAULT)));
+    fn setup_gets_every_file_of_ukoos_own_models() {
+        assert_eq!(MINDS[0].name, crate::mind::pick::DEFAULT, "the Mind Fren starts on");
+        for mind in MINDS {
+            for file in [Some(mind.model), mind.projector].into_iter().flatten() {
+                assert!(DOWNLOADS.iter().any(|d| d.to == file), "{} ({file})", mind.name);
+            }
+        }
     }
 
     #[test]
@@ -648,55 +649,40 @@ mod tests {
     }
 
     #[test]
-    fn a_mind_is_checked_by_its_digest() {
-        let mind = &MINDS[1];
-        assert_eq!(mind_found(&[], mind), MindFound::Missing);
-        let tested = [("embeddinggemma:latest".to_string(), mind.digest.to_string())];
-        assert_eq!(mind_found(&tested, mind), MindFound::Tested);
-        let other = [("embeddinggemma:latest".to_string(), "abc".to_string())];
-        assert_eq!(mind_found(&other, mind), MindFound::Other("abc".to_string()));
-        assert_eq!(mind_found(&[("embeddinggemma:300m".to_string(), mind.digest.to_string())], mind), MindFound::Missing);
-    }
-
-    #[test]
     fn only_what_is_missing_is_planned() {
         let (voice, scans) = (download("models/a", Part::Voice, 100), download("models/s", Part::Library, 50));
-        let (app, ffmpeg) = (download("downloads/app.zip", Part::Ollama, 200), download("downloads/ff.zip", Part::Camera, 20));
+        let (mind, eyes) = (download("models/m", Part::Mind, 200), download("models/e", Part::Sight, 30));
+        let ffmpeg = download("downloads/ff.zip", Part::Camera, 20);
         let found = [
             (&voice, Found::Missing { have: 30 }),
             (&scans, Found::InPlace),
-            (&app, Found::Missing { have: 0 }),
+            (&mind, Found::Missing { have: 0 }),
+            (&eyes, Found::Changed),
             (&ffmpeg, Found::Changed),
         ];
-        let minds = [(&MINDS[0], MindFound::Tested), (&MINDS[1], MindFound::Missing), (&MINDS[2], MindFound::Other("x".to_string()))];
-
-        let all_there = Have { ollama: true, ffmpeg: true };
-        let plan = plan(&found, &minds, all_there, With::ALL);
-        assert_eq!(plan.downloads.iter().map(|d| d.to).collect::<Vec<_>>(), ["models/a"]);
-        assert_eq!(plan.minds.iter().map(|m| m.name).collect::<Vec<_>>(), ["embeddinggemma", eyes::MODEL]);
-        assert_eq!(plan.to_download(), 70 + MINDS[1].bytes + MINDS[2].bytes);
-
-        let nothing = super::plan(&found, &minds, Have::default(), With::ALL);
-        assert_eq!(nothing.downloads.iter().map(|d| d.to).collect::<Vec<_>>(), ["models/a", "downloads/app.zip", "downloads/ff.zip"]);
-        assert_eq!(nothing.to_download(), 70 + 200 + 20 + MINDS[1].bytes + MINDS[2].bytes);
+        let plan = plan(&found, Have { ffmpeg: true }, With::ALL);
+        assert_eq!(plan.downloads.iter().map(|d| d.to).collect::<Vec<_>>(), ["models/a", "models/m", "models/e"]);
+        assert_eq!(plan.to_download(), 70 + 200 + 30);
+        let talking = super::plan(&found, Have::default(), With::default());
+        assert_eq!(talking.downloads.iter().map(|d| d.to).collect::<Vec<_>>(), ["models/a", "models/m"]);
+        let nothing = super::plan(&found, Have::default(), With::ALL);
+        assert_eq!(nothing.to_download(), 70 + 200 + 30 + 20);
     }
 
     #[test]
     fn nothing_to_do_when_everything_is_there() {
         let voice = download("models/a", Part::Voice, 100);
-        let plan = plan(&[(&voice, Found::InPlace)], &[(&MINDS[0], MindFound::Tested)], Have { ollama: true, ffmpeg: true }, With::ALL);
+        let plan = plan(&[(&voice, Found::InPlace)], Have { ffmpeg: true }, With::ALL);
         assert!(plan.is_empty());
         assert!(plan.listing().is_empty());
     }
 
-    // Windows' Ollama carries NVIDIA's libraries, 1.6 GB against the Mac app's 0.2 GB.
-    const MOST_DISK: u64 = if cfg!(windows) { 12_000_000_000 } else { 10_000_000_000 };
+    const MOST_DISK: u64 = 10_000_000_000;
 
     #[test]
-    fn a_new_computer_needs_10_gb_free_at_most_or_12_on_windows() {
+    fn a_new_computer_needs_10_gb_free_at_most() {
         let found: Vec<_> = DOWNLOADS.iter().map(|d| (d, Found::Missing { have: 0 })).collect();
-        let minds: Vec<_> = MINDS.iter().map(|mind| (mind, MindFound::Missing)).collect();
-        let everything = plan(&found, &minds, Have::default(), With::ALL);
+        let everything = plan(&found, Have::default(), With::ALL);
         assert!(
             everything.disk_needed() <= MOST_DISK,
             "the site asks for {} free, and this needs {}",
@@ -725,11 +711,12 @@ mod tests {
     #[test]
     fn the_listing_says_what_where_and_how_big() {
         let parakeet = DOWNLOADS.iter().find(|download| download.what.starts_with("Parakeet TDT")).unwrap();
-        let plan = Plan { downloads: vec![parakeet], minds: vec![&MINDS[0]], ..Plan::default() };
+        let plan = Plan { downloads: vec![parakeet, &UFREN], ..Plan::default() };
         let lines = plan.listing();
         assert_eq!(lines[0], " 652.3 MB  Parakeet TDT 0.6B v2, hearing, from huggingface.co/csukuangfj (CC-BY-4.0)");
-        assert_eq!(lines[1], format!("{:>9}  ufren:0.1-4b, the Mind, from ollama.com/ukoo (Apache-2.0)", size(MINDS[0].bytes)));
-        assert_eq!(MINDS[1].host(), "ollama.com");
+        assert_eq!(lines[1], "  2.50 GB  UFren 0.1, the Mind, from ollama.com/ukoo (Apache-2.0)");
+        assert_eq!(host(EYES.url), "ollama.com");
+        assert_eq!(host(EMBEDDINGGEMMA.url), "huggingface.co/ggml-org");
     }
 
     #[test]

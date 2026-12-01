@@ -12,6 +12,10 @@ mod company;
 #[cfg(test)]
 mod corrected;
 mod docs;
+#[cfg(test)]
+mod examples;
+#[cfg(test)]
+mod holds_up;
 pub(crate) mod library;
 mod lookup;
 pub mod meeting;
@@ -26,6 +30,9 @@ pub mod screen;
 #[cfg(test)]
 mod scripted;
 mod settings;
+mod shows;
+#[cfg(test)]
+mod shows_again;
 #[cfg(test)]
 mod staged;
 mod start;

@@ -22,7 +22,7 @@ use ukoo_protocol::{Folder, Heading as ShownHeading, Hit, Mark as ShownMark, Par
 use crate::memory::recall;
 use crate::memory::store::Store;
 use crate::memory::vault;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use shelf::{Book, Heading, Kept, Mark, New};
 
 #[derive(Subcommand)]
@@ -53,7 +53,7 @@ const SURE: f32 = 0.8;
 pub const EMBED_BATCH: usize = 32;
 
 /// `ukoo library`.
-pub async fn command(ollama: &Client, embedder: &str, db: &Path, command: Command) -> Result<()> {
+pub async fn command(llama: &Client, embedder: &str, db: &Path, command: Command) -> Result<()> {
     match command {
         Command::Pages { file } => print_pages(&file),
         Command::Add { file } => {
@@ -69,7 +69,7 @@ pub async fn command(ollama: &Client, embedder: &str, db: &Path, command: Comman
             }
             let mut embedded = 0;
             loop {
-                let done = embed_some(&store, ollama, embedder, EMBED_BATCH).await?;
+                let done = embed_some(&store, llama, embedder, EMBED_BATCH).await?;
                 if done == 0 {
                     break;
                 }
@@ -462,13 +462,13 @@ pub fn page_shown(store: &Store, book: &Book, page: usize) -> Result<ToClient> {
 }
 
 /// Gives up to `most` parts their vectors; how many.
-pub async fn embed_some(store: &Store, ollama: &Client, embedder: &str, most: usize) -> Result<usize> {
+pub async fn embed_some(store: &Store, llama: &Client, embedder: &str, most: usize) -> Result<usize> {
     let waiting = store.unembedded(most)?;
     if waiting.is_empty() {
         return Ok(0);
     }
     let inputs: Vec<String> = waiting.iter().map(|(_, _, _, words)| recall::as_document(embedder, words)).collect();
-    let vectors = ollama.embed(embedder, &inputs).await?;
+    let vectors = llama.embed(embedder, &inputs).await?;
     if vectors.len() != waiting.len() {
         bail!("asked for {} vectors and got {}", waiting.len(), vectors.len());
     }
@@ -544,7 +544,7 @@ const NEAR: f32 = 0.08;
 /// words as written where they don't yet.
 pub async fn search(
     store: &Store,
-    ollama: &Client,
+    llama: &Client,
     embedder: &str,
     asked: &str,
     book: Option<i64>,
@@ -555,7 +555,7 @@ pub async fn search(
     let holding = store.parts_holding(asked.trim(), book, 50)?;
     let mut found: Vec<Found> = Vec::new();
     if !searchable.is_empty() {
-        let query = ollama.embed(embedder, &[recall::as_query(embedder, asked)]).await?.pop().context("no vector for the question")?;
+        let query = llama.embed(embedder, &[recall::as_query(embedder, asked)]).await?.pop().context("no vector for the question")?;
         let query = recall::unit(query);
         for part in searchable {
             let mut score: f32 = part.vector.iter().zip(&query).map(|(a, b)| a * b).sum();

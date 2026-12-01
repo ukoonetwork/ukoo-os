@@ -18,7 +18,7 @@ use crate::memory::transfer::{self, Summary};
 use crate::memory::upkeep;
 use crate::memory::vault::{self, Keychain, Keys};
 use crate::memory::when::Asked;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::chat;
 use crate::talk::chatty::OWNER_NAME;
 use crate::talk::screen::{clock, speaker_label};
@@ -116,12 +116,12 @@ impl FromStr for Forgettable {
 }
 
 /// Each command opens the memory itself: forgetting everything has to work on one that can't be opened.
-pub async fn run(ollama: &Client, embedder: &str, db: &Path, command: Command) -> Result<()> {
+pub async fn run(llama: &Client, embedder: &str, db: &Path, command: Command) -> Result<()> {
     let open = || vault::open(db);
     match command {
         Command::List { limit } => list(&open()?, limit),
         Command::Show { id } => show(&open()?, id),
-        Command::Search { question } => search(&open()?, ollama, embedder, &question).await,
+        Command::Search { question } => search(&open()?, llama, embedder, &question).await,
         Command::Forget { what: Forgettable::One(id), .. } => forget(&open()?, id),
         Command::Forget { what: Forgettable::Plan(id), .. } => {
             ensure!(open()?.forget_plan(id)?, "there's no p{id}");
@@ -135,7 +135,7 @@ pub async fn run(ollama: &Client, embedder: &str, db: &Path, command: Command) -
         }
         Command::Plans { limit } => plans(&open()?, limit),
         Command::Forget { what: Forgettable::Everything, yes } => forget_everything(db, yes),
-        Command::Reembed => reembed(&open()?, ollama, embedder, db).await,
+        Command::Reembed => reembed(&open()?, llama, embedder, db).await,
         Command::Name { name } => call_me(&open()?, name),
         Command::Profile => {
             let lines = upkeep::profile(&open()?)?;
@@ -266,9 +266,9 @@ fn show(store: &Store, id: MemoryId) -> Result<()> {
     Ok(())
 }
 
-async fn search(store: &Store, ollama: &Client, embedder: &str, question: &str) -> Result<()> {
+async fn search(store: &Store, llama: &Client, embedder: &str, question: &str) -> Result<()> {
     let now = Zoned::now();
-    let recall = recall::recall(store, ollama, embedder, &Request::new(question), &now).await?;
+    let recall = recall::recall(store, llama, embedder, &Request::new(question), &now).await?;
     match recall.asked {
         Some(Asked::Days { first, last }) if first == last => println!("Time words: {}", recall::label(first, now.date())),
         Some(Asked::Days { first, last }) => {
@@ -348,11 +348,11 @@ pub(crate) fn forgot(id: MemoryId, turns: i64, facts: usize) -> String {
     }
 }
 
-async fn reembed(store: &Store, ollama: &Client, embedder: &str, db: &Path) -> Result<()> {
+async fn reembed(store: &Store, llama: &Client, embedder: &str, db: &Path) -> Result<()> {
     let _held = chat::lock(db)?;
-    ollama.capabilities(embedder).await?;
+    llama.has(embedder)?;
     println!("Writing every memory's vectors again with {embedder}…");
-    let written = upkeep::reembed(store, ollama, embedder).await?;
+    let written = upkeep::reembed(store, llama, embedder).await?;
     println!("Wrote the vectors of {written} memories; {embedder} is this memory's embedder now.");
     Ok(())
 }

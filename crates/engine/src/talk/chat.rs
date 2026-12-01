@@ -33,7 +33,7 @@ use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::memory::words as taught_words;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::mind::{self, Mind, pick};
 use crate::talk::aloud::{self, Opened, Reader, Riding, Source, Unread};
 use crate::talk::chatty;
@@ -78,7 +78,7 @@ const LIBRARY_AGAIN: Duration = Duration::from_secs(120);
 const FEED_EVERY: Duration = Duration::from_millis(250);
 
 /// The current conversation as the Mind saw it, after any turns carried over from the one before: each message
-/// as sent, memories included, and each reply exactly as written. Replaying the same bytes lets Ollama reuse the prompt it has already read.
+/// as sent, memories included, and each reply exactly as written. Replaying the same bytes lets the Mind's server reuse the prompt it has already read.
 #[derive(Default)]
 pub(super) struct Seen {
     pub(super) conversation: Option<i64>,
@@ -96,8 +96,12 @@ pub(super) struct Seen {
     pub(super) aloud: Option<Riding>,
     /// The plan last on the face page: "how do I do the second one?" means its second step.
     pub(super) plan: Option<i64>,
+    /// A plan kept and not laid out yet: the Mind lays it out in the next pause.
+    pub(super) unlaid: Option<docs::Unlaid>,
     /// Someone besides the owner was here at the last turn, so what Fren knows of the owner stays out (PEOPLE.md).
     pub(super) in_company: bool,
+    /// The read-ahead reads company's prompt too (`people::reads_ahead_as_company`).
+    pub(super) reads_ahead_as_company: bool,
     /// The kind of thing chatty mode brought up last, so the next is of another kind.
     pub(super) raised: Option<Kind>,
     /// A report asked for and not written yet, a line about one waiting for Fren to wake, and the one shown last.
@@ -109,8 +113,8 @@ pub(super) struct Seen {
 }
 
 /// What Fren knows of its owner, for the Mind's system prompt: only their name while others are here.
-pub(super) fn profile(store: &Store, seen: &Seen) -> Result<Vec<String>> {
-    if !seen.in_company {
+pub(super) fn profile(store: &Store, in_company: bool) -> Result<Vec<String>> {
+    if !in_company {
         return upkeep::profile(store);
     }
     // Left empty, the prompt has Fren introduce itself as to a stranger.
@@ -130,17 +134,28 @@ pub(super) struct Said {
     pub(super) by: Option<Who>,
     /// Said in the owner's voice, as Fren knows it; typed lines are the owner's anyway.
     pub(super) owners: bool,
+    /// Fren knows the owner's voice, so a heard line that isn't `owners` is one it couldn't place.
+    pub(super) owner_known: bool,
 }
 
 impl Said {
     pub(super) fn typed(text: String, here: bool) -> Self {
-        Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new(), by: None, owners: false }
+        Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new(), by: None, owners: false, owner_known: false }
     }
 
     /// What Fren's hearing wrote, with a moment of silence for its sound.
     #[cfg(test)]
     pub(super) fn heard(text: String) -> Self {
-        Self { text, typed_here: false, start: Instant::now(), sound: Some(vec![0.0; 1_600]), unsure: Vec::new(), by: None, owners: true }
+        Self {
+            text,
+            typed_here: false,
+            start: Instant::now(),
+            sound: Some(vec![0.0; 1_600]),
+            unsure: Vec::new(),
+            by: None,
+            owners: true,
+            owner_known: true,
+        }
     }
 }
 
@@ -201,7 +216,7 @@ pub struct Args {
     pub(super) meet: bool,
 }
 
-pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args: Args, how: How, launch: Instant) -> Result<()> {
+pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args: Args, how: How, launch: Instant) -> Result<()> {
     let Up {
         lock: _lock,
         screen,
@@ -222,14 +237,14 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         voices,
         trace,
         muted,
-    } = start(store, ollama, embedder, db, &args, how, launch).await?;
+    } = start(store, llama, embedder, db, &args, how, launch).await?;
     let lookups = lookup::lookups(store, &screen)?;
     // `/mind` puts another Mind in charge mid-run, so each pass takes these parts with the one in charge then.
     let first = Arc::new(mind);
     let mut mind = first.clone();
     let parts = Parts {
         store,
-        ollama,
+        llama,
         mind: &first,
         rover: rover.as_ref(),
         eyes: eyes.as_ref(),
@@ -276,6 +291,8 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     let mut upkeep: Option<(i64, Pin<Box<_>>)> = None;
     // A report's reading or writing, for its pause in the talk, kept from pass to pass the same way.
     let mut writing: Option<(i64, Pin<Box<_>>)> = None;
+    // A plan's laying out, for its pause, the same way.
+    let mut laying: Option<(i64, Pin<Box<_>>)> = None;
     // The Library's quiet-time work, one batch or one scanned page at a time; after a failure it waits a while.
     let mut shelving: Option<Pin<Box<_>>> = None;
     let mut shelve_after = Instant::now();
@@ -295,11 +312,11 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
             // It holds its own Mind across passes, so a switch can't pull the one it uses away.
             let (mind, lookups) = (mind.clone(), &lookups);
             upkeep =
-                Some((quiet_since, Box::pin(async move { upkeep_when_quiet(store, ollama, &mind, embedder, lookups, quiet_since).await })));
+                Some((quiet_since, Box::pin(async move { upkeep_when_quiet(store, llama, &mind, embedder, lookups, quiet_since).await })));
         }
         let voice_busy = mouth.as_ref().is_some_and(|mouth| mouth.busy());
         if shelving.is_none() && Instant::now() >= shelve_after && !turns.reading_aloud() && !voice_busy && library::work_waiting(store) {
-            shelving = Some(Box::pin(library::tidy(store, ollama, embedder)));
+            shelving = Some(Box::pin(library::tidy(store, llama, embedder)));
         }
         // A report is read for and written in a pause, as upkeep's work is: anything said drops it until the next.
         if !seen.reports.waits() || turns.reading_aloud() || writing.as_ref().is_some_and(|(since, _)| *since != quiet_since) {
@@ -311,7 +328,19 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
         {
             let (mind, lookups, screen) = (mind.clone(), &lookups, &screen);
             writing =
-                Some((quiet_since, Box::pin(async move { report::when_quiet(lookups, ollama, &mind, screen, quiet_since, step).await })));
+                Some((quiet_since, Box::pin(async move { report::when_quiet(lookups, llama, &mind, screen, quiet_since, step).await })));
+        }
+        // A plan is laid out in a pause too, once Fren has said its start, and anything said drops it until the next.
+        if seen.unlaid.is_none() || turns.reading_aloud() || laying.as_ref().is_some_and(|(since, _)| *since != quiet_since) {
+            laying = None;
+        }
+        if laying.is_none()
+            && !turns.reading_aloud()
+            && !voice_busy
+            && let Some(unlaid) = seen.unlaid.clone()
+        {
+            let mind = mind.clone();
+            laying = Some((quiet_since, Box::pin(async move { docs::lay_out(llama, &mind, quiet_since, unlaid).await })));
         }
         let coach_wake = store.next_plan_at()?.map(|at| {
             let wait = (at - Timestamp::now().as_second()).clamp(0, COACH_CHECK.as_secs() as i64);
@@ -373,6 +402,13 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         screen.prompt();
                     }
                 }
+                None
+            }
+            (unlaid, laid) = finished(&mut laying), if laying.is_some() => {
+                laying = None;
+                screen.clear_prompt();
+                docs::laid(store, &screen, &mut seen, unlaid, laid)?;
+                screen.prompt();
                 None
             }
             came = finished(&mut writing), if writing.is_some() => {
@@ -469,6 +505,10 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     docs::tick(store, &screen, &mut seen, id, step, part, done)?;
                     None
                 }
+                FromPage::TickItem { doc: id, list, item, done } => {
+                    docs::tick_item(store, &screen, id, list, item, done)?;
+                    None
+                }
                 FromPage::Memory(message) => {
                     if let Err(e) = memories::from_page(parts, message).await {
                         screen.note(&format!("The Memory view couldn't do that: {e:#}"));
@@ -540,7 +580,16 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     };
                     let (trace, meeting, doubted) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some(), unsure.len());
                     let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, doubted, trace, meeting });
-                    line = Some(Said { text, typed_here: false, start: ended - ears::END_OF_SPEECH, sound: Some(sound), unsure, by: None, owners: false });
+                    line = Some(Said {
+                        text,
+                        typed_here: false,
+                        start: ended - ears::END_OF_SPEECH,
+                        sound: Some(sound),
+                        unsure,
+                        by: None,
+                        owners: false,
+                        owner_known: false,
+                    });
                     Some(event)
                 }
                 Heard::Over => Some(Event::Over),
@@ -685,7 +734,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                             Some(open) => {
                                 store.end_conversation(open.id)?;
                                 screen.note("Summarizing…");
-                                screen.upkept(upkeep::catch_up(store, ollama, &mind, embedder).await);
+                                screen.upkept(upkeep::catch_up(store, llama, &mind, embedder).await);
                                 status.show(&screen, store)?;
                             }
                             None => screen.note("There's no conversation going."),
@@ -731,6 +780,7 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                         if let Some(mut said) = line.take() {
                             said.by = by;
                             said.owners = turns.owners();
+                            said.owner_known = turns.owner_known();
                             if meeting.is_none() && onboarding::asks_for_setup(&said.text) {
                                 // Asked for, the first conversation takes the turn instead of the Mind.
                                 offer = false;
@@ -738,9 +788,9 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                                 let steps = meeting.insert(set_up(store, ears.is_some())?);
                                 meet(parts, steps);
                             } else {
-                                // Dropping them ends their requests, so Ollama answers now instead of finishing a summary
-                                // or a report first.
-                                (upkeep, writing) = (None, None);
+                                // Dropping them ends their requests, so the Mind answers now instead of finishing a summary,
+                                // a report or a plan's layout first.
+                                (upkeep, writing, laying) = (None, None, None);
                                 let chose = take_turn(parts, &mut seen, &said, started, chatty).await;
                                 next_event =
                                     Some(Event::Replied { said: said.text.trim().to_string(), chose: chose.map_err(|e| format!("{e:#}")) });
@@ -822,17 +872,15 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
                     Action::Mute => mute(Some(Muted::All), &ears, &mouth, store, &mut status, &screen)?,
                     Action::MicOff => mute(Some(Muted::Mic), &ears, &mouth, store, &mut status, &screen)?,
                     Action::Unmute => mute(None, &ears, &mouth, store, &mut status, &screen)?,
-                    Action::ListMinds => match mind::minds(ollama).await {
-                        Ok(minds) => {
-                            screen.note(&pick::listing(&parts.mind.contract.model, &minds));
-                            status.minds = minds;
-                            status.show(&screen, store)?;
-                        }
-                        Err(e) => screen.note(&format!("Couldn't list the Minds: {e:#}")),
-                    },
+                    Action::ListMinds => {
+                        let minds = llama.minds();
+                        screen.note(&pick::listing(&parts.mind.contract.model, &minds));
+                        status.minds = minds;
+                        status.show(&screen, store)?;
+                    }
                     Action::SwitchMind(asked) => {
-                        // A summary, the news or a report would load the old Mind straight back.
-                        (upkeep, writing) = (None, None);
+                        // A summary, the news, a report or a layout would load the old Mind straight back.
+                        (upkeep, writing, laying) = (None, None, None);
                         match switch_mind(parts, &seen, &asked).await {
                             Ok((next, minds)) => {
                                 screen.note(&format!(
@@ -866,15 +914,15 @@ pub async fn run(store: &Store, ollama: &Client, embedder: &str, db: &Path, args
     Ok(())
 }
 
-/// Puts the installed Mind `asked` names in charge, and says which can talk. The one in charge unloads first so the two
-/// never fill memory together; the new one loads as it reads the next prompt ahead.
+/// Puts the Mind `asked` names in charge, and says which can talk. The one in charge unloads first so the two never
+/// fill memory together: the new one loads as it's asked whether it thinks.
 async fn switch_mind(parts: Parts<'_>, seen: &Seen, asked: &str) -> Result<(Mind, Vec<String>), String> {
-    let Parts { ollama, mind, .. } = parts;
-    let minds = mind::minds(ollama).await.map_err(|e| format!("Couldn't list the Minds: {e:#}"))?;
+    let Parts { llama, mind, .. } = parts;
+    let minds = llama.minds();
     let name = pick::choose(asked, &mind.contract.model, &minds)?;
-    let next = mind.on(ollama, &name).await.map_err(|e| format!("Couldn't switch to {name}: {e:#}"))?;
     let current = &mind.contract.model;
-    ollama.unload(current).await.map_err(|e| format!("Still thinking with {current}: it didn't unload ({e:#})."))?;
+    llama.unload(current).await.map_err(|e| format!("Still thinking with {current}: it didn't unload ({e:#})."))?;
+    let next = mind.on(llama, &name).await.map_err(|e| format!("Couldn't switch to {name}: {e:#}"))?;
     read_ahead(Parts { mind: &next, ..parts }, seen, &Zoned::now()).map_err(|e| format!("Couldn't load {name}: {e:#}"))?;
     Ok((next, minds))
 }
@@ -883,7 +931,7 @@ async fn switch_mind(parts: Parts<'_>, seen: &Seen, asked: &str) -> Result<(Mind
 #[derive(Clone, Copy)]
 pub(super) struct Parts<'a> {
     pub(super) store: &'a Store,
-    pub(super) ollama: &'a Client,
+    pub(super) llama: &'a Client,
     pub(super) mind: &'a Mind,
     pub(super) rover: Option<&'a Rover>,
     pub(super) eyes: Option<&'a Eyes>,

@@ -98,6 +98,61 @@ const PRIVATE: &[&str] = &[
 // A line of theirs of this many words or more that isn't a question is them telling something: in the Santa Barbara
 // corpus, friends only kept the other going after 55% of those, against 27% after three words or fewer.
 const TELLING: usize = 11;
+// How far back a plan they asked for still holds, in messages: the coach's week took eleven lines.
+const PLANNING_FOR: usize = 12;
+// What puts an item of a plan in its place, before a colon: "Monday: film study", "Afternoon: tackling".
+const PLAN_PLACES: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "morning",
+    "afternoon",
+    "evening",
+    "night",
+    "tonight",
+    "today",
+    "tomorrow",
+    "weekend",
+    "week",
+    "day",
+    "step",
+    "first",
+    "then",
+    "next",
+    "after",
+    "before",
+    "lunch",
+    "breakfast",
+    "dinner",
+];
+const PLAN_WORDS: &[&str] = &["plan", "planning", "schedule", "itinerary", "timetable", "routine"];
+// How a plan of their own is set out on, beside a request.
+const SETTING_OUT: &[&str] = &["i need to", "we need to", "i want to", "let's", "help me", "i'm going to", "i have to"];
+// Leaving it to Fren what to talk about. "What do you want to know?" too: talk 16 of holds_up_in_talk opened with it.
+const HANDING_OVER: &[&str] = &[
+    "what do you want to talk about",
+    "what would you like to talk about",
+    "what should we talk about",
+    "what do you wanna talk about",
+    "what shall we talk about",
+    "what do you want to know",
+    "what's on your mind",
+    "what is on your mind",
+    "you pick",
+    "you choose",
+    "your choice",
+    "your call",
+    "surprise me",
+    "up to you",
+    "anything you want",
+    "whatever you want",
+];
+// A line that hands over is short: "What's on your mind, about the trip?" asks about the trip.
+const MOST_HANDING_WORDS: usize = 10;
 const GOODBYES: &[&str] = &[
     "bye",
     "goodbye",
@@ -565,6 +620,35 @@ pub fn is_goodbye(text: &str) -> bool {
 /// start." and a question. Otherwise a reply ends on one specific question, the way the reference speaker keeps a call going: in
 /// chatty mode unless Fren's last two lines both did, since a question every time is an interview; outside it, only
 /// after a line of theirs that isn't a question, when Fren's last one wasn't either. A goodbye gets neither.
+/// Whether they're laying out a plan, so Fren replies as usual rather than just reacting: a line placing items by day or
+/// time ("Tuesday: drills. Afternoon: tackling."), or any line soon after they asked for a plan. Told to just react,
+/// Fren met a coach's week with "Yeah." five times (holds_up_in_talk, 1 Dec).
+pub fn planning(history: &[Message], said: &str) -> bool {
+    let parts: Vec<&str> = said.split(':').collect();
+    let placed = parts[..parts.len() - 1].iter().any(|before| {
+        before
+            .split_whitespace()
+            .last()
+            .is_some_and(|word| PLAN_PLACES.contains(&word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str()))
+    });
+    let theirs = history.iter().rev().take(PLANNING_FOR).filter(|message| message.role == "user");
+    placed || asks_for_a_plan(said) || theirs.map(|message| message.content.lines().next().unwrap_or_default()).any(asks_for_a_plan)
+}
+
+/// Whether a line of theirs sets out to make a plan: "I need to plan a training week", "Help me with a schedule".
+fn asks_for_a_plan(line: &str) -> bool {
+    let plain = line.to_lowercase().replace('\u{2019}', "'");
+    let words = words(&plain);
+    let planned = words.iter().any(|word| PLAN_WORDS.contains(&word.as_str()));
+    planned && (ukoo_core::steps::asked(line, "") || asks(line) || SETTING_OUT.iter().any(|lead| plain.contains(lead)))
+}
+
+/// Whether the line leaves it to Fren what to talk about: "What's on your mind?", "You pick.".
+pub fn hands_over(said: &str) -> bool {
+    let plain = said.to_lowercase().replace('\u{2019}', "'");
+    plain.split_whitespace().count() <= MOST_HANDING_WORDS && HANDING_OVER.iter().any(|words| plain.contains(words))
+}
+
 pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static str> {
     let question = said.trim_end().ends_with('?');
     // A request gets the reply it asks for: told to just react unless they asked, the 4B answered one with "Yeah.".
@@ -572,7 +656,7 @@ pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static st
     let asked = asked_in_a_row(history);
     let kept_it_going = minimal(said) && asked == 0 && history.last().is_some_and(|m| m.role == "assistant");
     let asks_back = if chatty { asked < 2 } else { asked == 0 && !question };
-    if is_goodbye(said) || kept_it_going {
+    if is_goodbye(said) || kept_it_going || (telling && planning(history, said)) {
         None
     } else if telling && short_in_a_row(history) < 2 {
         Some(contract::KEEP_GOING)
@@ -672,6 +756,47 @@ mod tests {
         assert_eq!(note(false, &[], typed), Some(contract::ASK_BACK), "a question typed without its mark");
         let need = "I'm not facing any challenge. I just need to know how to monetize it. You're not even helping.";
         assert_ne!(note(false, &[], need), Some(contract::KEEP_GOING), "a need, not telling");
+    }
+
+    #[test]
+    fn a_plan_laid_out_gets_a_reply_not_a_nod() {
+        // The coach of holds_up_in_talk, 1 Dec, met with "Yeah." five times.
+        let day = "Monday morning: film study. Afternoon: strength and conditioning. Evening: team meeting.";
+        assert!(planning(&[], day));
+        assert_eq!(note(false, &[], day), None);
+        let asked = vec![
+            Message::user(contract::message("Okay, Fren, I need to plan a training week for my football team.", &[], None)),
+            Message::assistant(r#"{"say": "Sure, where do we start?", "do": []}"#.into()),
+        ];
+        let drills = "Offensive line pass protection, defensive line stunts and wide receiver route running in the morning.";
+        assert!(planning(&asked, drills), "soon after a plan was asked for");
+        assert_eq!(note(false, &asked, drills), None);
+        let story = "So we got to the market and the whole place was flooded, stalls floating down the road.";
+        assert!(!planning(&[], story));
+        let first = "Alright, let's plan a training week for the team. Start with Monday being light, focusing on conditioning.";
+        assert_eq!(note(false, &[], first), None, "the line that asks for it too: it got \"Yeah.\" live");
+        let passing = vec![Message::user(contract::message("My plan fell through when the bus never came.", &[], None))];
+        assert!(!planning(&passing, story), "a plan named in passing isn't one being made");
+        assert!(
+            !planning(&[], "My reason: I was tired, and the bus never came, so I walked home in the rain."),
+            "a colon that places nothing"
+        );
+    }
+
+    #[test]
+    fn hears_the_choice_left_to_it() {
+        for handed in
+            ["What's on your mind?", "Fren, what do you want to talk about?", "You pick.", "Okay, what do you want to know?", "Surprise me"]
+        {
+            assert!(hands_over(handed), "{handed}");
+        }
+        for theirs in [
+            "What's on your mind about the trip to Lagos next week with my sister and her kids?",
+            "I'll pick the blue one.",
+            "What do you want for dinner?",
+        ] {
+            assert!(!hands_over(theirs), "{theirs}");
+        }
     }
 
     #[test]

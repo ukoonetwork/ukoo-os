@@ -158,6 +158,16 @@ pub enum ToClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ms: Option<u64>,
     },
+    /// Fren opened a document because of words said or typed, not the page's ask: the reader shows it. Its `book` and
+    /// `page` come first.
+    OpenBook {
+        book: i64,
+    },
+    /// The document Fren had open closed without the page asking: told to, or it was opened by voice and its
+    /// conversation ended.
+    CloseBook {
+        book: i64,
+    },
     /// The parts of a document Fren's last answer came from; none when it didn't come from the document.
     FromPage {
         book: i64,
@@ -167,6 +177,19 @@ pub enum ToClient {
     Found {
         text: String,
         hits: Vec<Hit>,
+    },
+    /// How a quiz or a deck of cards went, once it's over, sent just before the `hide` that ends it: how many were right,
+    /// or known, the first time, of how many, and the ones worth going over again.
+    Studied {
+        book: i64,
+        /// "quiz" or "cards", as the client's `study` names them.
+        kind: String,
+        /// The first and last pages it was made from.
+        pages: [usize; 2],
+        right: usize,
+        of: usize,
+        /// Questions answered wrong, and cards still not known when they came round again.
+        missed: Vec<Missed>,
     },
     /// Everything Fren remembers, for the page's Memory view: the answer to the client's `memory`, and sent again after
     /// each forget.
@@ -209,6 +232,14 @@ pub enum ToClient {
         conversations: Vec<Matched>,
         docs: Vec<Listed>,
     },
+}
+
+/// A quiz question or a card worth going over again: the question or the card's term, and the page it rests on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Missed {
+    pub item: i64,
+    pub text: String,
+    pub page: usize,
 }
 
 /// A fact or a rule Fren keeps, with the words it was learned from.
@@ -515,6 +546,14 @@ pub enum FromClient {
         doc: i64,
         step: usize,
     },
+    /// An item of a plan's list ticked off, or back on when not `done`, each numbered from 1 as the card's `lists` give
+    /// them: the engine answers with the plan's card.
+    Tick {
+        doc: i64,
+        list: usize,
+        item: usize,
+        done: bool,
+    },
     /// Asks for the settings as they are now; `settings` answers.
     Settings,
     /// One setting changed, by its name in `settings`; `settings` answers.
@@ -573,6 +612,11 @@ pub enum FromClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
         tags: Vec<String>,
+    },
+    /// A document given a new title.
+    RenameBook {
+        book: i64,
+        title: String,
     },
     /// A document taken off the shelf, with everything left in it.
     RemoveBook {
@@ -727,13 +771,16 @@ pub enum Shows {
         ideas: Vec<String>,
     },
     /// A plan Fren laid out and keeps as `doc`: what it's for, its steps as a checklist, the line after them, and the whole
-    /// as Markdown for a file of its own.
+    /// as Markdown for a file of its own; and once the Mind has laid it out as a trip, a goal or steps, that layout, its
+    /// fields beside these. Without one the client shows the steps as a checklist.
     Plan {
         doc: i64,
         topic: String,
         steps: Vec<PlanStep>,
         after: String,
         markdown: String,
+        #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+        layout: Option<PlanLayout>,
     },
     /// A question of a quiz on a document, `n` of `of`; once answered, which option was right and the part it rests on.
     Quiz {
@@ -797,6 +844,7 @@ pub struct ReportSource {
 
 /// A step of a plan: what to do, when as the plan said it (empty when it said none), whether it's been ticked off, and the
 /// smaller steps written for it once they wanted more guidance with it, in the same shape; left out while there are none.
+/// A laid-out plan's step may have a time of day, a place and a short note.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanStep {
     pub text: String,
@@ -804,6 +852,105 @@ pub struct PlanStep {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PlanStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A plan laid out as a document. `form` is "trip", "goal" or "steps"; `goal` the sentence under its title; `span` the
+/// time it covers, worded ("10 to 14 March", "8 weeks · to 10 Jan"); `facts` what's known of it; `phases` its steps in
+/// groups, in order; `week` a goal's week now, from 1, of its phases' last; `lists` what goes beside the steps; and
+/// `check_in` when Fren should ask how it's going. Empty parts are left out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanLayout {
+    pub form: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<PlanFact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<PlanPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<PlanList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_in: Option<String>,
+}
+
+/// Something known of a plan, worded: "When", "Wed 10 – Sun 14 Mar".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanFact {
+    pub label: String,
+    pub value: String,
+}
+
+/// A group of a plan's steps: its title ("Day 1 · Wed 10 Mar", "Weeks 3–5 · Go longer"), what it's for when the title
+/// doesn't say, whether it's done, the one to do now or for later, its steps by number from 1 as `done` takes them, a
+/// goal's weeks, first and last, and what it should reach by its end.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanPhase {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub state: PhaseState,
+    pub steps: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weeks: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
+}
+
+/// Done when all its steps are; the first not done is the one for now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhaseState {
+    Done,
+    Now,
+    Later,
+}
+
+/// What a phase should reach, the day it should by and the day it did, in unix seconds; it's reached when all the
+/// phase's steps are done.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached: Option<i64>,
+}
+
+/// A list beside a plan's steps: its kind, its title and its items. A `check` list's items tick off, as a `book` list's
+/// do, shown booked or to book; `note` and `watch` are things to keep in mind, and don't.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanList {
+    pub kind: ListKind,
+    pub title: String,
+    pub items: Vec<PlanItem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    Check,
+    Book,
+    Note,
+    Watch,
+}
+
+/// One thing on a plan's list, a few words of it under it, and whether it's ticked off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -902,11 +1049,150 @@ mod tests {
         }
     }
 
+    fn step(text: &str, when: &str, done: bool) -> PlanStep {
+        PlanStep { text: text.into(), when: when.into(), done, parts: Vec::new(), time: None, place: None, note: None }
+    }
+
+    /// A step of a laid-out plan, with its time, place and note.
+    fn detailed(text: &str, time: Option<&str>, place: Option<&str>, note: Option<&str>) -> PlanStep {
+        PlanStep { time: time.map(Into::into), place: place.map(Into::into), note: note.map(Into::into), ..step(text, "", false) }
+    }
+
+    fn fact(label: &str, value: &str) -> PlanFact {
+        PlanFact { label: label.into(), value: value.into() }
+    }
+
+    fn item(text: &str, note: Option<&str>, done: bool) -> PlanItem {
+        PlanItem { text: text.into(), note: note.map(Into::into), done }
+    }
+
+    fn phase(title: &str, note: Option<&str>, state: PhaseState, steps: &[usize]) -> PlanPhase {
+        PlanPhase { title: title.into(), note: note.map(Into::into), state, steps: steps.to_vec(), weeks: None, checkpoint: None }
+    }
+
+    /// A trip laid out as the plans design's screen B draws it.
+    fn lamu_trip() -> Shows {
+        Shows::Plan {
+            doc: 12,
+            topic: "Lamu in March".into(),
+            steps: vec![
+                step("Book the flight to Manda", "This week", true),
+                PlanStep { note: Some("one small bag".into()), ..step("Pack light: sandals, hat, sunscreen", "This week", false) },
+                detailed("Land at Manda and take the boat to Shela", Some("09:40"), Some("Manda jetty"), Some("10 min")),
+                detailed("Walk the old town before the heat", Some("07:30"), Some("Lamu Fort"), Some("3 h")),
+                detailed("Take a dhow at sunset", Some("17:30"), None, Some("book a day ahead")),
+            ],
+            after: "I guessed you'll fly from Nairobi.".into(),
+            markdown: "# Lamu in March\n\n…".into(),
+            layout: Some(PlanLayout {
+                form: "trip".into(),
+                goal: Some("Four easy days: the beach at Shela, the old town on foot, and a dhow at sunset.".into()),
+                span: Some("10 to 14 March".into()),
+                facts: vec![fact("When", "Wed 10 – Sun 14 Mar"), fact("Where", "Lamu, Kenya"), fact("Budget you gave", "KSh 80,000")],
+                phases: vec![
+                    phase("Before you go", None, PhaseState::Now, &[1, 2]),
+                    phase("Day 1 · Wed 10 Mar", Some("Arrive"), PhaseState::Later, &[3]),
+                    phase("Day 2 · Thu 11 Mar", Some("The old town"), PhaseState::Later, &[4, 5]),
+                ],
+                week: None,
+                lists: vec![
+                    PlanList {
+                        kind: ListKind::Book,
+                        title: "Bookings".into(),
+                        items: vec![item("Flight to Manda", Some("Wed 10 March, 08:30"), true), item("Room in Shela", None, false)],
+                    },
+                    PlanList {
+                        kind: ListKind::Check,
+                        title: "What to bring".into(),
+                        items: vec![
+                            item("Passport or ID", None, true),
+                            item("Sandals", None, false),
+                            item("Hat and sunscreen", None, false),
+                        ],
+                    },
+                    PlanList {
+                        kind: ListKind::Watch,
+                        title: "Watch out for".into(),
+                        items: vec![item("Sunset dhows fill up in March: book the day before.", None, false)],
+                    },
+                ],
+                check_in: None,
+            }),
+        }
+    }
+
+    /// A goal laid out as the plans design's screen C draws it, in its third week.
+    fn ten_k() -> Shows {
+        let checkpoint = |text: &str, by: i64, reached: Option<i64>| Some(Checkpoint { text: text.into(), by: Some(by), reached });
+        Shows::Plan {
+            doc: 15,
+            topic: "Run 10 km in eight weeks".into(),
+            steps: vec![
+                step("Run 2 km, three times a week", "", true),
+                step("Run 3 km without stopping", "", true),
+                detailed("Run 4 km easy, walk breaks allowed", Some("Mornings"), None, None),
+                step("Run 5 km on Saturdays", "", false),
+                step("Add a kilometre each week", "", false),
+                step("Run 10 km without stopping", "", false),
+            ],
+            after: String::new(),
+            markdown: "# Run 10 km in eight weeks\n\n…".into(),
+            layout: Some(PlanLayout {
+                form: "goal".into(),
+                goal: Some("From running 2 km now to 10 km without stopping, three runs a week.".into()),
+                span: Some("8 weeks · to 10 Jan".into()),
+                facts: vec![
+                    fact("Finish line", "10 km, no walking"),
+                    fact("Time it takes", "About 3 h a week"),
+                    fact("This is", "Week 3 of 8"),
+                ],
+                phases: vec![
+                    PlanPhase {
+                        weeks: Some([1, 2]),
+                        checkpoint: checkpoint("3 km without stopping", 1_795_953_600, Some(1_795_891_200)),
+                        ..phase("Weeks 1–2 · Build the habit", None, PhaseState::Done, &[1, 2])
+                    },
+                    PlanPhase {
+                        weeks: Some([3, 5]),
+                        checkpoint: checkpoint("6 km without stopping", 1_797_768_000, None),
+                        ..phase("Weeks 3–5 · Go longer", None, PhaseState::Now, &[3, 4])
+                    },
+                    PlanPhase {
+                        weeks: Some([6, 8]),
+                        checkpoint: checkpoint("10 km without stopping", 1_799_582_400, None),
+                        ..phase("Weeks 6–8 · Reach 10 km", None, PhaseState::Later, &[5, 6])
+                    },
+                ],
+                week: Some(3),
+                lists: vec![
+                    PlanList { kind: ListKind::Note, title: "What helps".into(), items: vec![item("Running shoes that fit", None, false)] },
+                    PlanList {
+                        kind: ListKind::Watch,
+                        title: "Watch out for".into(),
+                        items: vec![item("Missed a week? Repeat it rather than skip ahead.", None, false)],
+                    },
+                ],
+                check_in: Some("Sundays at 6 pm: how the week went, and the next week's runs".into()),
+            }),
+        }
+    }
+
     #[test]
     fn every_message_has_its_exact_json() {
         let pose = Pose { x: 0.5, y: 1.25, yaw: 1.5 };
         let to_client = [
             (ToClient::Hello { protocol: 1 }, r#"{"type":"hello","protocol":1}"#),
+            (
+                ToClient::Studied {
+                    book: 1,
+                    kind: "quiz".into(),
+                    pages: [1, 34],
+                    right: 7,
+                    of: 10,
+                    missed: vec![Missed { item: 40, text: "What does a price elasticity above one mean?".into(), page: 31 }],
+                },
+                r#"{"type":"studied","book":1,"kind":"quiz","pages":[1,34],"right":7,"of":10,"missed":[{"item":40,"text":"What does a price elasticity above one mean?","page":31}]}"#,
+            ),
             (ToClient::State { state: Face::Listening }, r#"{"type":"state","state":"listening"}"#),
             (ToClient::Said { text: "Go to the tent.".into() }, r#"{"type":"said","text":"Go to the tent."}"#),
             (
@@ -1036,26 +1322,15 @@ mod tests {
                         doc: 7,
                         topic: "Your bakery".into(),
                         steps: vec![
+                            step("Define your concept and menu", "This week", true),
                             PlanStep {
-                                text: "Define your concept and menu".into(),
-                                when: "This week".into(),
-                                done: true,
-                                parts: Vec::new(),
-                            },
-                            PlanStep {
-                                text: "Find a stall or a small shop".into(),
-                                when: String::new(),
-                                done: false,
-                                parts: vec![PlanStep {
-                                    text: "Walk the market on Saturday".into(),
-                                    when: String::new(),
-                                    done: false,
-                                    parts: Vec::new(),
-                                }],
+                                parts: vec![step("Walk the market on Saturday", "", false)],
+                                ..step("Find a stall or a small shop", "", false)
                             },
                         ],
                         after: "I'm guessing you'll start at a market stall.".into(),
                         markdown: "# Your bakery\n\n1. [x] …".into(),
+                        layout: None,
                     },
                     "Plan",
                     "24 Nov, 14:20 · 1 of 2 done",
@@ -1063,6 +1338,14 @@ mod tests {
                     None,
                 ),
                 r##"{"type":"show","kind":"plan","doc":7,"topic":"Your bakery","steps":[{"text":"Define your concept and menu","when":"This week","done":true},{"text":"Find a stall or a small shop","when":"","done":false,"parts":[{"text":"Walk the market on Saturday","when":"","done":false}]}],"after":"I'm guessing you'll start at a market stall.","markdown":"# Your bakery\n\n1. [x] …","title":"Plan","caption":"24 Nov, 14:20 · 1 of 2 done"}"##,
+            ),
+            (
+                card(lamu_trip(), "Plan", "24 Nov, 14:20 · 1 of 5 done", None, None),
+                r##"{"type":"show","kind":"plan","doc":12,"topic":"Lamu in March","steps":[{"text":"Book the flight to Manda","when":"This week","done":true},{"text":"Pack light: sandals, hat, sunscreen","when":"This week","done":false,"note":"one small bag"},{"text":"Land at Manda and take the boat to Shela","when":"","done":false,"time":"09:40","place":"Manda jetty","note":"10 min"},{"text":"Walk the old town before the heat","when":"","done":false,"time":"07:30","place":"Lamu Fort","note":"3 h"},{"text":"Take a dhow at sunset","when":"","done":false,"time":"17:30","note":"book a day ahead"}],"after":"I guessed you'll fly from Nairobi.","markdown":"# Lamu in March\n\n…","form":"trip","goal":"Four easy days: the beach at Shela, the old town on foot, and a dhow at sunset.","span":"10 to 14 March","facts":[{"label":"When","value":"Wed 10 – Sun 14 Mar"},{"label":"Where","value":"Lamu, Kenya"},{"label":"Budget you gave","value":"KSh 80,000"}],"phases":[{"title":"Before you go","state":"now","steps":[1,2]},{"title":"Day 1 · Wed 10 Mar","note":"Arrive","state":"later","steps":[3]},{"title":"Day 2 · Thu 11 Mar","note":"The old town","state":"later","steps":[4,5]}],"lists":[{"kind":"book","title":"Bookings","items":[{"text":"Flight to Manda","note":"Wed 10 March, 08:30","done":true},{"text":"Room in Shela","done":false}]},{"kind":"check","title":"What to bring","items":[{"text":"Passport or ID","done":true},{"text":"Sandals","done":false},{"text":"Hat and sunscreen","done":false}]},{"kind":"watch","title":"Watch out for","items":[{"text":"Sunset dhows fill up in March: book the day before.","done":false}]}],"title":"Plan","caption":"24 Nov, 14:20 · 1 of 5 done"}"##,
+            ),
+            (
+                card(ten_k(), "Plan", "15 Nov, 10:05 · 2 of 6 done", None, None),
+                r##"{"type":"show","kind":"plan","doc":15,"topic":"Run 10 km in eight weeks","steps":[{"text":"Run 2 km, three times a week","when":"","done":true},{"text":"Run 3 km without stopping","when":"","done":true},{"text":"Run 4 km easy, walk breaks allowed","when":"","done":false,"time":"Mornings"},{"text":"Run 5 km on Saturdays","when":"","done":false},{"text":"Add a kilometre each week","when":"","done":false},{"text":"Run 10 km without stopping","when":"","done":false}],"after":"","markdown":"# Run 10 km in eight weeks\n\n…","form":"goal","goal":"From running 2 km now to 10 km without stopping, three runs a week.","span":"8 weeks · to 10 Jan","facts":[{"label":"Finish line","value":"10 km, no walking"},{"label":"Time it takes","value":"About 3 h a week"},{"label":"This is","value":"Week 3 of 8"}],"phases":[{"title":"Weeks 1–2 · Build the habit","state":"done","steps":[1,2],"weeks":[1,2],"checkpoint":{"text":"3 km without stopping","by":1795953600,"reached":1795891200}},{"title":"Weeks 3–5 · Go longer","state":"now","steps":[3,4],"weeks":[3,5],"checkpoint":{"text":"6 km without stopping","by":1797768000}},{"title":"Weeks 6–8 · Reach 10 km","state":"later","steps":[5,6],"weeks":[6,8],"checkpoint":{"text":"10 km without stopping","by":1799582400}}],"week":3,"lists":[{"kind":"note","title":"What helps","items":[{"text":"Running shoes that fit","done":false}]},{"kind":"watch","title":"Watch out for","items":[{"text":"Missed a week? Repeat it rather than skip ahead.","done":false}]}],"check_in":"Sundays at 6 pm: how the week went, and the next week's runs","title":"Plan","caption":"15 Nov, 10:05 · 2 of 6 done"}"##,
             ),
             (
                 card(
@@ -1283,6 +1566,8 @@ mod tests {
                 ToClient::At { book: 3, page: 14, part: 2, mode: Mode::Teach, upto: None, ms: None },
                 r#"{"type":"at","book":3,"page":14,"part":2,"mode":"teach"}"#,
             ),
+            (ToClient::OpenBook { book: 3 }, r#"{"type":"open_book","book":3}"#),
+            (ToClient::CloseBook { book: 3 }, r#"{"type":"close_book","book":3}"#),
             (
                 ToClient::FromPage { book: 3, cites: vec![Cite { page: 14, part: 2 }] },
                 r#"{"type":"from_page","book":3,"cites":[{"page":14,"part":2}]}"#,
@@ -1440,6 +1725,7 @@ mod tests {
             (r#"{"type":"done","doc":7,"step":2,"part":1}"#, FromClient::Done { doc: 7, step: 2, part: Some(1) }),
             (r#"{"type":"undone","doc":7,"step":2,"part":1}"#, FromClient::Undone { doc: 7, step: 2, part: Some(1) }),
             (r#"{"type":"expand","doc":7,"step":2}"#, FromClient::Expand { doc: 7, step: 2 }),
+            (r#"{"type":"tick","doc":12,"list":2,"item":3,"done":true}"#, FromClient::Tick { doc: 12, list: 2, item: 3, done: true }),
             (r#"{"type":"mind","name":"qwen3:8b"}"#, FromClient::Mind { name: "qwen3:8b".into() }),
             (r#"{"type":"speed","value":1}"#, FromClient::Speed { value: 1 }),
             (r#"{"type":"volume","value":0.5}"#, FromClient::Volume { value: 0.5 }),
@@ -1489,6 +1775,7 @@ mod tests {
                 r#"{"type":"file","book":3,"folder":"Microeconomics","tags":["exam in June"]}"#,
                 FromClient::File { book: 3, folder: Some("Microeconomics".into()), tags: vec!["exam in June".into()] },
             ),
+            (r#"{"type":"rename_book","book":3,"title":"Lecture 4"}"#, FromClient::RenameBook { book: 3, title: "Lecture 4".into() }),
             (r#"{"type":"remove_book","book":3}"#, FromClient::RemoveBook { book: 3 }),
             (
                 r#"{"type":"study","book":3,"kind":"quiz","from":9,"to":14}"#,

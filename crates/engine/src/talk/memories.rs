@@ -27,7 +27,7 @@ const SEARCHED: usize = 20;
 
 /// Answers what the Memory view asked: the memory, its links, a conversation or a search; after a forget, the memory again.
 pub(super) async fn from_page(parts: Parts<'_>, message: FromClient) -> Result<()> {
-    let Parts { store, ollama, embedder, screen, .. } = parts;
+    let Parts { store, llama, embedder, screen, .. } = parts;
     match message {
         FromClient::Memory => screen.to_page(shown(store)?),
         // Every fact against every other takes a moment once there are thousands, so it's done beside the talk.
@@ -43,7 +43,7 @@ pub(super) async fn from_page(parts: Parts<'_>, message: FromClient) -> Result<(
         },
         FromClient::Recall { text } => {
             let request = Request { most: SEARCHED, ..Request::new(&text) };
-            let scored = match recall::recall(store, ollama, embedder, &request, &Zoned::now()).await {
+            let scored = match recall::recall(store, llama, embedder, &request, &Zoned::now()).await {
                 Ok(found) => found.scored,
                 Err(e) => {
                     screen.note(&format!("Couldn't search the memory: {e:#}"));

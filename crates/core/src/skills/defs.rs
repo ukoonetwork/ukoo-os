@@ -33,11 +33,14 @@ pub enum Claim {
     Stopping,
     Looking,
     LookingUp,
+    Showing,
 }
 
 impl Claim {
     pub fn kept_by(self, skill: &Skill) -> bool {
-        skill.def().claim == Some(self)
+        let claim = skill.def().claim;
+        // A look or a lookup puts its picture on the screen too.
+        claim == Some(self) || (self == Claim::Showing && matches!(claim, Some(Claim::Looking | Claim::LookingUp)))
     }
 
     /// As the Mind is told it: "You said you're …".
@@ -47,6 +50,7 @@ impl Claim {
             Claim::Stopping => "stopping",
             Claim::Looking => "looking",
             Claim::LookingUp => "looking it up",
+            Claim::Showing => "showing it",
         }
     }
 }
@@ -113,7 +117,7 @@ pub static DRIVE: Def = Def {
         (args, &["direction", "meters"])
     },
     check: |skill, _| match skill {
-        // Ollama's grammar ignores ranges on decimals, so this check is the only one.
+        // The JSON grammar ignores ranges on decimals, so this check is the only one.
         Skill::Drive { meters, .. } if *meters <= 0.0 || *meters > MAX_METERS => Err(format!("drive {meters} m is out of range")),
         _ => Ok(()),
     },
@@ -262,6 +266,7 @@ pub static SHOW: Def = Def {
             text: r#"- {"skill": "show", "kind": "map" | "image" | "camera", "query": <what to find>}: put something on the screen when they ask to see it: a map of a place, a picture of a thing, or what your camera sees (leave out "query"). Never for an answer you can say."#,
         },
     },
+    claim: Some(Claim::Showing),
     can: Some(Can {
         plainly: "put a map or a picture of anything on the screen",
         denied_by: &[
@@ -274,6 +279,17 @@ pub static SHOW: Def = Def {
             "show a map",
             "show you a map",
             "show maps",
+            "share pictures",
+            "share a picture",
+            "share photos",
+            "share images",
+            "send pictures",
+            "send you pictures",
+            "send a picture",
+            "send photos",
+            "display pictures",
+            "display a picture",
+            "display images",
         ],
     }),
     ..BASE

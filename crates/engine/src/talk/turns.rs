@@ -743,6 +743,11 @@ impl Turns {
         self.owners
     }
 
+    /// Whether Fren knows the owner's voice, so a heard line it didn't take for theirs is one it couldn't place.
+    pub(super) fn owner_known(&self) -> bool {
+        self.voices.owner().is_some()
+    }
+
     /// Fren knows its owner's voice from now on, by this print.
     pub(super) fn knows_owner(&mut self, print: Vec<f32>) {
         self.voices = Voices::new(Some(print));
@@ -1215,6 +1220,12 @@ impl Turns {
         // The second line running with no answer gets longer: they may be busy, not gone.
         let patient = line.called || (self.tried_again && line.plan.is_none());
         if quiet < if patient { chatty::CALL_WAIT } else { chatty::ANSWER_WAIT } {
+            return;
+        }
+        // Going back to a reading is theirs to choose: an offer left unanswered isn't followed up or called out, and their
+        // next line still answers it.
+        if line.plan.is_none() && self.aloud.as_ref().is_some_and(|aloud| aloud.step == aloud::Step::Asked) {
+            (self.started, self.listen_until) = (None, now.at + LISTEN_FOR);
             return;
         }
         // A plan's time was theirs to pick, so its line is called out at any hour.

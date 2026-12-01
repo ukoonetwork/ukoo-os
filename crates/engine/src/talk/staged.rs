@@ -16,14 +16,14 @@ use crate::body::show::Lookups;
 use crate::memory::store::{Speaker, Store};
 use crate::memory::upkeep;
 use crate::mind::Mind;
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::chat::{Parts, Said, Seen};
 use crate::talk::reply::take_turn;
 use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
 
 /// UKOO_CLIPS=<16 kHz WAVs> UKOO_DB=<a copy of a memory> [UKOO_AHEAD=on] cargo test --release -- --ignored
-/// a_conversation_by_stage --nocapture (needs Ollama): the recordings' words as one typed conversation, a turn each, with
+/// a_conversation_by_stage --nocapture (needs the models): the recordings' words as one typed conversation, a turn each, with
 /// a line of trace a turn beside the copy. UKOO_AHEAD=on has the Mind read each finished turn before the next one starts.
 #[tokio::test]
 #[ignore]
@@ -49,8 +49,8 @@ async fn a_conversation_by_stage() {
         .collect();
     drop(parakeet);
 
-    let ollama = Client::for_evals();
-    let mind = Mind::new(&ollama, contract::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
+    let llama = Client::for_evals();
+    let mind = Mind::new(&llama, contract::MODEL, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
     let system = || {
         mind.contract.system_prompt(
             &Zoned::now(),
@@ -58,14 +58,14 @@ async fn a_conversation_by_stage() {
             &upkeep::profile(&store).unwrap(),
         )
     };
-    mind.warm_up(&ollama, &system(), &[]).await.unwrap();
+    mind.warm_up(&llama, &system(), &[]).await.unwrap();
     let (screen, lookups, trace) = (Screen::new(None, false), Lookups::new().unwrap(), Trace::start(&db, true));
     println!("trace: {}", trace.path().unwrap().display());
     let mut seen = Seen::default();
     for line in &lines {
         let parts = Parts {
             store: &store,
-            ollama: &ollama,
+            llama: &llama,
             mind: &mind,
             rover: None,
             eyes: None,
@@ -79,7 +79,7 @@ async fn a_conversation_by_stage() {
         take_turn(parts, &mut seen, &Said::typed(line.clone(), true), None, false).await.unwrap();
         if ahead {
             let (model, messages, opts) = mind.read_ahead(system(), &contract::history(&seen.messages));
-            ollama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
+            llama.chat(&model, &messages, &opts, |_| {}).await.unwrap();
         }
         // Live, they talk for a while before the next turn: the engine's own read-ahead has that long.
         tokio::time::sleep(Duration::from_millis(1500)).await;

@@ -74,7 +74,7 @@ mod tests {
             keep_speech_for: KeepFor::Month,
             kept_speech_bytes: 0,
             voice_guard: true,
-            look_up_unasked: true,
+            look_up_unasked: false,
             sight: false,
         };
         assert_eq!(shown(&store).unwrap(), fresh);
@@ -88,7 +88,7 @@ mod tests {
         assert!(kept_speech_bytes > 32_000, "a second of sound");
         speech::forget_all(&store).unwrap();
         set(&store, Setting::VoiceGuard(false)).unwrap();
-        set(&store, Setting::LookUpUnasked(false)).unwrap();
+        set(&store, Setting::LookUpUnasked(true)).unwrap();
         assert_eq!(
             shown(&store).unwrap(),
             ToClient::Settings {
@@ -96,7 +96,7 @@ mod tests {
                 keep_speech_for: KeepFor::MyVoice,
                 kept_speech_bytes: 0,
                 voice_guard: false,
-                look_up_unasked: false,
+                look_up_unasked: true,
                 sight: false,
             }
         );

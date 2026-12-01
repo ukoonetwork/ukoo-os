@@ -22,7 +22,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::memory::{recall, vault};
-use crate::mind::ollama::Client;
+use crate::mind::llama::Client;
 use crate::talk::How;
 
 /// Ukoo OS, the robot brain.
@@ -32,10 +32,6 @@ struct Cli {
     /// Memory file
     #[arg(long, global = true, default_value_os_t = default_db())]
     db: PathBuf,
-
-    /// Where Ollama listens
-    #[arg(long, global = true, default_value = "http://localhost:11434")]
-    ollama: String,
 
     /// Embedding model for memory search
     #[arg(long, global = true, default_value = EMBEDDER)]
@@ -85,8 +81,7 @@ enum Command {
     },
     /// Download and check what Fren needs on this Mac, or say that it's all here
     Setup(setup::Args),
-    /// Take Ukoo off this computer: what setup downloaded and the Minds it pulled into Ollama, keeping the memory unless
-    /// --everything
+    /// Take Ukoo off this computer: what setup downloaded, the Minds with it, keeping the memory unless --everything
     Uninstall(setup::uninstall::Args),
 }
 
@@ -105,31 +100,26 @@ fn main() -> Result<()> {
 
 async fn run(cli: Cli, launch: Instant) -> Result<()> {
     let db = cli.db;
-    let ollama = Client::new(&cli.ollama)?;
-    // Windows has no Ollama app keeping the Mind's server running, so Fren starts the one setup installed.
-    #[cfg(windows)]
-    if !matches!(cli.command, Command::Setup(_) | Command::Uninstall(_)) {
-        setup::serve_ollama(&ollama).await?;
-    }
+    let llama = Client::new(&ukoo_folder())?;
     // Memory commands open it themselves: forgetting everything has to work on a memory that can't be opened.
     if let Command::Memory(command) = cli.command {
-        return memory::cli::run(&ollama, &cli.embedder, &db, command).await;
+        return memory::cli::run(&llama, &cli.embedder, &db, command).await;
     }
     // The Library's commands open the memory themselves, and trying its readers on a file opens none.
     if let Command::Library { command } = cli.command {
-        return memory::library::command(&ollama, &cli.embedder, &db, command.unwrap_or(memory::library::Command::List)).await;
+        return memory::library::command(&llama, &cli.embedder, &db, command.unwrap_or(memory::library::Command::List)).await;
     }
     // Setup needs no memory: it runs before there is one.
     if let Command::Setup(args) = cli.command {
-        return setup::run(&ollama, args).await;
+        return setup::run(args).await;
     }
     // Uninstall opens no memory: it deletes it, or leaves it as it is.
     if let Command::Uninstall(args) = cli.command {
-        return setup::uninstall::run(&ollama, &db, args).await;
+        return setup::uninstall::run(&db, args).await;
     }
     let store = vault::open(&db)?;
     if matches!(cli.command, Command::Chat(_) | Command::Talk(_) | Command::Serve { .. }) {
-        let unsearchable = recall::ready(&store, &ollama, &cli.embedder).await?;
+        let unsearchable = recall::ready(&store, &llama, &cli.embedder).await?;
         if unsearchable > 0 {
             eprintln!(
                 "{unsearchable} memories can't be searched: their vectors don't fit their words as they're cut now. `ukoo memory reembed` writes them again."
@@ -137,16 +127,16 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
         }
     }
     match cli.command {
-        Command::Chat(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Chat, launch).await,
-        Command::Talk(args) => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Talk, launch).await,
-        Command::Serve { port, args } => talk::chat::run(&store, &ollama, &cli.embedder, &db, args, How::Serve { port }, launch).await,
+        Command::Chat(args) => talk::chat::run(&store, &llama, &cli.embedder, &db, args, How::Chat, launch).await,
+        Command::Talk(args) => talk::chat::run(&store, &llama, &cli.embedder, &db, args, How::Talk, launch).await,
+        Command::Serve { port, args } => talk::chat::run(&store, &llama, &cli.embedder, &db, args, How::Serve { port }, launch).await,
         Command::Memory(_) | Command::Library { .. } | Command::Setup(_) | Command::Uninstall(_) => {
             unreachable!("memory, library, setup and uninstall returned above")
         }
-        Command::Sight { change } => body::eyes::command(&store, &ollama, change).await,
+        Command::Sight { change } => body::eyes::command(&store, &llama, change).await,
         Command::Voice { voice } => audio::voices::command(&store, voice).await,
         Command::Web { first } => body::web::command(&store, first),
-        Command::Research { change } => memory::research::command(&store, &ollama, change).await,
+        Command::Research { change } => memory::research::command(&store, &llama, change).await,
         Command::Docs { doc } => memory::docs::command(&store, doc),
     }
 }
@@ -154,13 +144,19 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
 /// Where Ukoo OS lives on this computer: the program, its libraries, models, training tools and memory (INSTALL.md).
 #[cfg(not(windows))]
 pub(crate) fn ukoo_folder() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".ukoo")
+    own_home().unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()).join(".ukoo")
 }
 
 /// On Windows, the person's own AppData, which only they and the system can read.
 #[cfg(windows)]
 pub(crate) fn ukoo_folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Ukoo")
+    own_home().unwrap_or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default()).join("Ukoo")
+}
+
+/// `UKOO_HOME`, the app's `--home`: a folder that stands for the home, so another Ukoo starts there with a memory of its
+/// own, as a new person's would.
+pub(crate) fn own_home() -> Option<PathBuf> {
+    std::env::var_os("UKOO_HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
 /// Named after no one, so neither an update of Ukoo OS nor a new name moves what it remembers (RELEASES.md).
