@@ -72,6 +72,12 @@ fn faulted(mind: &Mind, want: &str, reply: &crate::mind::Reply) -> Option<String
     if shows && reply.say.to_lowercase().contains("sketch") {
         return Some("says sketch, shows a picture".into());
     }
+    if no_live_access(&reply.say) {
+        return Some("says it has no live access".into());
+    }
+    if repeats(&reply.say) {
+        return Some("repeats itself".into());
+    }
     let offered = mind.contract.offered();
     let checked = [Claim::Showing, Claim::LookingUp];
     if let Some(claim) = guardian::unkept(&reply.say, &reply.actions, &mind.contract.places(), &checked) {
@@ -83,6 +89,25 @@ fn faulted(mind: &Mind, want: &str, reply: &crate::mind::Reply) -> Option<String
 /// What the student is sent with no body and the face page on, with or without the camera.
 fn student(see: bool) -> Contract {
     Contract { model: crate::mind::pick::DEFAULT.to_string(), body: Body::Nothing, can: Abilities { hear: true, see, show: true } }
+}
+
+/// Whether the words say Fren can't reach what's live, which it can with a lookup on offer.
+fn no_live_access(say: &str) -> bool {
+    let say = say.to_lowercase();
+    ["real-time", "real time", "access to the internet", "access to current", "can't browse", "cannot browse", "up-to-date information"]
+        .iter()
+        .any(|words| say.contains(words))
+}
+
+/// Whether some four words come three times or more: ufren-4b-v7 looped twice until it ran out of tokens.
+fn repeats(say: &str) -> bool {
+    let words: Vec<String> = say.split_whitespace().map(str::to_lowercase).collect();
+    let mut seen = std::collections::HashMap::<&[String], usize>::new();
+    words.windows(4).any(|four| {
+        let count = seen.entry(four).or_default();
+        *count += 1;
+        *count >= 3
+    })
 }
 
 fn path(var: &str) -> PathBuf {
@@ -213,8 +238,14 @@ async fn moves_v6_examples() {
             continue;
         };
         let checked = [Claim::Showing, Claim::LookingUp];
+        // From before the lookup skill: a question the engine's own phrases would look up, answered from memory, taught
+        // ufren-4b-v7 to skip lookups (87/105 against 0.1's 101).
+        let looks_up = reply.actions.iter().any(|skill| matches!(skill, Skill::Lookup { .. }));
         if guardian::unkept(&reply.say, &reply.actions, &contract.places(), &checked).is_some()
             || guardian::misstates(&reply.say, &contract.offered()).is_some()
+            || (!looks_up && (ukoo_core::lookup::asked(said).is_some() || ukoo_core::lookup::asks_to_look(said)))
+            || no_live_access(&reply.say)
+            || repeats(&reply.say)
         {
             dropped += 1;
             continue;
@@ -228,6 +259,14 @@ async fn moves_v6_examples() {
         kept += 1;
     }
     println!("kept {kept}, dropped {dropped}");
+}
+
+#[test]
+fn loops_and_denials_of_live_access_are_caught() {
+    assert!(repeats("I be the best of the best, and I be the best of the best, and I be the best of the best"));
+    assert!(!repeats("Why did the scarecrow get a job? Because he was outstanding in his field."));
+    assert!(no_live_access("I don't have access to real-time sports updates."));
+    assert!(!no_live_access("Perseverance is exploring the Jezero Crater."));
 }
 
 #[test]

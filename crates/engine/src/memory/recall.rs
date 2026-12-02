@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
+use ukoo_core::contract;
 use ukoo_core::text::{adds_nothing, same};
 
 use crate::memory::store::{EMBEDDER, Memory, MemoryId, Store};
@@ -229,7 +230,7 @@ fn pick(scored: &mut [Scored], most: usize, in_history: &[String], now: &Zoned) 
 }
 
 fn line(scored: &Scored, now: &Zoned) -> String {
-    let text = at_most(&scored.shown, MOST_WORDS);
+    let text = contract::named_now(&at_most(&scored.shown, MOST_WORDS), scored.from);
     match scored.id {
         MemoryId::Fact(_) => text,
         MemoryId::Conversation(_) => {
@@ -326,6 +327,26 @@ mod tests {
 
     fn fact(id: i64, text: &str, vector: [f32; 2]) -> Memory {
         Memory { text: text.to_string(), ..memory(MemoryId::Fact(id), 0, vector) }
+    }
+
+    #[test]
+    fn memories_from_before_the_rename_use_its_name_now() {
+        let scored = |from| Scored {
+            id: MemoryId::Fact(1),
+            from,
+            shown: "A person greeted Pebble, and Pebble's reply was kind.".to_string(),
+            similarity: 0.6,
+            in_time: true,
+            used: 0.0,
+            score: 0.6,
+            picked: true,
+        };
+        assert_eq!(line(&scored(contract::RENAMED_AT - 1), &now()), "A person greeted Fren, and Fren's reply was kind.");
+        assert_eq!(
+            line(&scored(contract::RENAMED_AT), &now()),
+            "A person greeted Pebble, and Pebble's reply was kind.",
+            "a rover called Pebble"
+        );
     }
 
     #[test]

@@ -61,6 +61,14 @@ const BETWEEN: &[&str] =
 /// The setting that turns the voice guard off: "off" lets every voice reach what Fren remembers of its owner.
 pub const GUARD: &str = "voice_guard";
 
+/// The setting that makes Fren answer only its owner's voice and typing: "on" drops every other voice it can tell apart.
+pub const ONLY_ME: &str = "only_me";
+
+/// Whether Fren answers only its owner, as the memory keeps the setting.
+pub fn only_me(store: &crate::memory::store::Store) -> anyhow::Result<bool> {
+    Ok(store.setting(ONLY_ME)?.as_deref() == Some("on"))
+}
+
 /// Whether a line may reach what Fren remembers of its owner: typed here, said in the owner's voice as Fren knows it,
 /// or with the guard off. Anyone else gets the general Fren, and nothing they say is filed as the owner's.
 pub fn may_recall(typed: bool, owners: bool, guard: Option<&str>) -> bool {

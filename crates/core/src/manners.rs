@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use crate::Message;
+use crate::contract;
 use crate::flourish;
 use crate::steps;
 use crate::text;
@@ -126,12 +127,13 @@ fn in_a_row(messages: &[Message], holds: impl Fn(&str) -> bool) -> usize {
         .count()
 }
 
-/// Whether `line` says one of Fren's lines in `history` again.
+/// Whether `line` says one of Fren's lines in `history` again, or a sentence of one word for word.
 pub fn says_again(history: &[Message], line: &str) -> bool {
+    let said = said_in(history);
     history.iter().filter(|m| m.role == "assistant").any(|m| {
         serde_json::from_str::<Value>(&m.content).ok().and_then(|reply| reply["say"].as_str().map(|say| text::same(line, say)))
             == Some(true)
-    })
+    }) || sentences(line).iter().any(|mine| said.iter().any(|before| copies(mine, before)))
 }
 
 /// What Fren says of `text` written whole in answer to `theirs`, after saying `before`: their words said back at its
@@ -250,6 +252,14 @@ pub fn quiet_after(said: &str) -> bool {
 // How many of a sentence's first words, matching the start of one already said, get it held and checked.
 const LIKE_BEFORE: usize = 3;
 
+/// Whether `sentence` says `before` again word for word, at LIKE_BEFORE words or more: with only two long words, "I'm
+/// Fran, spelled F-R-A-N." was never `same` as itself and opened 18 replies. A shorter one, "Oh no.", may come back.
+fn copies(sentence: &str, before: &str) -> bool {
+    let lower = |text: &str| text::words(text).into_iter().map(|word| word.lower).collect::<Vec<_>>();
+    let mine = lower(sentence);
+    mine.len() >= LIKE_BEFORE && mine == lower(before)
+}
+
 /// Leaves out a sentence Fren already said in this conversation: live, one came back four times in three minutes. A
 /// sentence that starts the way one said before did waits until it's whole and goes only if it says something new; the
 /// rest go as they come. The first sentence of a reply too: let through so the first sound wasn't held up, the same line
@@ -304,7 +314,9 @@ impl NoRepeat {
         let holding = self.holding.take().unwrap_or_else(|| self.starts_like_before(&whole));
         let sent = std::mem::take(&mut self.sent);
         // Most words the same isn't enough: Once, a reminder for a new time was left out as said before.
-        if holding && self.before.iter().any(|before| text::same(&whole, before) && text::adds_nothing(&whole, before)) {
+        if holding
+            && self.before.iter().any(|before| (text::same(&whole, before) && text::adds_nothing(&whole, before)) || copies(&whole, before))
+        {
             self.dropped = true;
             self.left_out.push_str(&whole);
             return String::new();
@@ -334,6 +346,66 @@ impl NoRepeat {
         let mine = first_words(sentence);
         mine.len() == LIKE_BEFORE && self.before.iter().any(|before| first_words(before) == mine)
     }
+}
+
+// Its name before 13 Nov, which UFren 0.1 and 0.2 learned from 70 training replies and said to a hello.
+const OLD_NAME: &str = "Pebble";
+// How Fren names itself; only there is the old name its own, since the rover keeps the word.
+const NAMES_ITSELF: &[&str] = &["i'm", "i am", "im", "name is", "name's", "call me", "this is", "it's me,", "it's me"];
+
+/// Fren's own name where the Mind called itself by the old one ("Hi, I'm Pebble!"), as the reply streams: a word that
+/// may still go on ("Peb") waits for the next piece.
+#[derive(Default)]
+pub struct OwnName {
+    held: String,
+    /// The end of what went out, for what came before a name.
+    tail: String,
+}
+
+impl OwnName {
+    pub fn push(&mut self, piece: &str) -> String {
+        self.held.push_str(piece);
+        let cut = self.held.char_indices().rev().find(|(_, c)| !c.is_alphanumeric()).map_or(0, |(at, c)| at + c.len_utf8());
+        let ready: String = self.held.drain(..cut).collect();
+        self.out(&ready)
+    }
+
+    pub fn finish(&mut self) -> Option<String> {
+        let rest = std::mem::take(&mut self.held);
+        (!rest.is_empty()).then(|| self.out(&rest))
+    }
+
+    fn out(&mut self, ready: &str) -> String {
+        let out = own_name_after(&self.tail, ready);
+        self.tail.push_str(&out);
+        let keep = self.tail.char_indices().rev().nth(15).map_or(0, |(at, _)| at);
+        self.tail.drain(..keep);
+        out
+    }
+}
+
+/// `text` with its old name made Fren's where it names itself.
+pub fn own_name(text: &str) -> String {
+    own_name_after("", text)
+}
+
+fn own_name_after(before: &str, text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(OLD_NAME) {
+        let (head, after) = rest.split_at(at);
+        let whole_word = !head.ends_with(char::is_alphanumeric) && !after[OLD_NAME.len()..].starts_with(char::is_alphanumeric);
+        let leading = format!("{before}{out}{head}").to_lowercase().replace('\u{2019}', "'");
+        let leading = leading.trim_end();
+        let itself = NAMES_ITSELF
+            .iter()
+            .any(|name| leading.ends_with(name) && !leading[..leading.len() - name.len()].ends_with(char::is_alphanumeric));
+        out.push_str(head);
+        out.push_str(if whole_word && itself { contract::NAME } else { OLD_NAME });
+        rest = &after[OLD_NAME.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Leaves out the start of a reply that only says their words back: Once, the 4B opened reply after reply
@@ -691,6 +763,45 @@ mod tests {
         let mut guard = NoRepeat::new(vec![said.to_string()]);
         let out = guard.push(&format!("{said} Wild, right?")) + &guard.finish().unwrap_or_default();
         assert_eq!((out.as_str(), guard.left_out.trim()), ("Wild, right?", said));
+    }
+
+    #[test]
+    fn says_a_short_line_only_once() {
+        // A talk's own line and the reply after it, as the Mind wrote them.
+        let said = "I'm Fran, spelled F-R-A-N.";
+        let run = |before: &str, pieces: &[&str]| {
+            let mut guard = NoRepeat::new(sentences(before));
+            let out = pieces.iter().map(|piece| guard.push(piece)).collect::<String>() + &guard.finish().unwrap_or_default();
+            (out, guard.dropped)
+        };
+        let before = format!("{said} It's not a name I've changed.");
+        let next = ["I'm ", "Fran, spelled ", "F-R-A-N. ", "I'm glad you're here."];
+        assert_eq!(run(&before, &next), ("I'm glad you're here.".to_string(), true));
+        assert_eq!(run("I'm Fran, spelled F-R-A-N…", &[said]), (String::new(), true), "said cut short, then whole");
+        assert_eq!(run(said, &["I'm Fren, spelled F-R-E-N."]), ("I'm Fren, spelled F-R-E-N.".to_string(), false));
+        assert_eq!(run("Oh no.", &["Oh no."]), ("Oh no.".to_string(), false), "under three words it may come back");
+    }
+
+    #[test]
+    fn calls_itself_fren() {
+        // A hello, as the Mind streamed it.
+        let mut name = OwnName::default();
+        let pieces = ["Hi friends! I'm ", "Peb", "ble, and I'm here", " to chat with you."];
+        let out = pieces.iter().map(|piece| name.push(piece)).collect::<String>() + &name.finish().unwrap_or_default();
+        assert_eq!(out, "Hi friends! I'm Fren, and I'm here to chat with you.");
+        assert_eq!(own_name("My name is Pebble. Call me Pebble!"), "My name is Fren. Call me Fren!");
+        for kept in ["Pebble, the rover, needs a new wheel.", "Your Pebble rover is charging.", "I'm Pebbles' fan."] {
+            assert_eq!(own_name(kept), kept, "the rover's name, or another word");
+        }
+    }
+
+    #[test]
+    fn a_beat_says_no_sentence_again() {
+        let reply = json!({ "say": "I'm Fran, spelled F-R-A-N. Open sourcing it sounds like a great way in.", "do": [] });
+        let history = [Message::user("Open sourcing the Oco Network project.".into()), Message::assistant(reply.to_string())];
+        assert!(says_again(&history, "I'm Fran, spelled F-R-A-N."), "a talk's beat after that reply");
+        assert!(!says_again(&history, "Oh no."));
+        assert!(!says_again(&history, "What's the main goal behind it?"));
     }
 
     #[test]

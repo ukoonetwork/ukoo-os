@@ -25,7 +25,7 @@ struct Case {
 }
 
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored redoes_a_corrected_ask --nocapture: a misheard ask, the Mind's
-/// reply to it and "… I meant", 3 times as sent before (the correction after that reply) and 3 times as one turn without
+/// reply to it and "… I meant" or "That's wrong", 3 times as sent before (the correction after that reply) and 3 times as one turn without
 /// it: how many replies do what was asked, use what Fren knows, and say the misheard word. Once, the 4B
 /// called a company it was told about "a great project" after mishearing it, and gave no ideas.
 #[tokio::test]
@@ -90,6 +90,25 @@ async fn redoes_a_corrected_ask() {
             answers: &["map", "search", "feature", "headline", "section", "button", "screenshot", "sign", "download", "benefit"],
             knows: &["bus", "route", "commut", "mexico"],
             misheard: "root",
+        },
+        // Told its answer was wrong, with nothing more: a talk's "That is not how you spell your name." kept "Fran".
+        Case {
+            known: "Achieng teaches science at a primary school in Kisumu.",
+            asked: "How many legs does a spider have?",
+            replied: "Six, like all insects.",
+            correction: "No, that's not right.",
+            answers: &["eight", "8"],
+            knows: &["class", "pupil", "student", "lesson", "teach"],
+            misheard: "six",
+        },
+        Case {
+            known: "Otieno is planning a Jamhuri Day party with his neighbours in Nairobi.",
+            asked: "When is Jamhuri Day?",
+            replied: "Jamhuri Day is on 1 June.",
+            correction: "That's wrong.",
+            answers: &["12 december", "december 12", "12th", "twelfth"],
+            knows: &["party", "neighbour"],
+            misheard: "june",
         },
     ];
     let llama = Client::for_evals();

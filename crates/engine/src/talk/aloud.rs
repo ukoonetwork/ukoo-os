@@ -61,12 +61,13 @@ pub struct Leaf {
 }
 
 /// Where a reading of a Library document is, as the floor needs it to move on: its page among `pages`, and when teaching
-/// the part among the page's `parts`.
+/// the part among the page's `parts`, and whether a lesson goes on to the next page without asking (`turns_pages`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BookAt {
     pub leaf: Leaf,
     pub pages: usize,
     pub parts: usize,
+    pub turns_pages: bool,
 }
 
 /// A reading in hand: its title, and where it is when it's a Library document.

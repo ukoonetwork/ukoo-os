@@ -6,15 +6,16 @@ use anyhow::Result;
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
 use ukoo_core::Message;
-use ukoo_core::contract;
+use ukoo_core::contract::{self, Body};
 use ukoo_core::corrections;
 use ukoo_core::crisis;
 use ukoo_core::flourish::{self, Directions, Flourish, Flourishes};
+use ukoo_core::guarded;
 use ukoo_core::layout;
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said, quiet_after,
-    said_in, sentences,
+    JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
+    own_name, quiet_after, said_in, sentences,
 };
 use ukoo_core::notice;
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
@@ -130,9 +131,16 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if crisis::in_crisis(said) {
         return said_for_them(parts, seen, said, &crisis::reply(now.time_zone().iana_name()), conversation, &now);
     }
+    if notice::asks_its_name(said) {
+        return said_for_them(parts, seen, said, notice::ITS_NAME, conversation, &now);
+    }
     if notice::asks_if_human(said) {
         store.set_setting(notice::SAID_AT, &at.to_string())?;
         return said_for_them(parts, seen, said, notice::NOT_HUMAN, conversation, &now);
+    }
+    // Secrets, sending anything anywhere, and from another voice the owner's details or a claim to own it: never the Mind's.
+    if let Some(line) = guarded::answer(said, private, store.setting(OWNER_NAME)?.as_deref()) {
+        return said_for_them(parts, seen, said, line, conversation, &now);
     }
     // "Forget what I just said", from anyone: the line before, its reply, the ask and their sound go.
     if words::forgets_what_was_said(said) {
@@ -302,12 +310,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if let Some(mouth) = mouth {
         mouth.mark();
     }
-    // That it's an AI goes before its first reply of the day, and again after three hours.
+    // That it's an AI is written before its first reply of the day, and again after three hours. Said aloud each day it
+    // got in the way of the talk (2 Dec), and New York's law takes a written notice.
     if notice::due(store.setting(notice::SAID_AT)?.and_then(|said| said.parse().ok()), &now) {
         screen.note(notice::AI);
-        if let Some(mouth) = mouth {
-            mouth.say(notice::AI);
-        }
         store.set_setting(notice::SAID_AT, &at.to_string())?;
     }
     screen.ukoo();
@@ -680,6 +686,8 @@ async fn speak(
     // A step to do goes out without a time already gone.
     let mut gone = NoGoneTimes::new(lays_out, Zoned::now().date());
     let mut echo = NoEcho::new(theirs);
+    // With a rover, "Pebble" is the rover's name; without one, the Mind calling itself that is its old training.
+    let mut name = matches!(mind.contract.body, Body::Nothing).then(OwnName::default);
     let reply = mind.reply(llama, messages, start, |piece| {
         let words = directions.push(piece, &mut |flourish| {
             let plays = flourishes.allow(Instant::now());
@@ -688,6 +696,7 @@ async fn speak(
             }
             plays
         });
+        let words = name.as_mut().map_or(words.clone(), |name| name.push(&words));
         deliver(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&words))))), screen, mouth, &mut spoken, gist.as_mut());
     });
     // Talked over mid-reply, the Mind stops writing: dropping the stream ends the request.
@@ -702,7 +711,9 @@ async fn speak(
         }
         None => reply.await?,
     };
-    let mut rest = repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&directions.finish())))));
+    let last = directions.finish();
+    let last = name.as_mut().map_or(last.clone(), |name| name.push(&last) + &name.finish().unwrap_or_default());
+    let mut rest = repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&last)))));
     rest.push_str(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.finish().unwrap_or_default())))));
     rest.push_str(&repeating.push(&gone.push(&numbers.push(&asking.finish().unwrap_or_default()))));
     rest.push_str(&repeating.push(&gone.push(&numbers.finish().unwrap_or_default())));
@@ -714,6 +725,9 @@ async fn speak(
         rest.push_str(instead);
     }
     deliver(&rest, screen, mouth, &mut spoken, gist.as_mut());
+    if name.is_some() {
+        reply.say = own_name(&reply.say);
+    }
     let left = match (gist.as_mut(), mouth) {
         (Some(gist), Some(mouth)) => {
             let (rest, left) = gist.finish();

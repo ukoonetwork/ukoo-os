@@ -5,7 +5,7 @@ use crate::mind::llama::same;
 
 /// The Mind Fren starts with unless told otherwise: the newest UFren student that passed every bar in
 /// SMALL-MIND-LORA.md. The session that ships the next one moves this.
-pub const DEFAULT: &str = "ufren:0.1-4b";
+pub const DEFAULT: &str = "ufren:0.2-4b";
 
 /// What `/mind` says: the Mind in charge, and the others it can switch to.
 pub fn listing(current: &str, minds: &[String]) -> String {

@@ -538,6 +538,30 @@ fn meeting_a_friend_lets_every_voice_in_until_the_conversation_ends() {
 }
 
 #[test]
+fn answering_only_its_owner_drops_every_other_voice_it_can_tell() {
+    let start = Instant::now();
+    let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.answer_only_me(true);
+    turns.step(Event::Called, &after(start, 0, true));
+    assert!(taken(&turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true))), "its owner");
+    let dropped = turns.step(heard_in("Hey Fren, what's the time?", 3, &guest), &after(start, 10, true));
+    assert_eq!(dropped, [note("Only answering you: dropped a voice that isn't yours.")], "its name in another voice");
+    assert!(!taken(&turns.step(heard_in("Fren, meet my friend Sam.", 3, &guest), &after(start, 20, true))));
+    let met = turns.step(heard_in("Fren, meet my friend Sam.", 3, &owner), &after(start, 30, true));
+    assert!(taken(&met) && !met.iter().any(|action| matches!(action, Action::Note(text) if text.starts_with("Listening to every voice"))));
+    assert!(!taken(&turns.step(heard_in("Hi, I'm Sam.", 3, &guest), &after(start, 35, true))), "an introduction lets nobody in");
+    let short = turns.step(heard("How are you?", 10), &after(start, 40, true));
+    assert_eq!(short, [note("Only answering you: too short to tell it was you, dropped. Say a little more, or type.")]);
+    turns.answer_only_me(false);
+    assert!(taken(&turns.step(heard_in("Hey Fren, what's the time?", 3, &guest), &after(start, 50, true))), "switched off");
+    let mut unknown = Turns::new(true, None, Voices::default(), 0, start);
+    unknown.answer_only_me(true);
+    unknown.step(Event::Called, &after(start, 0, true));
+    assert!(taken(&unknown.step(heard_in("What's the time?", 40, &guest), &after(start, 5, true))), "before it knows its owner's voice");
+}
+
+#[test]
 fn a_new_voice_that_answers_it_is_asked_in_once_a_conversation() {
     let start = Instant::now();
     let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
@@ -951,7 +975,10 @@ fn leaf(page: usize, part: Option<usize>, mode: Mode) -> Leaf {
 fn in_a_book(start: Instant, at: Leaf, parts: usize) -> Turns {
     let mut turns = awake(start);
     assert_eq!(turns.step(Event::Read(Source::Book(at)), &after(start, 1, true)), [Action::Fetch(Source::Book(at))]);
-    let opened = Opened { title: format!("Lecture 4, page {}", at.page), book: Some(aloud::BookAt { leaf: at, pages: 48, parts }) };
+    let opened = Opened {
+        title: format!("Lecture 4, page {}", at.page),
+        book: Some(aloud::BookAt { leaf: at, pages: 48, parts, turns_pages: false }),
+    };
     let fetched = turns.step(Event::Fetched(Ok(opened)), &after(start, 2, true));
     assert_eq!(fetched.last(), Some(&Action::ReadOn));
     turns
@@ -963,7 +990,8 @@ fn a_reading_started_while_asleep_wakes_it_to_hear_them_talk_over_it() {
     let mut turns = Turns::new(true, None, Voices::default(), 0, start);
     let at = leaf(12, None, Mode::Read);
     assert_eq!(turns.step(Event::Read(Source::Book(at)), &after(start, 1, true)), [Action::Fetch(Source::Book(at))]);
-    let opened = Opened { title: "Lecture 4, page 12".into(), book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 4 }) };
+    let opened =
+        Opened { title: "Lecture 4, page 12".into(), book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 4, turns_pages: false }) };
     let fetched = turns.step(Event::Fetched(Ok(opened)), &after(start, 2, true));
     assert_eq!(fetched[1..], [Action::Woke, Action::ReadOn], "{fetched:?}");
     assert!(turns.awake());
@@ -992,13 +1020,36 @@ fn a_lesson_goes_part_by_part_and_asks_at_the_pages_end() {
     assert_eq!(turns.step(Event::ReadDone, &after(start, 20, true)), [Action::Fetch(Source::Book(leaf(14, Some(3), Mode::Teach)))]);
     let opened = Opened {
         title: "Lecture 4, page 14".into(),
-        book: Some(aloud::BookAt { leaf: leaf(14, Some(3), Mode::Teach), pages: 48, parts: 3 }),
+        book: Some(aloud::BookAt { leaf: leaf(14, Some(3), Mode::Teach), pages: 48, parts: 3, turns_pages: false }),
     };
     turns.step(Event::Fetched(Ok(opened)), &after(start, 21, true));
     let asked = turns.step(Event::ReadDone, &after(start, 40, true));
     assert_eq!(asked, [Action::Say("That's page 14. Shall I go on to page 15?".into())]);
     let yes = turns.step(line("Yes please"), &after(start, 44, true));
     assert_eq!(yes, [Action::Echo, Action::Fetch(Source::Book(leaf(15, Some(1), Mode::Teach)))]);
+}
+
+/// A lesson on page 14's last part with the Library's switch on, `n` seconds after `start`, having said nothing since.
+fn lesson_turning_pages(start: Instant, n: u64) -> Vec<Action> {
+    let at = leaf(14, Some(3), Mode::Teach);
+    let mut turns = awake(start);
+    turns.step(Event::Read(Source::Book(at)), &after(start, 1, true));
+    let opened =
+        Opened { title: "Lecture 4, page 14".into(), book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 3, turns_pages: true }) };
+    turns.step(Event::Fetched(Ok(opened)), &after(start, 2, true));
+    turns.step(Event::ReadDone, &after(start, n, false))
+}
+
+#[test]
+fn a_lesson_that_turns_pages_goes_on_without_asking() {
+    let start = Instant::now();
+    assert_eq!(lesson_turning_pages(start, 40), [Action::Fetch(Source::Book(leaf(15, Some(1), Mode::Teach)))]);
+}
+
+#[test]
+fn a_lesson_that_turns_pages_still_asks_whether_anyone_is_listening_after_half_an_hour() {
+    let start = Instant::now();
+    assert_eq!(lesson_turning_pages(start, HALF_HOUR + 1), [Action::Say(still::ASK.to_string())]);
 }
 
 /// A lesson at the end of page 25 of 48, asking whether to go on to page 26.
@@ -1099,7 +1150,10 @@ fn a_page_with_nothing_taught_on_it_goes_straight_on_in_a_lesson() {
 
 /// The next page in hand, `n` seconds after `start`, as reading on fetches it.
 fn on_to(turns: &mut Turns, start: Instant, n: u64, at: Leaf) {
-    let opened = Opened { title: format!("Lecture 4, page {}", at.page), book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 4 }) };
+    let opened = Opened {
+        title: format!("Lecture 4, page {}", at.page),
+        book: Some(aloud::BookAt { leaf: at, pages: 48, parts: 4, turns_pages: false }),
+    };
     assert_eq!(turns.step(Event::Fetched(Ok(opened)), &after(start, n, false)).last(), Some(&Action::ReadOn));
 }
 

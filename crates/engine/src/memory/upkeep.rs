@@ -290,11 +290,9 @@ pub enum Ruled {
 /// Keeps a rule as a preference the moment it's told, so it's in the system prompt from the next reply on, not only
 /// once the conversation is summarized. One close to a rule it has goes to the Mind, as a new fact does.
 pub async fn keep_rule(store: &Store, llama: &Client, mind: &Mind, embedder: &str, rule: NewRule<'_>) -> Result<Ruled> {
-    recall::check_embedder(store, embedder)?;
     let at = rule.now.timestamp().as_second();
     let ends_at = ends(rule.lasts, at, rule.now.time_zone());
-    let vector = llama.embed(embedder, &[as_document(embedder, rule.text)]).await?.into_iter().map(unit).next();
-    let vector = vector.context("the embedder sent back no vector")?;
+    let vector = rule_vector(store, llama, embedder, rule.text).await?;
     let mut learning = Learning::new(store)?;
     let replaces = match learning.nearest("preference", &vector) {
         Some((similarity, old, text)) if similarity >= ASK_AT => {
@@ -313,6 +311,13 @@ pub async fn keep_rule(store: &Store, llama: &Client, mind: &Mind, embedder: &st
         recall::note_embedder(store, embedder)
     })?;
     Ok(Ruled::Kept { ends_at, replaced: replaces.is_some() })
+}
+
+/// A rule's vector, from the embedder that wrote the memory's others.
+pub async fn rule_vector(store: &Store, llama: &Client, embedder: &str, text: &str) -> Result<Vec<f32>> {
+    recall::check_embedder(store, embedder)?;
+    let vector = llama.embed(embedder, &[as_document(embedder, text)]).await?.into_iter().map(unit).next();
+    vector.context("the embedder sent back no vector")
 }
 
 /// What a new note does to the old one like it.

@@ -95,6 +95,8 @@ pub enum FromPage {
     },
     /// Chatty mode switched on, or off.
     Chatty(bool),
+    /// Sarcasm switched on, or off.
+    Sarcasm(bool),
     /// The documents Fren keeps, for the page's list.
     Docs,
     /// One of them shown again.
@@ -542,6 +544,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                             FromPage::Mic { on, halted: !on && page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) }
                         }
                         FromClient::Chatty { on } => FromPage::Chatty(on),
+                        FromClient::Sarcasm { on } => FromPage::Sarcasm(on),
                         FromClient::Docs => FromPage::Docs,
                         FromClient::Open { doc } => FromPage::Open(doc),
                         FromClient::Done { doc, step, part } => FromPage::Tick { doc, step, part, done: true },
@@ -780,8 +783,11 @@ mod tests {
                 keep_speech_for: KeepFor::Month,
                 kept_speech_bytes: 0,
                 voice_guard: true,
+                only_me: false,
                 look_up_unasked: true,
                 sight: false,
+                teach_turns_pages: false,
+                sarcasm: false,
             },
             ToClient::Words { words: Vec::new() },
             ToClient::Library { books: Vec::new(), folders: Vec::new(), tags: Vec::new() },

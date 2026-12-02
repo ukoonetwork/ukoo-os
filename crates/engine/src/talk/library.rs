@@ -36,6 +36,13 @@ const UNREAD: &str = "I haven't read that page's words yet: it's a scan, and I r
 const NO_MORE_WORDS: &str = "There are no more words in it.";
 const ADD_HOW: &str = "Pick it with Add a file in the Library, or drop it on my window.";
 
+/// The setting that has a lesson go on to the next page without asking first; off, Fren asks at each page's end.
+pub const TURNS_PAGES: &str = "teach_turns_pages";
+
+pub fn turns_pages(store: &Store) -> Result<bool> {
+    Ok(store.setting(TURNS_PAGES)?.as_deref() == Some("on"))
+}
+
 /// The document open in the Library, as the conversation holds it.
 pub(crate) struct Desk {
     pub(super) book: i64,
@@ -230,10 +237,11 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
         desk.stop_ahead();
         *parts.screen.lighting.lock().unwrap() = None;
         let said = format!("I couldn't read page {page} well, so I won't read it out: its picture is on your screen.");
-        let opened = Opened { title: title.clone(), book: Some(BookAt { leaf, pages: book.pages, parts: 0 }) };
+        let opened = Opened { title: title.clone(), book: Some(BookAt { leaf, pages: book.pages, parts: 0, turns_pages: false }) };
         return Ok((Reader::new(spoken(parts, &link(book.id, page), &title, &said), 0, None), opened));
     }
-    let opened = Opened { title: title.clone(), book: Some(BookAt { leaf, pages: book.pages, parts: last_part }) };
+    let turns_pages = turns_pages(store).unwrap_or(false);
+    let opened = Opened { title: title.clone(), book: Some(BookAt { leaf, pages: book.pages, parts: last_part, turns_pages }) };
     match leaf.mode {
         Mode::Read => {
             desk.stop_ahead();

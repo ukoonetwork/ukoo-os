@@ -17,7 +17,7 @@ use ukoo_core::flourish::Flourishes;
 use ukoo_core::manners::said_last;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
-use ukoo_protocol::ToClient;
+use ukoo_protocol::{Setting, ToClient};
 
 use crate::audio::ears::{self, Ears, Heard};
 use crate::audio::mouth::Mouth;
@@ -44,10 +44,11 @@ use crate::talk::lookup;
 use crate::talk::meeting::{HOW, meet, offer_due, remember_answer, set_up, settle};
 use crate::talk::memories;
 use crate::talk::onboarding::{self, Change, FirstMeeting};
-use crate::talk::people::Who;
+use crate::talk::people::{self, Who};
 use crate::talk::quiet::{after_upkeep, keep_going, plan_due, plan_unanswered, take_beat, upkeep_when_quiet};
 use crate::talk::reply::{keep_what_was_said, read_ahead, say_line, say_reminder, take_turn};
 use crate::talk::report::{self, Reports};
+use crate::talk::sarcasm;
 use crate::talk::screen::{Screen, Status, clock};
 use crate::talk::settings;
 use crate::talk::start::{How, Up, start};
@@ -275,6 +276,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
     let mut offer = meeting.is_none() && offer_due(store)?;
     let mut turns =
         Turns::new(ears.is_some(), args.line_every.map(Duration::from_secs), voices, quiet_since, Instant::now()).start_muted(muted);
+    turns.answer_only_me(people::only_me(store)?);
     let mut reader: Option<Reader> = None;
     if let Some(steps) = &meeting {
         if turns.wake() {
@@ -436,11 +438,21 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 FromPage::Unmute => Some(Event::Unmute),
                 FromPage::Mic { on, halted } => Some(Event::Mic { on, halted }),
                 FromPage::Chatty(on) => Some(Event::Chatty { on }),
+                FromPage::Sarcasm(on) => {
+                    if let Err(e) = sarcasm::switch(store, llama, embedder, on).await {
+                        screen.note(&format!("Sarcasm wasn't switched {}: {e:#}", if on { "on" } else { "off" }));
+                    }
+                    screen.to_page(settings::shown(store)?);
+                    None
+                }
                 FromPage::Settings => {
                     screen.to_page(settings::shown(store)?);
                     None
                 }
                 FromPage::Set(setting) => {
+                    if let Setting::OnlyMe(on) = setting {
+                        turns.answer_only_me(on);
+                    }
                     settings::set(store, setting)?;
                     screen.to_page(settings::shown(store)?);
                     None

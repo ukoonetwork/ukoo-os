@@ -302,7 +302,7 @@ pub type Kept = (i64, String, i64);
 /// then a question. `facts` are newest first, without the ones raised lately; `asked` is when each question last went
 /// out.
 pub fn pick_with(reading: Option<Reading>, facts: &[Kept], asked: &[Option<i64>], now: &Zoned, roll: u32) -> Option<Topic> {
-    let topic = |fact: &Kept| Topic::Fact { id: fact.0, text: fact.1.clone() };
+    let topic = |fact: &Kept| Topic::Fact { id: fact.0, text: contract::named_now(&fact.1, fact.2) };
     if let Some(fact) = due(facts, now) {
         return Some(topic(fact));
     }

@@ -26,6 +26,7 @@ mod people;
 pub mod quiet;
 pub mod reply;
 mod report;
+mod sarcasm;
 pub mod screen;
 #[cfg(test)]
 mod scripted;

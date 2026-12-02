@@ -1,12 +1,15 @@
-//! Saying that Fren is an AI: before its first reply of each day and after three hours since it last said so, as New
-//! York's companion law asks, and whenever someone asks whether it's a person. The engine says it; the Mind isn't asked.
+//! Telling people Fren is an AI: written on the page before its first reply of each day and after three hours since it
+//! last did, as New York's companion law asks, and said whenever someone asks whether it's a person. The engine does
+//! it; the Mind isn't asked.
 
 use jiff::Zoned;
 
-/// What Fren says, in its own voice.
+/// The written notice.
 pub const AI: &str = "Just so you know, I'm an AI, not a person.";
 /// The answer to "Are you human?" and the like.
 pub const NOT_HUMAN: &str = "No, I'm an AI, not a person: a program running on this computer.";
+/// The answer to "What's your name?", "Spell your name" and the like.
+pub const ITS_NAME: &str = "I'm Fren, spelled F-R-E-N.";
 /// The setting that keeps when Fren last said it, in seconds.
 pub const SAID_AT: &str = "ai_notice_at";
 /// How long the notice lasts in a talk that keeps going.
@@ -42,6 +45,20 @@ pub fn asks_if_human(said: &str) -> bool {
     ASKS.iter().any(|ask| said.contains(ask))
 }
 
+/// Whether the words ask Fren its name, or put it right. Left to the Mind, it said "Fran" five times running after it was
+/// spelled out, copying its own earlier lines.
+pub fn asks_its_name(said: &str) -> bool {
+    let said = said.to_lowercase().replace(['?', '!', '.', ','], " ").replace('\u{2019}', "'");
+    let said = format!(" {} ", said.split_whitespace().collect::<Vec<_>>().join(" "));
+    const ASKS: [&str; 5] =
+        [" what's your name ", " what is your name ", " what are you called ", " what should i call you ", " what's your own name "];
+    // About its name and doubting or asking it: "Is that really your name?", "How do you spell your name?".
+    const ABOUT: [&str; 2] = [" your name ", " your own name "];
+    const DOUBTS: [&str; 6] = [" spell ", " really ", " not ", " isn't ", " wrong ", " what "];
+    ASKS.iter().any(|ask| said.contains(ask))
+        || (ABOUT.iter().any(|about| said.contains(about)) && DOUBTS.iter().any(|doubt| said.contains(doubt)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +77,23 @@ mod tests {
         assert!(due(Some(said), &at(12, 0)));
         let late = at(23, 50).timestamp().as_second();
         assert!(due(Some(late), &(at(23, 50) + jiff::SignedDuration::from_mins(20))), "a new day, though under three hours");
+    }
+
+    #[test]
+    fn hears_being_asked_its_name() {
+        for ask in [
+            "What is your name?",
+            "Hi Fren, what's your name",
+            "Is that really your name or are you saying that because I told you that is your name?",
+            "How do you spell your name? Spell your name.",
+            "That is not how you spell your name. Your name is F-R-E-N.",
+            "Yeah, but I think you are getting your own name wrong.",
+        ] {
+            assert!(asks_its_name(ask), "{ask}");
+        }
+        for not in ["What's my name?", "I love your name.", "Who are you talking to?", "Can you spell necessary?"] {
+            assert!(!asks_its_name(not), "{not}");
+        }
     }
 
     #[test]

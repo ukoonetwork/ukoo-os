@@ -299,6 +299,8 @@ pub(super) struct Turns {
     voices: Voices,
     /// Who else counts in this conversation: every voice, once someone is introduced.
     company: Company,
+    /// Settings' "Only answer me": a voice Fren can tell isn't its owner's is never a turn.
+    only_me: bool,
     /// Who's talking in this conversation, and who said the line about to be answered when others are here.
     people: People,
     by: Option<Who>,
@@ -334,6 +336,7 @@ impl Turns {
             back_to_sleep: false,
             voices,
             company: Company::default(),
+            only_me: false,
             people: People::default(),
             by: None,
             owners: false,
@@ -348,6 +351,13 @@ impl Turns {
     pub(super) fn start_muted(mut self, muted: Option<Muted>) -> Self {
         self.muted = muted;
         self
+    }
+
+    pub(super) fn answer_only_me(&mut self, on: bool) {
+        self.only_me = on;
+        if on {
+            self.company.close();
+        }
     }
 
     pub(super) fn awake(&self) -> bool {
@@ -528,7 +538,7 @@ impl Turns {
     }
 
     /// All of the reading has been said: a document goes on to its next part or page, and at a page's end in a lesson
-    /// Fren asks first.
+    /// Fren asks first, unless the Library's switch has lessons turn pages on their own.
     fn read_done(&mut self, now: &When, actions: &mut Vec<Action>) {
         if let Some(at) = self.aloud.as_ref().and_then(|aloud| aloud.book) {
             let leaf = at.leaf;
@@ -539,7 +549,7 @@ impl Turns {
             if leaf.page < at.pages {
                 let next = Leaf { page: leaf.page + 1, part: (leaf.mode == Mode::Teach).then_some(1), how: How::Plain, ..leaf };
                 // A page with nothing taught on it, one read too badly to read out, isn't a lesson to ask about.
-                if leaf.mode == Mode::Read || at.parts == 0 {
+                if leaf.mode == Mode::Read || at.parts == 0 || at.turns_pages {
                     if self.still.ask(now.at) {
                         return self.ask_still(next, now, actions);
                     }
@@ -1016,7 +1026,13 @@ impl Turns {
         }
         // The line that lets everyone in, or sends them out, is heard as if everyone counted.
         let everyone = self.company.everyone();
-        if !own_voice {
+        // Its name or "meet my friend" in another voice counts for nothing here, and the owner can't let others in. A line
+        // too short to print is dropped too: let through, a phone's "How are you?" was answered.
+        let not_owners = self.only_me
+            && !own_voice
+            && self.voices.owner().is_some()
+            && voice.as_deref().and_then(|voice| self.voices.is_owners(voice)) != Some(true);
+        if !own_voice && !self.only_me {
             self.choose_company(&text, actions);
         }
         let at = now.secs();
@@ -1042,7 +1058,7 @@ impl Turns {
         if trace {
             actions.push(self.traced(&text, &piece, &floor, voice.as_deref(), doubted, at));
         }
-        let for_it = chatty::is_for_it(&piece, &floor);
+        let for_it = !not_owners && chatty::is_for_it(&piece, &floor);
         // A call stays open until a voice long enough to learn is heard. While every voice counts nobody is learned, or
         // a TV's would still count after "only listen to me".
         if let Some(voice) = voice.as_deref().filter(|_| for_it && (!floor.everyone || piece.calls_it)) {
@@ -1080,8 +1096,14 @@ impl Turns {
             if piece.unclear {
                 self.voices.unclear_heard(at);
             }
-            actions.push(Action::Note(chatty::dropped(&floor, &piece)));
-            if !self.reading_aloud() {
+            if not_owners && voice.is_none() {
+                note(actions, "Only answering you: too short to tell it was you, dropped. Say a little more, or type.");
+            } else if not_owners {
+                note(actions, "Only answering you: dropped a voice that isn't yours.");
+            } else {
+                actions.push(Action::Note(chatty::dropped(&floor, &piece)));
+            }
+            if !self.reading_aloud() && !self.only_me {
                 actions.extend(self.company.ask_in(&piece, &floor, now.roll).map(Action::Say));
             }
         }

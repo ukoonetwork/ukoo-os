@@ -657,6 +657,8 @@
   .lib .ltr.big { width: 42px; height: 42px; border-radius: 21px; background: var(--bone); color: var(--onbone); }
   .lib .ltr.big .i { width: 18px; height: 18px; }
   .lib .ldock .lseg { margin-left: 6px; }
+  .lib .ldock .lturns { margin-left: 6px; }
+  .lib .ldock .lturns[hidden] { display: none; }
   .lib .lask { display: flex; align-items: center; gap: 10px; flex: 0 1 300px; width: 300px; min-width: 110px; height: 42px; margin-left: 6px; padding: 0 5px 0 16px;
     border-radius: 21px; background: var(--fill); }
   .lib .lask:focus-within { box-shadow: inset 0 0 0 1.5px rgba(230, 220, 200, .35); }
@@ -1481,6 +1483,7 @@
       <h1>Settings</h1>
       <button type="button" data-pane="privacy" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>Privacy<em id="rail-privacy"></em></button>
       <button type="button" data-pane="sense" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="7" width="17" height="12" rx="3"/><circle cx="12" cy="13" r="3.2"/><path d="M8.5 7 10 4.5h4L15.5 7"/></svg>Camera and web<em id="rail-sense"></em></button>
+      <button type="button" data-pane="talk" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5z"/></svg>How Fren talks<em id="rail-talk"></em></button>
       <button type="button" data-pane="words" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18 8.5 6h1L14 18M5.8 13.5h7.4M17 9v9"/></svg>Words taught<em id="rail-words"></em></button>
       <button type="button" data-pane="mac" aria-pressed="false" id="rail-mac"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>Ukoo on this Mac</button>
     </nav>
@@ -1498,6 +1501,12 @@
             <button class="sw" id="voice-guard" type="button" role="switch" aria-checked="true" aria-labelledby="guard-title"></button></div>
           <p>On, what Fren remembers about you (your facts, people, plans, notes and past talks) answers only your voice or your typing. Anyone else gets the general Fren, and nothing they say is kept as yours. Until Fren knows your voice, it treats every voice as someone else's.</p>
           <p>Off, <b>anyone who talks to Fren can hear what it remembers about you</b>, and what they say is kept as yours.</p>
+        </section>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="only-me-title">Only answer me</h2>
+            <button class="sw" id="only-me" type="button" role="switch" aria-checked="false" aria-labelledby="only-me-title"></button></div>
+          <p>On, Fren answers only your voice or your typing. Anyone else, a TV or a guest who says "Hey Fren" included, is heard and dropped, and "meet my friend" lets nobody in. So are lines too short to tell they're yours, like a quick "How are you?": say a little more, or type. Until Fren knows your voice, every voice still counts.</p>
+          <p>Off, guests can talk to Fren once they say its name or you introduce them.</p>
         </section>
         <section class="set">
           <div class="set-head"><h2 class="disp" id="keep-title">Kept speech</h2>
@@ -1528,6 +1537,16 @@
             <button class="sw" id="look-up-unasked" type="button" role="switch" aria-checked="false" aria-labelledby="lookups-title"></button></div>
           <p>On, Fren looks up questions on facts, advice and things to bring up on the web, even when you didn't ask it to. The words it searches for go to Wikipedia, the news, or the search service you set up; nothing else does.</p>
           <p>Off, it looks something up only when you ask it to.</p>
+        </section>
+      </section>
+      <section data-pane="talk" hidden aria-labelledby="pane-talk">
+        <h2 class="pane" id="pane-talk">How Fren talks</h2>
+        <p class="intro">How Fren talks with you. You can also just tell it.</p>
+        <section class="set">
+          <div class="set-head"><h2 class="disp" id="sarcasm-title">Sarcasm</h2>
+            <button class="sw" id="sarcasm" type="button" role="switch" aria-checked="false" aria-labelledby="sarcasm-title"></button></div>
+          <p>On, Fren answers you with dry, playful sarcasm: never cruel, nothing dark, nothing about looks or family, and no jokes when you're having a hard time. It's the same as telling it "be more sarcastic".</p>
+          <p>Off, it talks to you straight. "Stop being sarcastic" turns it off too.</p>
         </section>
       </section>
       <section data-pane="words" hidden aria-labelledby="pane-words">
@@ -1654,8 +1673,11 @@
     for (const button of $("settings").querySelectorAll(".set:not(#uninstall) button")) button.disabled = off;
     $("keep-speech").setAttribute("aria-checked", String(!!settings?.keep_speech));
     $("voice-guard").setAttribute("aria-checked", String(settings?.voice_guard !== false));
+    $("only-me").setAttribute("aria-checked", String(!!settings?.only_me));
     $("look-up-unasked").setAttribute("aria-checked", String(!!settings?.look_up_unasked));
     $("sight").setAttribute("aria-checked", String(!!settings?.sight));
+    $("sarcasm").setAttribute("aria-checked", String(!!settings?.sarcasm));
+    $("rail-talk").textContent = off ? "" : settings.sarcasm ? "Sarcastic" : "";
     for (const button of $("keep-for").children) button.setAttribute("aria-checked", String(button.dataset.for === settings?.keep_speech_for));
     const bytes = settings?.kept_speech_bytes, size = SIZES.find(([from]) => bytes >= from);
     $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} on this Mac` : "Nothing kept yet";
@@ -1706,6 +1728,7 @@
   function set(name, value) {
     settings[name] = value;
     showSettings();
+    showTurns();
     send({ type: "set", name, value });
   }
   const settingsShown = () => document.body.classList.contains("set-open");
@@ -1730,8 +1753,15 @@
   $("more-settings").addEventListener("click", openSettings);
   $("keep-speech").addEventListener("click", () => set("keep_speech", !settings.keep_speech));
   $("voice-guard").addEventListener("click", () => set("voice_guard", !settings.voice_guard));
+  $("only-me").addEventListener("click", () => set("only_me", !settings.only_me));
   $("look-up-unasked").addEventListener("click", () => set("look_up_unasked", !settings.look_up_unasked));
   $("sight").addEventListener("click", () => set("sight", !settings.sight));
+  // Its own message, not a `set`: the engine keeps it as a rule, as if asked for.
+  $("sarcasm").addEventListener("click", () => {
+    settings.sarcasm = !settings.sarcasm;
+    showSettings();
+    send({ type: "sarcasm", on: settings.sarcasm });
+  });
   for (const button of $("keep-for").children) button.addEventListener("click", () => set("keep_speech_for", button.dataset.for));
   $("forget-speech").addEventListener("click", () => { sure(true); $("forget-no").focus(); });
   $("forget-no").addEventListener("click", () => sure(false));
@@ -2828,7 +2858,8 @@
   }
   // For everyone: Fren's own Mind and the larger one, never by their makers' names. Any other is the developer's.
   const KNOWN = [
-    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1", note: "The earlier one made for Fren. Your memory stays the same." },
     { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
   const known = (name) => KNOWN.find((mind) => mind.is(name));
@@ -2994,7 +3025,7 @@
         showMuted(!!event.muted, !!event.mic_off);
         showChatty(!!event.chatty);
         break;
-      case "settings": settings = event; showSettings(); forgetCounts(); break;
+      case "settings": settings = event; showSettings(); forgetCounts(); showTurns(); break;
       case "words": taught = event.words; showWords(); break;
       case "timing":
         $("recall").textContent = `${event.recall_ms} ms`;
@@ -3787,6 +3818,10 @@
       button.setAttribute("aria-pressed", String(lib.mode === name));
       seg.append(button);
     }
+    const turns = make("div", { className: "lseg lturns", id: "lib-turns" },
+      make("button", { type: "button", textContent: "Auto pages", title: "Go on to the next page without asking", onclick: () => {
+        if (settings) set("teach_turns_pages", !settings.teach_turns_pages);
+      } }));
     // Asked here, a question stops Fren like words said to it, and goes with this page's parts.
     const ask = make("input", { id: "lib-ask", placeholder: "Ask about this page", ariaLabel: "Ask Fren about this page", enterKeyHint: "send", autocomplete: "off" });
     const form = make("form", { className: "lask", onsubmit: (e) => {
@@ -3801,13 +3836,22 @@
       make("button", { className: "ltr", type: "button", title: "The page before", ariaLabel: "The page before", disabled: page.page <= 1, onclick: () => turnTo(page.page - 1) }, icon(ICONS.back)),
       make("button", { className: "ltr big", id: "lib-play", type: "button", onclick: () => (face.state === "speaking" ? send({ type: "hush" }) : goOn()) }),
       make("button", { className: "ltr", type: "button", title: "The page after", ariaLabel: "The page after", disabled: page.page >= book.pages, onclick: () => turnTo(page.page + 1) }, icon(ICONS.next)),
-      seg, form,
+      seg, turns, form,
       make("button", { className: "lfollow", id: "lib-follow", type: "button", hidden: true, onclick: () => {
         lib.follow = true;
         keepUp(true);
         wayBack();
       } }, icon(ICONS.pin), "Back to where Fren is"));
+    showTurns();
+    if (!settings) send({ type: "settings" });
     readerState();
+  }
+  // Teaching's switch to go on to the next page without asking, as the settings last said.
+  function showTurns() {
+    const turns = $("lib-turns");
+    if (!turns) return;
+    turns.hidden = lib.mode !== "teach" || !settings;
+    turns.firstChild.setAttribute("aria-pressed", String(!!settings?.teach_turns_pages));
   }
   // Fren reading or teaching the page shown, not answering a question about it.
   const readsHere = () => face.state === "speaking" && lib.qa?.reply !== talk.n && Boolean(lib.at && lib.at.book === lib.page?.book && lib.at.page === lib.page.page);
@@ -4843,7 +4887,7 @@
   // its place while the page is open, and starts each time from a spot drawn from its id, so the same memories settle
   // into the same map.
   const graph = { links: null, nodes: [], edges: [], byId: new Map(), groups: [], cam: { x: 0, y: 0, k: 1 }, chip: "all", hover: null, ticks: 0,
-    running: false, fitted: false, lit: null, drawing: false };
+    running: false, fitted: false, lit: null, drawing: false, rows: [] };
   const GRAPH_CHIPS = [["all", "Everything"], ["you", "About you"], ["rules", "Rules"], ["reminders", "Reminders"], ["talks", "Conversations"], ["docs", "Plans and reports"]];
   const GRAPH_KIND = { fact: "you", rule: "rules", reminder: "reminders", talk: "talks", plan: "docs", report: "docs" };
   const GRAPH_COLOUR = { fact: "#e2cdb2", rule: "#f0b46a", reminder: "#8aa6e6", talk: "rgba(243, 238, 229, .6)", plan: "#7fc8a9", report: "#7fc8a9" };
@@ -5091,6 +5135,7 @@
     const ctx = canvas.getContext("2d"), { cam } = graph, k = cam.k;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    graph.rows = [];
     const X = (x) => (x - cam.x) * k + w / 2, Y = (y) => (y - cam.y) * k + h / 2;
     const sel = mem.sel ? graph.byId.get(nodeId(mem.sel)) : null, lit = graph.lit, far = k < .42;
     const near = new Set(sel ? sel.links.map((edge) => other(edge, sel)) : []);
@@ -5202,16 +5247,16 @@
     if (sel && inView(sel)) {
       ctx.font = `600 13px ${ui}`;
       ctx.fillStyle = "#f3eee5";
-      label(ctx, taken, [[short(sel), X(sel.x) + 10, Y(sel.y)]], "left");
+      label(ctx, taken, [[short(sel), X(sel.x) + 10, Y(sel.y), sel]], "left");
     }
     // Then what it touches and what's under the pointer, then, close up, the rest: the most joined first.
     ctx.font = `12px ${ui}`;
     ctx.fillStyle = "rgba(243, 238, 229, .85)";
-    label(ctx, taken, [graph.hover, ...near].filter((node) => node && node !== sel && inView(node)).map((node) => [short(node), X(node.x) + 10, Y(node.y)]), "left");
+    label(ctx, taken, [graph.hover, ...near].filter((node) => node && node !== sel && inView(node)).map((node) => [short(node), X(node.x) + 10, Y(node.y), node]), "left");
     if (k >= 1.5 || (lit && lit.size < 40)) {
       ctx.fillStyle = "rgba(214, 207, 195, .62)";
       label(ctx, taken, graph.nodes.filter((node) => node !== sel && !near.has(node) && inView(node)).sort((a, b) => b.links.length - a.links.length)
-        .map((node) => [short(node), X(node.x) + 10, Y(node.y)]), "left");
+        .map((node) => [short(node), X(node.x) + 10, Y(node.y), node]), "left");
     }
     // Topic names, mid-zoom, above their light, the biggest topics first.
     if (k < 1.5) {
@@ -5224,28 +5269,48 @@
       if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
     }
   }
-  // Names in the order given, each left out where it would overlap one already drawn.
+  // Names in the order given, each left out where it would overlap one already drawn. A memory's name and its point
+  // make one row to click, lit under the pointer.
   function label(ctx, taken, items, align = "center") {
-    for (const [text, x, y] of items) {
+    for (const [text, x, y, node] of items) {
       const width = ctx.measureText(text).width, left = align === "center" ? x - width / 2 : x;
       const box = [left - 3, y - 8, left + width + 3, y + 8];
       if (taken.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
       taken.push(box);
+      if (node) {
+        const row = { node, y, box: [x - 20, y - 12, left + width + 8, y + 12] };
+        graph.rows.push(row);
+        if (node === graph.hover) {
+          const ink = ctx.fillStyle;
+          ctx.fillStyle = "rgba(243, 238, 229, .09)";
+          ctx.beginPath();
+          ctx.roundRect(row.box[0], row.box[1], row.box[2] - row.box[0], 24, 12);
+          ctx.fill();
+          ctx.fillStyle = ink;
+        }
+      }
       ctx.fillText(text, x, y);
     }
   }
 
-  // Under the pointer: the nearest point in reach, or, far out, the nearest topic.
+  // Under the pointer: a point right there, else the row of the name it's on, else the nearest point in reach; far
+  // out, the nearest topic.
   function graphAt(px, py) {
     const [w, h] = graphSize(), { cam } = graph, X = (x) => (x - cam.x) * cam.k + w / 2, Y = (y) => (y - cam.y) * cam.k + h / 2;
     if (cam.k < .42) return (graph.discs ?? []).find((disc) => Math.hypot(disc.x - px, disc.y - py) < disc.r + 6) ?? null;
-    let best = null, reach = 12;
+    let best = null, reach = 16;
     for (const node of graph.nodes) {
       if (!graphIn(node)) continue;
       const d = Math.hypot(X(node.x) - px, Y(node.y) - py);
       if (d < reach) [best, reach] = [node, d];
     }
-    return best;
+    if (best && reach < 8) return best;
+    let on = null;
+    for (const row of graph.rows) {
+      const [x0, y0, x1, y1] = row.box;
+      if (px >= x0 && px <= x1 && py >= y0 && py <= y1 && (!on || Math.abs(py - row.y) < Math.abs(py - on.y))) on = row;
+    }
+    return on?.node ?? best;
   }
   function graphPick(node, centre = false) {
     if (!node) return memPick(null);

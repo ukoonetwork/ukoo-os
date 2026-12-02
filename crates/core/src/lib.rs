@@ -8,6 +8,7 @@ pub mod corrections;
 pub mod crisis;
 pub mod face;
 pub mod flourish;
+pub mod guarded;
 pub mod keeping;
 pub mod layout;
 pub mod library;

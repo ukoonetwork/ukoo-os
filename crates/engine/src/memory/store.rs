@@ -626,6 +626,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// A rule kept from Settings, said in no conversation.
+    pub fn add_set_rule(&self, text: &str, at: i64, vector: &[f32]) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO facts (kind, text, evidence, created_at, embedding) VALUES ('preference', ?1, 'Settings', ?2, ?3)",
+            params![text, at, to_blob(vector)],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     /// Recall and the system prompt use only the newest of a chain of updates.
     /// Writes a fact's words again, keeping its vectors: a name spelled right changes too little to move them.
     pub fn set_fact_text(&self, id: i64, text: &str) -> Result<()> {
@@ -692,13 +701,14 @@ impl Store {
     /// The preferences still on at `now`, as the system prompt lists them: a rule told for the day says so.
     pub fn preferences_at(&self, limit: usize, now: i64) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT text, ends_at FROM (SELECT id, text, ends_at FROM facts
+            "SELECT text, ends_at, created_at FROM (SELECT id, text, ends_at, created_at FROM facts
                                         WHERE kind = 'preference' AND replaced_by IS NULL AND (ends_at IS NULL OR ends_at > ?2)
                                         ORDER BY id DESC LIMIT ?1)
              ORDER BY id",
         )?;
         let rows = stmt.query_map(params![limit as i64, now], |r| {
-            let (text, ends): (String, Option<i64>) = (r.get(0)?, r.get(1)?);
+            let (text, ends, from): (String, Option<i64>, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            let text = ukoo_core::contract::named_now(&text, from);
             Ok(if ends.is_some() { format!("Today: {text}") } else { text })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -321,17 +321,17 @@ mod system {
 pub use system::FFMPEG_IN_ARCHIVE;
 use system::{FFMPEG, LLAMA, PDFIUM};
 
-/// UFren 0.1 at Q4_K_M, the file ollama.com serves as `ukoo/ufren:0.1-4b-q4km`: it passed every choice bar
-/// (SMALL-MIND-LORA.md), and llama-server keeps its read-ahead, where Ollama's MLX build lost it under memory pressure
-/// (0 of 10 turns read again, against 17 of 37, 1 Dec).
+/// UFren 0.2 at Q4_K_M, the file ollama.com serves as `ukoo/ufren:0.2-4b`: trained on today's prompt and long talks, it
+/// beat UFren 0.1 on rules, everyday talk, sketches and shows after a miss (UFREN-0.2.md, 2 Dec). As GGUF, llama-server
+/// keeps its read-ahead, where Ollama's MLX build lost it under memory pressure (1 Dec).
 const UFREN: Download = Download {
-    what: "UFren 0.1, the Mind",
+    what: "UFren 0.2, the Mind",
     part: Part::Mind,
-    url: "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:e8ed1b0f0930136c062cccf5dcaa6c18e8a7664be4d8ffa5f353e20bb259fb93",
+    url: "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:ffcedb28a9d2927ed4c483a25b81eee7753e8509924eb6afe5a32e3630b344b6",
     bytes: 2_497_278_944,
-    sha256: "e8ed1b0f0930136c062cccf5dcaa6c18e8a7664be4d8ffa5f353e20bb259fb93",
+    sha256: "ffcedb28a9d2927ed4c483a25b81eee7753e8509924eb6afe5a32e3630b344b6",
     licence: "Apache-2.0",
-    to: "models/minds/ufren-0.1-4b.gguf",
+    to: "models/minds/ufren-0.2-4b.gguf",
     inside: &[],
 };
 
@@ -714,7 +714,7 @@ mod tests {
         let plan = Plan { downloads: vec![parakeet, &UFREN], ..Plan::default() };
         let lines = plan.listing();
         assert_eq!(lines[0], " 652.3 MB  Parakeet TDT 0.6B v2, hearing, from huggingface.co/csukuangfj (CC-BY-4.0)");
-        assert_eq!(lines[1], "  2.50 GB  UFren 0.1, the Mind, from ollama.com/ukoo (Apache-2.0)");
+        assert_eq!(lines[1], "  2.50 GB  UFren 0.2, the Mind, from ollama.com/ukoo (Apache-2.0)");
         assert_eq!(host(EYES.url), "ollama.com");
         assert_eq!(host(EMBEDDINGGEMMA.url), "huggingface.co/ggml-org");
     }

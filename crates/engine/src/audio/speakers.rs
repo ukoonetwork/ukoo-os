@@ -178,6 +178,11 @@ impl Voices {
         self.owner.as_deref()
     }
 
+    /// Whether `voice` is the owner's; none before Fren knows theirs.
+    pub fn is_owners(&self, voice: &[f32]) -> Option<bool> {
+        Some(likeness(voice, self.owner.as_ref()?) >= LIKE)
+    }
+
     /// How like the closest voice Fren knows `voice` is at `now`, in seconds; none before it knows its owner's.
     pub fn likeness(&self, voice: &[f32], now: i64) -> Option<f32> {
         let owner = likeness(voice, self.owner.as_ref()?);

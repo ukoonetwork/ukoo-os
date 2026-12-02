@@ -10,8 +10,10 @@ use crate::body::eyes;
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::words as taught_words;
+use crate::talk::library;
 use crate::talk::lookup;
 use crate::talk::people;
+use crate::talk::sarcasm;
 use crate::talk::screen::Screen;
 
 /// The settings as they are now, for the page.
@@ -26,8 +28,11 @@ pub(super) fn shown(store: &Store) -> Result<ToClient> {
         keep_speech_for,
         kept_speech_bytes: speech::kept(store)?.3,
         voice_guard: store.setting(people::GUARD)?.as_deref() != Some("off"),
+        only_me: people::only_me(store)?,
         look_up_unasked: lookup::unasked(store)?,
         sight: eyes::is_on(store)?,
+        teach_turns_pages: library::turns_pages(store)?,
+        sarcasm: sarcasm::is_on(store, jiff::Timestamp::now().as_second())?,
     })
 }
 
@@ -55,8 +60,10 @@ pub(super) fn set(store: &Store, setting: Setting) -> Result<()> {
         Setting::KeepSpeechFor(KeepFor::Month) => speech::keep_for(store, Keep::Month),
         Setting::KeepSpeechFor(KeepFor::MyVoice) => speech::keep_for(store, Keep::MyVoice),
         Setting::VoiceGuard(on) => store.set_setting(people::GUARD, if on { "on" } else { "off" }),
+        Setting::OnlyMe(on) => store.set_setting(people::ONLY_ME, if on { "on" } else { "off" }),
         Setting::LookUpUnasked(on) => store.set_setting(lookup::UNASKED, if on { "on" } else { "off" }),
         Setting::Sight(on) => eyes::switch(store, on),
+        Setting::TeachTurnsPages(on) => store.set_setting(library::TURNS_PAGES, if on { "on" } else { "off" }),
     }
 }
 
@@ -74,8 +81,11 @@ mod tests {
             keep_speech_for: KeepFor::Month,
             kept_speech_bytes: 0,
             voice_guard: true,
+            only_me: false,
             look_up_unasked: false,
             sight: false,
+            teach_turns_pages: false,
+            sarcasm: false,
         };
         assert_eq!(shown(&store).unwrap(), fresh);
         set(&store, Setting::KeepSpeech(true)).unwrap();
@@ -89,6 +99,8 @@ mod tests {
         speech::forget_all(&store).unwrap();
         set(&store, Setting::VoiceGuard(false)).unwrap();
         set(&store, Setting::LookUpUnasked(true)).unwrap();
+        set(&store, Setting::OnlyMe(true)).unwrap();
+        set(&store, Setting::TeachTurnsPages(true)).unwrap();
         assert_eq!(
             shown(&store).unwrap(),
             ToClient::Settings {
@@ -96,8 +108,11 @@ mod tests {
                 keep_speech_for: KeepFor::MyVoice,
                 kept_speech_bytes: 0,
                 voice_guard: false,
+                only_me: true,
                 look_up_unasked: true,
                 sight: false,
+                teach_turns_pages: true,
+                sarcasm: false,
             }
         );
         set(&store, Setting::KeepSpeechFor(KeepFor::Month)).unwrap();

@@ -38,6 +38,9 @@ pub struct ChatOpts {
 
 // The prompts the Mind's server keeps read, beside the one in use: the oldest goes first past this (LLAMA-CPP.md).
 const CACHE_MIB: u32 = 2048;
+// Tokens: when the history drops its oldest messages, the rest is reused from the cache, shifted, not read again. Every
+// 4th turn read the whole history again (one talk replayed: 5,520 → 2,852 tokens read in 39 turns, slides 0.5–1.2 s → 0.13 s).
+const CACHE_REUSE: u32 = 64;
 // The photo is about 1,100 tokens and the prompt and note 200 more; a smaller context leaves more room beside the Mind.
 pub const SIGHT_CTX: u32 = 2048;
 // memory search reads a whole piece in one pass, so its batch holds the longest it gets.
@@ -75,7 +78,12 @@ pub fn args(kind: Kind, files: &Files, port: u16, key: &str) -> Vec<String> {
     args.extend(["--no-webui", "--no-slots", "--offline"].map(String::from));
     match kind {
         Kind::Talk => {
-            for (flag, value) in [("--cache-ram", CACHE_MIB.to_string()), ("--top-k", "20".into()), ("--top-p", "0.8".into())] {
+            for (flag, value) in [
+                ("--cache-ram", CACHE_MIB.to_string()),
+                ("--cache-reuse", CACHE_REUSE.to_string()),
+                ("--top-k", "20".into()),
+                ("--top-p", "0.8".into()),
+            ] {
                 args.extend([flag.to_string(), value]);
             }
             args.extend(["--min-p", "0", "--repeat-penalty", "1"].map(String::from));
@@ -271,6 +279,7 @@ mod tests {
         assert_eq!(after(&args, "--api-key"), Some("k"));
         assert_eq!(after(&args, "--ctx-size"), Some("4096"), "the context Fren's requests always used");
         assert_eq!(after(&args, "--cache-ram"), Some("2048"));
+        assert_eq!(after(&args, "--cache-reuse"), Some("64"));
         assert_eq!(after(&args, "--sleep-idle-seconds"), Some("1800"));
         assert_eq!((after(&args, "--top-k"), after(&args, "--top-p"), after(&args, "--min-p")), (Some("20"), Some("0.8"), Some("0")));
         for flag in ["--no-webui", "--no-slots", "--offline"] {

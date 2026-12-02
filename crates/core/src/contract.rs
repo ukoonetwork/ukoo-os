@@ -29,6 +29,17 @@ pub const NAME: &str = "Fren";
 pub const CALL: &str = "Hey Fren";
 /// Its names before, which older memories still use.
 pub const FORMER_NAMES: &[&str] = &["Pebble"];
+/// When it became Fren (13 Nov 2026, UTC): memories from before call it by a former name.
+pub const RENAMED_AT: i64 = 1_794_528_000;
+
+/// A memory's `text`, made at `from` in seconds, as the Mind reads it: from before the rename, with its name now. Read
+/// with "Pebble" in them, its memories had it say "Hi, I'm Pebble.". Later ones keep the word: the rover's name.
+pub fn named_now(text: &str, from: i64) -> String {
+    if from >= RENAMED_AT {
+        return text.to_string();
+    }
+    FORMER_NAMES.iter().fold(text.to_string(), |text, former| text.replace(former, NAME))
+}
 /// The Mind the contract is measured on: the evals ask it, and Fren starts on it where UFren isn't installed (the
 /// engine's `mind::pick`).
 pub const MODEL: &str = "qwen3:14b";
@@ -839,6 +850,12 @@ pub fn say_so_far(text: &str) -> Option<(String, bool)> {
 mod tests {
     use super::*;
     use crate::skills::defs::LOOK;
+
+    #[test]
+    fn old_memories_read_with_its_name_now() {
+        assert_eq!(named_now("Amara prefers Pebble to be chatty.", RENAMED_AT - 1), "Amara prefers Fren to be chatty.");
+        assert_eq!(named_now("The rover Pebble needs a wheel.", RENAMED_AT), "The rover Pebble needs a wheel.");
+    }
 
     fn at(day: i8, hour: i8, minute: i8) -> Zoned {
         jiff::civil::date(2026, 11, day).at(hour, minute, 0, 0).to_zoned(jiff::tz::TimeZone::UTC).unwrap()

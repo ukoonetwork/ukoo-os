@@ -107,10 +107,19 @@ pub enum ToClient {
         kept_speech_bytes: u64,
         /// Whether only the owner's voice, or typing, reaches what Fren remembers of them.
         voice_guard: bool,
+        /// Whether Fren answers only the owner's voice and typing.
+        #[serde(default)]
+        only_me: bool,
         /// Whether Fren looks things up on the web without being asked.
         look_up_unasked: bool,
         /// Whether Fren may use the camera, from its next start.
         sight: bool,
+        /// Whether a lesson goes on to the next page without asking first.
+        #[serde(default)]
+        teach_turns_pages: bool,
+        /// Whether Fren keeps a rule to be sarcastic, from Settings or asked for.
+        #[serde(default)]
+        sarcasm: bool,
     },
     /// The words Fren was taught, newest first: the answer to the client's `words`, and sent again when one is learned
     /// or forgotten.
@@ -521,6 +530,10 @@ pub enum FromClient {
     Chatty {
         on: bool,
     },
+    /// Sarcasm switched on or off, as if asked for: `settings` says which it is.
+    Sarcasm {
+        on: bool,
+    },
     /// The documents Fren keeps, for a list: the engine answers with `docs`.
     Docs,
     /// One of them shown again: the engine answers with its card.
@@ -693,8 +706,10 @@ pub enum Setting {
     KeepSpeech(bool),
     KeepSpeechFor(KeepFor),
     VoiceGuard(bool),
+    OnlyMe(bool),
     LookUpUnasked(bool),
     Sight(bool),
+    TeachTurnsPages(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1457,10 +1472,13 @@ mod tests {
                     keep_speech_for: KeepFor::Month,
                     kept_speech_bytes: 133_169_152,
                     voice_guard: true,
+                    only_me: false,
                     look_up_unasked: false,
                     sight: false,
+                    teach_turns_pages: true,
+                    sarcasm: true,
                 },
-                r#"{"type":"settings","keep_speech":true,"keep_speech_for":"month","kept_speech_bytes":133169152,"voice_guard":true,"look_up_unasked":false,"sight":false}"#,
+                r#"{"type":"settings","keep_speech":true,"keep_speech_for":"month","kept_speech_bytes":133169152,"voice_guard":true,"only_me":false,"look_up_unasked":false,"sight":false,"teach_turns_pages":true,"sarcasm":true}"#,
             ),
             (
                 ToClient::Words {
@@ -1737,12 +1755,15 @@ mod tests {
             (r#"{"type":"mic","on":true}"#, FromClient::Mic { on: true }),
             (r#"{"type":"chatty","on":true}"#, FromClient::Chatty { on: true }),
             (r#"{"type":"chatty","on":false}"#, FromClient::Chatty { on: false }),
+            (r#"{"type":"sarcasm","on":true}"#, FromClient::Sarcasm { on: true }),
             (r#"{"type":"settings"}"#, FromClient::Settings),
             (r#"{"type":"set","name":"keep_speech","value":false}"#, FromClient::Set(Setting::KeepSpeech(false))),
             (r#"{"type":"set","name":"keep_speech_for","value":"my_voice"}"#, FromClient::Set(Setting::KeepSpeechFor(KeepFor::MyVoice))),
             (r#"{"type":"set","name":"voice_guard","value":false}"#, FromClient::Set(Setting::VoiceGuard(false))),
+            (r#"{"type":"set","name":"only_me","value":true}"#, FromClient::Set(Setting::OnlyMe(true))),
             (r#"{"type":"set","name":"look_up_unasked","value":true}"#, FromClient::Set(Setting::LookUpUnasked(true))),
             (r#"{"type":"set","name":"sight","value":true}"#, FromClient::Set(Setting::Sight(true))),
+            (r#"{"type":"set","name":"teach_turns_pages","value":true}"#, FromClient::Set(Setting::TeachTurnsPages(true))),
             (r#"{"type":"forget","what":"speech"}"#, FromClient::Forget { what: Forgets::Speech }),
             (r#"{"type":"words"}"#, FromClient::Words),
             (r#"{"type":"forget_word","word":"Zuri"}"#, FromClient::ForgetWord { word: "Zuri".into() }),
