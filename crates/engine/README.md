@@ -35,7 +35,7 @@ UKOO_HOME=~/ukoo-second ./target/release/ukoo talk          # a Ukoo with a fold
 UKOO_TRACE=1 ./target/release/ukoo talk                     # also show speech that never became a turn, and why, and write a line a turn to ~/.ukoo/memory/evals/sessions
 ```
 
-It needs Ollama with UFren (`ufren:0.2-4b`) and `embeddinggemma`, `qwen3-vl:2b-instruct` for sight, and the voice models; `ukoo setup` gets them all. From the repository, `cargo install --path crates/engine` puts `ukoo` on your PATH.
+It needs Ollama with UFren (`ufren:0.3-4b`) and `embeddinggemma`, `qwen3-vl:2b-instruct` for sight, and the voice models; `ukoo setup` gets them all. From the repository, `cargo install --path crates/engine` puts `ukoo` on your PATH.
 
 ## Where things are
 

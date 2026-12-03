@@ -90,12 +90,21 @@ mod tests {
         // SAFETY: this crate's only test that sets the environment, and no other reads UKOO_HOME.
         unsafe { std::env::set_var("UKOO_HOME", &home) };
         let Held::Ours(first) = hold() else { panic!("the first app holds the folder") };
-        match hold() {
-            Held::Theirs(Some(pid)) => assert_eq!(pid, std::process::id() as i32),
-            _ => panic!("a second app finds the first, by its process id"),
+        let Held::Theirs(pid) = hold() else { panic!("a second app finds the first") };
+        // Only unix wakes the first app by its pid; Windows' file locks are mandatory, so there it can't be read.
+        if cfg!(unix) {
+            assert_eq!(pid, Some(std::process::id() as i32));
         }
         drop(first);
-        assert!(matches!(hold(), Held::Ours(_)), "free again once the first has quit");
+        // A process another test is starting can hold a copy of the lock's descriptor until it runs its program.
+        let freed = (0..100).any(|_| {
+            let ours = matches!(hold(), Held::Ours(_));
+            if !ours {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            ours
+        });
+        assert!(freed, "free again once the first has quit");
         fs::remove_dir_all(&home).ok();
     }
 }

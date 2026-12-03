@@ -247,6 +247,115 @@ fn reply(said: String, marks: Option<Marks>) -> Reply {
     Reply { words: words(&said), minimal: minimal(&said), said, marks }
 }
 
+/// Phone calls between strangers on a set topic, from Switchboard: ISIP's hand-corrected transcripts (OpenSLR 5, released
+/// with no restrictions), kept in `~/.ukoo/memory/evals/switchboard`. Twelve of the calls with 60 turns or more, spread
+/// over the corpus.
+const STRANGERS: [&str; 12] = ["2005", "2233", "2371", "2504", "2647", "2773", "2901", "3050", "3237", "3501", "3742", "4024"];
+
+/// Video calls between strangers getting to know each other, from the CANDOR Corpus v1.1 (BetterUp Labs, BetterUp,
+/// Inc., https://huggingface.co/datasets/betterup/candor-tabular): twelve conversations of 100 to 200 turns, written as
+/// plain turns to `~/.ukoo/memory/evals/candor/talks` by ukoo-plans' `bench/candor/talks.py`. Its licence allows
+/// evaluating on it but not sharing any of it, so only these ids are in git, and a conversation in its removals log goes.
+const CANDOR: [&str; 12] = [
+    "0020a0c5-1658-4747-99c1-2839e736b481",
+    "18984e66-990e-4e54-b3f8-921fdbc351ff",
+    "2d7f1113-de9d-4e61-bdbe-38a9bd2a1121",
+    "43a0eb07-4a0c-4766-bdcf-00eb87dfbb5d",
+    "5a296223-a8fc-42bd-adc9-7e9382109c63",
+    "6f46c347-8209-49ab-b800-4269ca8c1697",
+    "850c9bd1-b889-4787-a46f-6c272d6115a6",
+    "9b1390e1-e5fd-4288-8a6c-09d0aaf970e9",
+    "ada6c3c4-8c97-4b37-b1e1-a28706a194d5",
+    "c102ec15-67f6-4b92-8c4e-e7081a42b1f6",
+    "d67ba150-0fbb-4b88-8c7e-5beb4aa1564b",
+    "ed0348dd-f913-4238-89bc-0c63c71892cb",
+];
+
+/// Turns written one to a line as `{"who": …, "said": …}`.
+pub fn written_turns(text: &str) -> Vec<Turn> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|turn| Some(Turn { who: turn["who"].as_str()?.to_string(), said: turn["said"].as_str()?.to_string() }))
+        .filter(|turn| !turn.said.is_empty())
+        .collect()
+}
+
+/// A talk's turns: a Santa Barbara talk by its name, a Switchboard call by its number, or a CANDOR conversation by its id.
+fn talk_turns(talk: &str) -> Vec<Turn> {
+    if CANDOR.contains(&talk) {
+        let folder = std::env::var("UKOO_CANDOR").map(PathBuf::from).unwrap_or_else(|_| crate::memory_folder().join("evals/candor/talks"));
+        let path = folder.join(format!("{talk}.jsonl"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}; ukoo-plans' bench/candor/talks.py writes it", path.display()));
+        return written_turns(&text);
+    }
+    if !STRANGERS.contains(&talk) {
+        return turns(&std::fs::read_to_string(corpus().join(format!("{talk}.cha"))).unwrap());
+    }
+    let folder = std::env::var("UKOO_SWITCHBOARD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| crate::memory_folder().join("evals/switchboard/raw/swb_ms98_transcriptions"))
+        .join(&talk[..2])
+        .join(talk);
+    let side = |side: &str| std::fs::read_to_string(folder.join(format!("sw{talk}{side}-ms98-a-trans.text"))).unwrap();
+    call(&side("A"), &side("B"))
+}
+
+/// A Switchboard call's two sides as plain turns in time order, each side's run of utterances made one turn.
+pub fn call(a: &str, b: &str) -> Vec<Turn> {
+    let mut utterances: Vec<(f64, &str, String)> = Vec::new();
+    for (who, side) in [("A", a), ("B", b)] {
+        for line in side.lines() {
+            let mut fields = line.splitn(4, ' ');
+            let (Some(_), Some(start), Some(_), Some(text)) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
+                continue;
+            };
+            let said = said_on_call(text);
+            if let (Ok(start), false) = (start.parse::<f64>(), said.is_empty()) {
+                utterances.push((start, who, said));
+            }
+        }
+    }
+    utterances.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut turns: Vec<Turn> = Vec::new();
+    for (_, who, said) in utterances {
+        match turns.last_mut() {
+            Some(last) if last.who == who => {
+                last.said.push(' ');
+                last.said.push_str(&said);
+            }
+            _ => turns.push(Turn { who: who.to_string(), said }),
+        }
+    }
+    turns
+}
+
+/// An utterance from a call in plain words: silence and noise left out, a laugh as "(laughs)", a word said laughing as
+/// the word, and a cut-off word's missing letters dropped ("an[y]-" is "an-").
+fn said_on_call(text: &str) -> String {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .filter_map(|token| match token.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+            Some("laughter") => Some("(laughs)".to_string()),
+            Some(marked) => marked.strip_prefix("laughter-").map(str::to_string),
+            None => {
+                let mut word = String::new();
+                let mut inside = false;
+                for c in token.chars() {
+                    match c {
+                        '[' => inside = true,
+                        ']' => inside = false,
+                        _ if inside => {}
+                        c => word.push(c),
+                    }
+                }
+                (!word.is_empty()).then_some(word)
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
 fn corpus() -> PathBuf {
     std::env::var("UKOO_SBCSAE").map(PathBuf::from).unwrap_or_else(|_| crate::memory_folder().join("evals/sbcsae/chat"))
 }
@@ -288,11 +397,12 @@ fn median(mut values: Vec<f64>) -> f64 {
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
 
-/// UKOO_FRIEND_TURNS=<turns a talk, default 30> [UKOO_MIND=…] [UKOO_JUDGE=off] cargo test --release -- --ignored answers_like_real_friends
-/// --nocapture: Fren in the quieter friend's seat in four two-person talks, and both replies marked by a judge that
-/// doesn't know which is which. The results, with the talks' words, stay in ~/.ukoo/memory/evals/results; the first
-/// run also writes ~/.ukoo/memory/evals/friend-labels.json for checking the judge by hand. Stopped, it goes on from
-/// its last point.
+/// UKOO_FRIEND_TURNS=<turns a talk, default 30> [UKOO_FRIEND_TALKS=close|strangers|candor] [UKOO_MIND=…] [UKOO_JUDGE=off]
+/// cargo test --release -- --ignored answers_like_real_friends --nocapture: Fren in the quieter one's seat in the four
+/// two-person talks between friends; or all twelve close talks, twelve Switchboard phone calls between strangers, or
+/// twelve CANDOR video calls between strangers; and both replies marked by a judge that doesn't know which is which.
+/// The results, with the talks' words, stay in ~/.ukoo/memory/evals/results; the first run also writes
+/// ~/.ukoo/memory/evals/friend-labels.json for checking the judge by hand. Stopped, it goes on from its last point.
 #[tokio::test]
 #[ignore]
 async fn answers_like_real_friends() {
@@ -310,7 +420,14 @@ async fn answers_like_real_friends() {
     let evals = crate::memory_folder().join("evals");
     std::fs::create_dir_all(evals.join("results")).unwrap();
     // A stopped eval goes on from its last point, if it was set up the same way.
-    let setup = json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "judging": judging, "turns": most });
+    // The four between friends were the first set; the twelve close talks give three times the points (2 Dec).
+    let talks: &[&str] = match std::env::var("UKOO_FRIEND_TALKS").as_deref() {
+        Ok("close") => &CLOSE,
+        Ok("strangers") => &STRANGERS,
+        Ok("candor") => &CANDOR,
+        _ => &FRIENDS,
+    };
+    let setup = json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "judging": judging, "turns": most, "talks": talks });
     let mut points: Vec<Point> = crate::record::unfinished::<Value>(EVAL)
         .filter(|kept| kept["setup"] == setup)
         .and_then(|kept| serde_json::from_value(kept["points"].clone()).ok())
@@ -318,8 +435,8 @@ async fn answers_like_real_friends() {
     if !points.is_empty() {
         println!("going on from a stopped eval: {} points done", points.len());
     }
-    for talk in FRIENDS {
-        let turns = turns(&std::fs::read_to_string(corpus().join(format!("{talk}.cha"))).unwrap());
+    for &talk in talks {
+        let turns = talk_turns(talk);
         let seat = seat(&turns).unwrap();
         for at in answers(&turns, &seat).into_iter().take(most) {
             if points.iter().any(|point| point.talk == talk && point.turn == at) {
@@ -389,8 +506,7 @@ async fn answers_like_real_friends() {
         std::fs::write(&labels, serde_json::to_string_pretty(&to_label).unwrap()).unwrap();
         println!("\nfor checking the judge: label {} replies in {}", LABELLED, labels.display());
     }
-    let saved =
-        json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "talks": FRIENDS, "labelled": key, "points": points });
+    let saved = json!({ "mind": model, "contract": contract::VERSION, "notes": notes, "talks": talks, "labelled": key, "points": points });
     std::fs::write(&file, serde_json::to_string_pretty(&saved).unwrap()).unwrap();
     crate::record::finished(EVAL);
     println!("saved to {}", file.display());
@@ -507,6 +623,31 @@ mod tests {
 *BEN:\t(..) &{l=Q no way &}l=Q ? \u{15}3000_3600\u{15}\n\
 *BEN:\twhat did you [% laughing] get instead ? \u{15}3600_4200\u{15}\n\
 *ANNA:\t&=tsk xxx ʔuh onions XX . \u{15}4300_4900\u{15}\n";
+
+    #[test]
+    fn written_turns_are_read_and_empty_ones_left_out() {
+        let text = "{\"who\": \"A\", \"said\": \"Hey, how's it going?\"}\n{\"who\": \"B\", \"said\": \"\"}\nnot json\n{\"who\": \"B\", \"said\": \"Good.\"}\n";
+        let said: Vec<(String, String)> = written_turns(text).into_iter().map(|t| (t.who, t.said)).collect();
+        assert_eq!(said, [("A".to_string(), "Hey, how's it going?".to_string()), ("B".to_string(), "Good.".to_string())]);
+    }
+
+    #[test]
+    fn a_call_becomes_plain_turns_in_time_order() {
+        // Written for this test in Switchboard's notation; none of it is the corpus's.
+        let a = "sw9999A-ms98-a-0001 0.000 1.500 [silence]\nsw9999A-ms98-a-0002 1.500 4.000 hi so you have an[y]- pets [noise]\n\
+                 sw9999A-ms98-a-0003 6.000 7.000 [laughter] really\n";
+        let b = "sw9999B-ms98-a-0001 4.100 5.900 yeah a dog [laughter-yeah]\nsw9999B-ms98-a-0002 7.200 8.000 uh-huh\n";
+        let said: Vec<(String, String)> = call(a, b).into_iter().map(|t| (t.who, t.said)).collect();
+        assert_eq!(
+            said,
+            [
+                ("A".to_string(), "hi so you have an- pets".to_string()),
+                ("B".to_string(), "yeah a dog yeah".to_string()),
+                ("A".to_string(), "(laughs) really".to_string()),
+                ("B".to_string(), "uh-huh".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn a_transcript_becomes_plain_turns() {

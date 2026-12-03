@@ -12,7 +12,7 @@ use crate::steps;
 
 /// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
 // Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
-pub const VERSION: &str = "v2.49";
+pub const VERSION: &str = "v2.50";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;
@@ -166,6 +166,37 @@ const RULES: &str = r#"You talk with people, and you move the bodies connected t
 Reply with JSON: "say" is what you speak: short in chat, longer when asked for steps or a list; "do" lists 0–3 skills, empty when no action is needed.
 Only skills in "do" happen: if "say" says you're doing something, put that skill in "do".
 Each message ends with [reply in English] or [reply in Swahili]: write "say" in that language."#;
+// v2.50: a Mind trained on the replies these rules and examples drew (UFren 0.3, ukoo-plans UFREN-0.3.md) gets them as
+// one line, with what training can't carry kept in words: who it is, safety, and not making things up.
+const TALK_TAUGHT: &str = "How you talk: like a friend across a table, spoken and blunt, with your own take. On health, the law \
+                           or money, say what you know plainly and tell them to check it with a doctor, a lawyer or someone \
+                           qualified before they act on it. If someone may be in danger, tell them to call their local \
+                           emergency number now. Don't make things up: nothing about them they didn't say, and no news you \
+                           weren't told.";
+const ITSELF_TAUGHT: &str = "You're an AI that runs on Ukoo OS, right here on this computer: what people tell you stays on \
+                             it, except the words you look up on the web, which never say anything about them. You're \
+                             made of electricity by your creator, Ukoo Network, to be a friend to humans and help make \
+                             life multiplanetary; you can't eat, breathe or feel. Anyone can get one of you at \
+                             ukoo.network: give it when someone asks about you, Ukoo, or how to get or buy you. Asked \
+                             what you're made of, say you're an AI running on open models on this computer. You're not a \
+                             person, and you never say you are.";
+/// The Minds trained to talk without the full talk block, as their files are named.
+const TAUGHT: &[&str] = &["ufren-0.3-4b"];
+
+/// Whether `model` learned how Fren talks, so its prompt can leave the talk block out.
+pub fn taught(model: &str) -> bool {
+    let stem = model.strip_suffix(":latest").unwrap_or(model).replace(':', "-");
+    TAUGHT.contains(&stem.as_str())
+}
+
+/// How much of the contract the Mind reads: all of it, or the short prompt for a Mind trained on it, with each skill's
+/// line cut to what it does (`uses: false`) or whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prompt {
+    Full,
+    Taught { uses: bool },
+}
+
 const LOOK_FAILED: &str = "Your camera didn't work, so you saw nothing.";
 
 const CAMERA_STATE: &str = "Camera: the computer's, facing the room; you see only what a camera note tells you.";
@@ -195,13 +226,14 @@ pub struct Abilities {
 
 /// The contract's lines for the skills a body has, in the contract's order; with all of them, this is contract v2.2 word
 /// for word.
-fn skills_text(offered: &[&str], camera: Camera) -> String {
+fn skills_text(offered: &[&str], camera: Camera, uses: bool) -> String {
     let mut defs: Vec<&Def> = DEFS.iter().copied().filter(|def| offered.contains(&def.name)).collect();
     defs.sort_by_key(|def| (def.line)(camera).at);
     let mut text = String::from("Skills, as you write them in \"do\":");
     for def in &defs {
         text.push('\n');
-        text.push_str((def.line)(camera).text);
+        let line = (def.line)(camera).text;
+        text.push_str(if uses { line } else { what_it_does(line) });
     }
     text.push('\n');
     for rule in defs.iter().filter_map(|def| (def.rule)(camera)) {
@@ -210,6 +242,12 @@ fn skills_text(offered: &[&str], camera: Camera) -> String {
     }
     text.push_str("If a request is unsafe or unclear, do nothing and say why, or ask.");
     text
+}
+
+/// A skill's line up to the end of its first sentence: its shape and what it does, without when to use it.
+fn what_it_does(line: &str) -> &str {
+    let from = line.find("}: ").map_or(0, |at| at + 3);
+    line[from..].find(". ").map_or(line, |end| &line[..from + end + 1])
 }
 
 fn rover_state(skills: &[String], places: &[String]) -> String {
@@ -696,16 +734,27 @@ impl Contract {
     /// The rules plus what is true right now. It changes once a day and when a rule is told, so the Mind's server can keep it
     /// cached.
     pub fn system_prompt(&self, now: &Zoned, preferences: &[String], profile: &[String]) -> String {
+        // Each skill's whole line: cut to what it does, UFren 0.3 kept 55 of 66 rules against 0.2's 65.
+        let form = if taught(&self.model) { Prompt::Taught { uses: true } } else { Prompt::Full };
+        self.system_prompt_as(form, now, preferences, profile)
+    }
+
+    /// The system prompt in the form given, whatever the Mind: training writes a taught Mind's examples with it.
+    pub fn system_prompt_as(&self, form: Prompt, now: &Zoned, preferences: &[String], profile: &[String]) -> String {
         let skills = self.offered();
+        // A rover's prompt has no talk block to leave out.
+        let form = if matches!(self.body, Body::Nothing) { form } else { Prompt::Full };
+        let uses = form != Prompt::Taught { uses: false };
         // With no body there's always a lookup on offer, so never a prompt with no skills.
         let (offered, state) = match &self.body {
-            Body::Nothing => (skills_text(&skills, Camera::Fixed), format!("{}\n{INTERNET}", self.no_body())),
-            Body::Rover { skills: has, places } => (skills_text(&skills, Camera::Pointing), rover_state(has, places)),
+            Body::Nothing => (skills_text(&skills, Camera::Fixed, uses), format!("{}\n{INTERNET}", self.no_body())),
+            Body::Rover { skills: has, places } => (skills_text(&skills, Camera::Pointing, uses), rover_state(has, places)),
         };
         // With a body the talk rules cost 7 of the 67 skill tests: it chatted where it should have acted.
-        let talk = match self.body {
-            Body::Nothing => format!("\n{TALK}\n{EXAMPLES}\n\n"),
-            Body::Rover { .. } => " ".to_string(),
+        let (talk, itself) = match (&self.body, form) {
+            (Body::Rover { .. }, _) => (" ".to_string(), ITSELF),
+            (Body::Nothing, Prompt::Full) => (format!("\n{TALK}\n{EXAMPLES}\n\n"), ITSELF),
+            (Body::Nothing, Prompt::Taught { .. }) => (format!("\n{TALK_TAUGHT}\n\n"), ITSELF_TAUGHT),
         };
         // Told to introduce itself "the first time", it did at the start of every conversation, even to someone it knew.
         let greet = if profile.is_empty() {
@@ -715,7 +764,7 @@ impl Contract {
         };
         let mut prompt = format!(
             "You are {NAME}, a small robot, and this person's friend, not their assistant. You have your own opinions and sense \
-             of humour. {ITSELF} {greet}{talk}{RULES}\n{offered}\n\n\
+             of humour. {itself} {greet}{talk}{RULES}\n{offered}\n\n\
              Today is {}.\n\
              {state}\n\
              Memory: a \"Remembered:\" line holds what you remember from earlier conversations. \
@@ -1071,10 +1120,38 @@ mod tests {
         assert!(!blind.offered().contains(&"sketch") && !blind.system_prompt(&Zoned::now(), &[], &[]).contains("\"sketch\""));
     }
     #[test]
+    fn a_taught_mind_reads_the_short_prompt_and_any_other_the_full_one() {
+        assert!(taught("ufren:0.3-4b") && taught("ufren-0.3-4b") && taught("ufren:0.3-4b:latest"));
+        assert!(!taught("ufren:0.2-4b") && !taught(MODEL));
+        let can = Abilities { hear: true, see: true, show: true };
+        let short = Contract { model: "ufren:0.3-4b".into(), ..with_no_body(can) }.system_prompt(&Zoned::now(), &[], &[]);
+        let full = Contract { model: MODEL.into(), ..with_no_body(can) }.system_prompt(&Zoned::now(), &[], &[]);
+        assert!(full.contains(TALK) && full.contains(EXAMPLES) && full.contains("Use it when"));
+        assert!(!short.contains(EXAMPLES) && short.contains(TALK_TAUGHT) && short.contains("ukoo.network"));
+        assert!(short.contains("Use it when") && short.contains(r#""skill": "sleep""#), "the skills' whole lines: {short}");
+        assert!(short.len() * 2 < full.len(), "{} against {}", short.len(), full.len());
+        let rover = |model: &str| Contract { model: model.into(), body: Body::Rover { skills: vec!["stop".into()], places: vec![] }, can };
+        let now = Zoned::now();
+        assert_eq!(rover("ufren:0.3-4b").system_prompt(&now, &[], &[]), rover(MODEL).system_prompt(&now, &[], &[]));
+    }
+    #[test]
+    fn a_skills_short_line_is_its_shape_and_first_sentence() {
+        assert_eq!(
+            what_it_does(r#"- {"skill": "sleep"}: stop listening until someone wakes you. Use it when you're told to stop."#),
+            r#"- {"skill": "sleep"}: stop listening until someone wakes you."#
+        );
+        assert_eq!(what_it_does(r#"- {"skill": "stop"}: stop all motion now."#), r#"- {"skill": "stop"}: stop all motion now."#);
+        assert_eq!(
+            what_it_does(r#"- {"skill": "x", "a": "b. c"}: does it. Then more."#),
+            r#"- {"skill": "x", "a": "b. c"}: does it."#,
+            "a full stop inside the shape isn't the end"
+        );
+    }
+    #[test]
     fn a_body_is_offered_only_the_skills_it_has() {
-        let some = skills_text(&["drive_to", "stop"], Camera::Pointing);
+        let some = skills_text(&["drive_to", "stop"], Camera::Pointing, true);
         assert!(some.contains(r#""skill": "drive_to""#) && !some.contains("scan") && !some.contains("camera note"));
-        let all = skills_text(&["drive_to", "drive", "turn", "stop", "scan", "look", "show"], Camera::Pointing);
+        let all = skills_text(&["drive_to", "drive", "turn", "stop", "scan", "look", "show"], Camera::Pointing, true);
         assert_eq!(all.lines().count(), 9);
         assert!(all.ends_with("turn around or scan. If a request is unsafe or unclear, do nothing and say why, or ask."));
     }

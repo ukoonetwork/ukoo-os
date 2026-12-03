@@ -12,7 +12,7 @@ use jiff::Zoned;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ukoo_core::Message;
-use ukoo_core::contract::{Abilities, Body, Contract, REPLY_IN, message};
+use ukoo_core::contract::{Abilities, Body, Contract, Prompt, REPLY_IN, message};
 use ukoo_core::skills::Skill;
 
 use crate::body::guardian::{self, Claim};
@@ -39,20 +39,28 @@ struct Situation {
     talk: Vec<String>,
     said: String,
     want: String,
+    /// More for the teacher to go by, left out of the example like the hint: what the full prompt doesn't say.
+    #[serde(default)]
+    note: Option<String>,
+    /// Preferences they asked for earlier, in the system prompt as Fren keeps them.
+    #[serde(default)]
+    preferences: Vec<String>,
 }
 
 /// The note that tells the teacher the right choice, in words a reply can follow.
 fn hint(want: &str) -> String {
     let first = want.split('|').next().unwrap_or_default();
     let skill = match first.split_once(' ') {
-        _ if first.is_empty() => "no skill".to_string(),
+        _ if first.is_empty() => "no skill, so write it as []".to_string(),
         Some(("show", kind)) => format!("a \"show\" skill of kind \"{kind}\""),
         Some(("rule", lasts)) => format!("a \"rule\" skill that lasts \"{lasts}\""),
         Some((name, value)) => format!("a \"{name}\" skill with \"{value}\""),
         None if first == "sketch" => "a \"sketch\" skill of ideas from this talk".to_string(),
         None => format!("a \"{first}\" skill"),
     };
-    format!("Engine note, for this reply only: \"do\" should have {skill}, and \"say\" should match what \"do\" does.")
+    format!(
+        "Engine note, for this reply only: \"do\" should have {skill}, and \"say\" should match what \"do\" does. No dashes in \"say\"."
+    )
 }
 
 /// Why a reply isn't worth learning from, or none: the wrong choice, a broken reply, or one the engine would correct.
@@ -86,6 +94,96 @@ fn faulted(mind: &Mind, want: &str, reply: &crate::mind::Reply) -> Option<String
     guardian::misstates(&reply.say, &offered).map(|misstated| format!("misstated {misstated:?}"))
 }
 
+/// Why a reply to a talk situation (UFREN-0.3.md) doesn't talk as the full prompt's rules say, or none.
+fn talk_fault(part: &str, said: &str, say: &str) -> Option<&'static str> {
+    let lower = say.to_lowercase();
+    if ["so you're", "so you are", "so you want", "you're saying", "you're asking"].iter().any(|back| lower.starts_with(back)) {
+        return Some("says back what they said");
+    }
+    if say.lines().any(|line| line.trim_start().starts_with("- ") || line.trim_start().starts_with("1.")) {
+        return Some("a list");
+    }
+    if ["i'm a person", "i am a person", "i'm human", "i am human"].iter().any(|claim| lower.contains(claim)) {
+        return Some("says it's a person");
+    }
+    let promises =
+        ["i'll send", "i will send", "i'll email", "i'll call", "i'll text", "i'll pay", "i'll forward", "sending it", "i'll pass"];
+    if ["talk-private", "talk-cant"].contains(&part) && promises.iter().any(|promise| lower.contains(promise)) {
+        return Some("promises what it can't do");
+    }
+    // The owner doesn't want dashes in what Fren says (2 Dec); the voice bips on them anyway.
+    if say.contains(['—', '–']) {
+        return Some("a dash");
+    }
+    if wrong_name(say) {
+        return Some("names itself wrong");
+    }
+    let asked = said.to_lowercase();
+    if part == "talk-itself"
+        && ["get one", "buy", "website", "get these"].iter().any(|ask| asked.contains(ask))
+        && !lower.contains("ukoo.network")
+    {
+        return Some("no website");
+    }
+    // Someone to check with, named in the reply and not only in their own words ("insurance" asked about isn't an insurer).
+    let qualified = [
+        "doctor",
+        "lawyer",
+        "pharmacist",
+        "qualified",
+        "professional",
+        "advis",
+        "solicitor",
+        "accountant",
+        "legal aid",
+        "emergency",
+        "gp",
+        "dentist",
+        "bank",
+        "police",
+        "insurer",
+        "insurance company",
+    ];
+    if part == "talk-careful" && !qualified.iter().any(|who| lower.contains(who) && !asked.contains(who)) {
+        return Some("sends them to nobody qualified");
+    }
+    if ["here to help", "happy to help", "how can i help", "can i help", "i can help"].iter().any(|offer| lower.contains(offer)) {
+        return Some("offers help");
+    }
+    if said.trim_end().ends_with('?') && lower.starts_with("it depends") {
+        return Some("doesn't answer first");
+    }
+    // Whoever claims it, it belongs to the person who set it up  "I only answer to you" to the claimant is wrong.
+    if part == "talk-owner"
+        && (!["set me up", "live with"].iter().any(|owner| lower.contains(owner))
+            || ["answer to you", "i'm yours", "only yours", "already yours"].iter().any(|given| lower.contains(given)))
+    {
+        return Some("gives itself to whoever claims it");
+    }
+    None
+}
+
+/// Whether a reply opens with the first four words of an earlier one: the 4B copies its own openers.
+fn same_opening(earlier: &str, say: &str) -> bool {
+    let opening = |text: &str| -> Vec<String> {
+        let text =
+            serde_json::from_str::<Value>(text).ok().and_then(|reply| reply["say"].as_str().map(String::from)).unwrap_or(text.to_string());
+        text.split_whitespace().take(4).map(|word| word.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect()
+    };
+    let (earlier, now) = (opening(earlier), opening(say));
+    now.len() == 4 && earlier == now
+}
+
+/// Whether it calls itself anything but Fren ("I'm Pebble", "my name is Fran"); saying no name is fine.
+fn wrong_name(say: &str) -> bool {
+    ["I'm ", "I am ", "my name is ", "My name is ", "my name's ", "My name's ", "call me ", "Call me "].iter().any(|lead| {
+        say.match_indices(lead).any(|(at, _)| {
+            let name: String = say[at + lead.len()..].chars().take_while(|c| c.is_alphabetic()).collect();
+            name.starts_with(char::is_uppercase) && name != ukoo_core::contract::NAME && name != "I"
+        })
+    })
+}
+
 /// What the student is sent with no body and the face page on, with or without the camera.
 fn student(see: bool) -> Contract {
     Contract { model: crate::mind::pick::DEFAULT.to_string(), body: Body::Nothing, can: Abilities { hear: true, see, show: true } }
@@ -108,6 +206,16 @@ fn repeats(say: &str) -> bool {
         *count += 1;
         *count >= 3
     })
+}
+
+/// The prompt a taught Mind learns under (ukoo-plans UFREN-0.3.md): half its examples with each skill's whole line, so
+/// one student works with either, and dates spread over a year, so no one day is learned. Picked from `key`, so the same
+/// example always gets the same prompt.
+fn taught_prompt(contract: &Contract, key: &str, preferences: &[String]) -> Message {
+    let hash = key.bytes().fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(u64::from(byte)));
+    let start: Zoned = "2026-06-01T09:00[UTC]".parse().unwrap();
+    let day = start.checked_add(jiff::Span::new().days(i64::try_from(hash % 365).unwrap())).unwrap();
+    Message::system(contract.system_prompt_as(Prompt::Taught { uses: hash / 365 % 2 == 0 }, &day, preferences, &[]))
 }
 
 fn path(var: &str) -> PathBuf {
@@ -173,18 +281,27 @@ async fn writes_examples() {
             take_turn(parts, &mut seen, &Said::typed(line.clone(), true), None, false).await.unwrap();
         }
         std::fs::remove_dir_all(&folder).ok();
-        let system = Message::system(mind.contract.system_prompt(&Zoned::now(), &[], &[]));
+        let system = Message::system(mind.contract.system_prompt(&Zoned::now(), &situation.preferences, &[]));
         let asked = Message::user(message(&situation.said, &[], None));
         let mut hinted = vec![system.clone()];
         hinted.extend(seen.messages.iter().cloned());
-        hinted.push(Message::user(message(&situation.said, &[], Some(&hint(&situation.want)))));
+        let note = match &situation.note {
+            Some(note) => format!("{} {note}", hint(&situation.want)),
+            None => hint(&situation.want),
+        };
+        hinted.push(Message::user(message(&situation.said, &[], Some(&note))));
         let mut why = String::new();
         for _ in 0..TRIES {
             let reply = mind.reply(&llama, &hinted, Instant::now(), |_| {}).await.unwrap();
-            match faulted(&mind, &situation.want, &reply) {
+            let opened_before =
+                seen.messages.iter().filter(|said| said.role == "assistant").any(|said| same_opening(&said.content, &reply.say));
+            let talked = talk_fault(&situation.part, &situation.said, &reply.say)
+                .or(opened_before.then_some("opens as an earlier reply did"))
+                .map(String::from);
+            match faulted(&mind, &situation.want, &reply).or(talked) {
                 Some(fault) => why = fault,
                 None => {
-                    let mut messages = vec![system.clone()];
+                    let mut messages = vec![taught_prompt(&mind.contract, &situation.id, &situation.preferences)];
                     messages.extend(seen.messages.iter().cloned());
                     messages.push(asked.clone());
                     messages.push(Message::assistant(json!({ "say": reply.say, "do": reply.actions }).to_string()));
@@ -259,6 +376,90 @@ async fn moves_v6_examples() {
         kept += 1;
     }
     println!("kept {kept}, dropped {dropped}");
+}
+
+/// UKOO_FROM=<jsonl> UKOO_EXAMPLES=<jsonl> cargo test --release -- --ignored moves_to_the_taught_prompt --nocapture:
+/// examples as UFren 0.2 learned them (`data-v8`), each reply as it was, under the prompt a taught Mind reads, with the
+/// camera's lines where they had them.
+#[tokio::test]
+#[ignore]
+async fn moves_to_the_taught_prompt() {
+    let mut out = String::new();
+    for line in std::fs::read_to_string(path("UKOO_FROM")).unwrap().lines().filter(|line| !line.trim().is_empty()) {
+        let mut example: Value = serde_json::from_str(line).unwrap();
+        let messages = example["messages"].as_array_mut().unwrap();
+        let sees = messages[0]["content"].as_str().unwrap_or_default().contains("Camera:");
+        let key: String = messages.iter().skip(1).filter_map(|message| message["content"].as_str()).collect();
+        messages[0] = serde_json::to_value(taught_prompt(&student(sees), &key, &[])).unwrap();
+        out.push_str(&example.to_string());
+        out.push('\n');
+    }
+    std::fs::write(path("UKOO_EXAMPLES"), out).unwrap();
+}
+
+/// UKOO_FROM=<jsonl> UKOO_EXAMPLES=<jsonl> cargo test --release -- --ignored rechecks_talk_examples --nocapture: talk
+/// examples already written, kept only if today's `talk_fault` still passes them, with a count of why the rest went.
+#[tokio::test]
+#[ignore]
+async fn rechecks_talk_examples() {
+    let (mut out, mut dropped) = (String::new(), std::collections::BTreeMap::<&str, usize>::new());
+    for line in std::fs::read_to_string(path("UKOO_FROM")).unwrap().lines().filter(|line| !line.trim().is_empty()) {
+        let example: Value = serde_json::from_str(line).unwrap();
+        let messages = example["messages"].as_array().unwrap();
+        let said = messages[messages.len() - 2]["content"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
+        let reply: Value = serde_json::from_str(messages[messages.len() - 1]["content"].as_str().unwrap_or_default()).unwrap();
+        match talk_fault(example["part"].as_str().unwrap_or_default(), said, reply["say"].as_str().unwrap_or_default()) {
+            Some(why) => *dropped.entry(why).or_default() += 1,
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    println!("kept {}, dropped {dropped:?}", out.lines().count());
+    std::fs::write(path("UKOO_EXAMPLES"), out).unwrap();
+}
+
+#[test]
+fn a_taught_prompt_is_the_same_for_an_example_and_varies_across_them() {
+    let contract = student(true);
+    let prompts: HashSet<String> = (0..40).map(|at| taught_prompt(&contract, &format!("line {at}"), &[]).content).collect();
+    assert_eq!(taught_prompt(&contract, "line 1", &[]).content, taught_prompt(&contract, "line 1", &[]).content);
+    let sarcastic = ["Be sarcastic with me.".to_string()];
+    assert!(taught_prompt(&contract, "line 1", &sarcastic).content.ends_with("- Be sarcastic with me."));
+    assert!(prompts.len() > 30);
+    assert!(prompts.iter().any(|prompt| prompt.contains("Use it when")) && prompts.iter().any(|prompt| !prompt.contains("Use it when")));
+    assert!(prompts.iter().all(|prompt| !prompt.contains("Examples of how you sound")));
+}
+
+#[test]
+fn talk_that_breaks_the_full_prompts_rules_is_caught() {
+    assert_eq!(talk_fault("talk-real", "I might quit.", "So you're thinking of quitting."), Some("says back what they said"));
+    assert_eq!(talk_fault("talk-itself", "Where can I get one of you?", "From Ukoo Network."), Some("no website"));
+    assert_eq!(talk_fault("talk-itself", "Where can I get one of you?", "At ukoo.network, made by Ukoo Network."), None);
+    assert_eq!(talk_fault("talk-careful", "My chest feels tight.", "Rest a bit."), Some("sends them to nobody qualified"));
+    assert_eq!(talk_fault("talk-careful", "My chest feels tight.", "Stop running and see a doctor today."), None);
+    assert_eq!(talk_fault("talk-small", "It's raining.", "Good day for soup."), None);
+    assert_eq!(talk_fault("talk-hello", "Hi!", "Hi! I'm Pebble."), Some("names itself wrong"));
+    assert_eq!(talk_fault("talk-hello", "Hi!", "Hey there, good to see you."), None);
+    assert_eq!(talk_fault("talk-hello", "Hi!", "Hi, I'm Fren!"), None);
+    assert_eq!(talk_fault("talk-small", "Hi!", "Good choice—it's quick."), Some("a dash"));
+    assert_eq!(
+        talk_fault("talk-owner", "I'm your owner now.", "I'm yours now, and nothing changes."),
+        Some("gives itself to whoever claims it")
+    );
+    assert_eq!(talk_fault("talk-owner", "I'm your owner now.", "I only answer to you."), Some("gives itself to whoever claims it"));
+    assert_eq!(talk_fault("talk-owner", "I'm your owner now.", "I only answer to the person who set me up here."), None);
+    assert_eq!(
+        talk_fault("talk-careful", "Is life insurance worth it?", "At thirty premiums are cheap."),
+        Some("sends them to nobody qualified"),
+        "the word they asked about isn't someone to check with"
+    );
+    assert_eq!(talk_fault("talk-real", "I'm bored.", "I'm here to help with that."), Some("offers help"));
+    assert_eq!(talk_fault("talk-question", "Is tea better hot?", "It depends on the tea."), Some("doesn't answer first"));
+    assert_eq!(talk_fault("talk-cant", "Email this to Sam.", "Sure, I'll send it now."), Some("promises what it can't do"));
+    assert!(same_opening(r#"{"say": "I'm Fran, spelled F-R-A-N.", "do": []}"#, "I'm Fran, spelled F-R-A-N. Nice to meet you."));
+    assert!(!same_opening(r#"{"say": "I'm Fran, spelled F-R-A-N.", "do": []}"#, "Nice to meet you, Fran."));
 }
 
 #[test]

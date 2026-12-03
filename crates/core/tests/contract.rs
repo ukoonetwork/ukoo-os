@@ -72,6 +72,14 @@ fn render() -> String {
             section(&mut out, &mut first, format!("{body_name} · {can_name} · schema"), schema);
         }
     }
+    for bits in 0..8 {
+        let (can, can_name) = abilities(bits);
+        let contract = Contract { model: "ufren:0.3-4b".to_string(), body: Body::Nothing, can };
+        for (who, profile, preferences) in &people {
+            let prompt = contract.system_prompt(&now, preferences, profile);
+            section(&mut out, &mut first, format!("no body · {can_name} · {who} · prompt of a taught Mind"), prompt);
+        }
+    }
     let skills = [
         Skill::DriveTo { target: "red_tent".into() },
         Skill::Drive { direction: DriveDirection::Forward, meters: 1.5 },
