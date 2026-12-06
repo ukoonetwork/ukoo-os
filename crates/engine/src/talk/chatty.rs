@@ -9,7 +9,7 @@ use jiff::Zoned;
 use jiff::civil::Date;
 use ukoo_core::Message;
 use ukoo_core::contract;
-use ukoo_core::manners::{asked_in_a_row, asks, minimal, short_in_a_row};
+use ukoo_core::manners::{asked_in_a_row, asks, minimal, short_in_a_row, trails_off};
 use ukoo_core::research::Reading;
 use ukoo_core::skills::Switch;
 
@@ -613,8 +613,10 @@ pub fn is_goodbye(text: &str) -> bool {
     GOODBYES.iter().any(|goodbye| plain.contains(&format!(" {goodbye} ")))
 }
 
-/// The note that goes under their words, if any. Someone telling something at length is kept going, unless they asked
-/// anything in it or Fren's last two lines did only that: "Did you send it? Or you can…" got "Right.". Since v2.19,
+/// The note that goes under their words, if any. Someone telling something at length who stopped part way is kept
+/// going, unless they asked anything in it or Fren's last two lines did only that: "Did you send it? Or you can…" got
+/// "Right.". A whole line told gets no note since v2.51: people answering one took a turn of their own almost every
+/// time, where Fren, told to, only reacted. Since v2.19,
 /// a few words right after a line of Fren's that asked nothing only kept it going, and get no note: friends asked back
 /// after 4 of 13 such lines in the Santa Barbara corpus, and Fren, told to, answered "Nice." with "Nice is a good
 /// start." and a question. Otherwise a reply ends on one specific question, the way the reference speaker keeps a call going: in
@@ -656,7 +658,7 @@ pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static st
     let asked = asked_in_a_row(history);
     let kept_it_going = minimal(said) && asked == 0 && history.last().is_some_and(|m| m.role == "assistant");
     let asks_back = if chatty { asked < 2 } else { asked == 0 && !question };
-    if is_goodbye(said) || kept_it_going || (telling && planning(history, said)) {
+    if is_goodbye(said) || kept_it_going || (telling && (planning(history, said) || !trails_off(said))) {
         None
     } else if telling && short_in_a_row(history) < 2 {
         Some(contract::KEEP_GOING)
@@ -740,8 +742,11 @@ mod tests {
 
     #[test]
     fn keeps_them_going_while_they_tell_something() {
-        let telling = "So we got to the market and the whole place was flooded, stalls floating down the road.";
+        let telling = "So we got to the market and the whole place was flooded, stalls floating down the road, and";
         assert_eq!(note(false, &[], telling), Some(contract::KEEP_GOING));
+        let told = "So we got to the market and the whole place was flooded, stalls floating down the road.";
+        assert_eq!(note(false, &[], told), None, "a whole line gets a turn of its own");
+        assert_eq!(note(true, &[], told), None);
         let asked_twice = replied(&["What made you pick that one over the others?", "And how did your sister take it?"]);
         assert_eq!(note(true, &asked_twice, telling), Some(contract::KEEP_GOING));
         assert_eq!(note(false, &replied(&["Oh no.", "No way."]), telling), Some(contract::ASK_BACK), "its own turn after two");

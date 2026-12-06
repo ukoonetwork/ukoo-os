@@ -108,6 +108,27 @@ pub fn asks(line: &str) -> bool {
     ASKING.iter().any(|asking| spaced.starts_with(&format!(" {asking} "))) || opens_a_question(&rest)
 }
 
+// Last words that leave a line unfinished: "…and the whole place was flooded, and".
+const CARRYING_ON: &[&str] = &["and", "but", "so", "because", "cause", "or", "then", "the", "a", "an"];
+// Before a last "so", words that finish the line with it: "I think so."
+const SO_FINISHES: &[&str] = &["think", "hope", "guess", "suppose", "believe"];
+
+/// Whether a line stops part way, on "and", "but", "so" or the like, or trailing off: they've more to tell. In real
+/// talk a whole line gets a turn of the other's own far more often than a bare "Yeah.".
+pub fn trails_off(line: &str) -> bool {
+    let line = line.replace("(laughs)", "");
+    let line = line.trim_end();
+    if line.ends_with(['-', '\u{2014}', '\u{2026}']) || line.ends_with("...") {
+        return true;
+    }
+    let words = text::words(line);
+    match words.as_slice() {
+        [.., before, last] if last.lower == "so" => !SO_FINISHES.contains(&before.lower.as_str()),
+        [.., last] => CARRYING_ON.contains(&last.lower.as_str()),
+        [] => false,
+    }
+}
+
 /// Whether the words open the way a question does, whatever they end on.
 fn opens_a_question(words: &[&str]) -> bool {
     let (Some(first), Some(second)) = (words.first(), words.get(1)) else { return false };
@@ -826,6 +847,18 @@ mod tests {
         assert_eq!(said_in(&messages), ["Hey.", "What's up?"]);
         assert_eq!(said_last(&[messages.as_slice(), &[Message::user("ok".into())]].concat()), "Hey. What's up?");
         assert_eq!(said_last(&[Message::user("hi".into())]), "");
+    }
+
+    #[test]
+    fn a_line_stopped_part_way_trails_off() {
+        assert!(trails_off("So we got to the market and the whole place was flooded, and"));
+        assert!(trails_off("it was interrupted by the whole COVID crisis. So,"));
+        assert!(trails_off("and then my cousin turned up with the..."));
+        assert!(trails_off("we drove all night and- (laughs)"));
+        assert!(trails_off("i couldn't talk at all but"), "speech written with no marks");
+        assert!(!trails_off("So we got to the market and the whole place was flooded, stalls floating down the road."));
+        assert!(!trails_off("I'd go back next year, I think so."));
+        assert!(!trails_off(""));
     }
 
     #[test]
