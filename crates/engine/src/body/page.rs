@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use ukoo_protocol::{Face, Forgets, FromClient, Pane, Setting, Shows, ToClient, VERSION};
+use ukoo_protocol::{Face, Forgets, FromClient, OldMind, Pane, Setting, Shows, ToClient, VERSION};
 
 use crate::body::rover::Brake;
 use crate::memory::library::MOST_UPLOAD;
@@ -145,6 +145,14 @@ pub enum FromPage {
     OpenSettings(Pane),
     /// Setup's: the person is through its screens.
     Finish,
+    /// The newer Mind offered, downloaded.
+    GetMind(String),
+    /// A Mind to think with from now on, and what becomes of the one in charge until now.
+    UseMind {
+        file: String,
+        old: OldMind,
+    },
+    DeleteMind(String),
 }
 
 #[derive(Clone)]
@@ -189,6 +197,10 @@ pub fn token() -> String {
     vault::hex(&bytes)
 }
 
+fn offers_a_mind(event: &ToClient) -> bool {
+    matches!(event, ToClient::MindNew { .. } | ToClient::MindDownload { .. } | ToClient::MindReady { .. })
+}
+
 #[derive(Default)]
 struct Replay {
     log: Vec<ToClient>,
@@ -228,6 +240,11 @@ impl Replay {
             }
             ToClient::Downloading { .. } | ToClient::SetupTrouble { .. } => {
                 self.latest.retain(|kept| !matches!(kept, ToClient::Downloading { .. } | ToClient::SetupTrouble { .. }));
+                self.latest.push(event.clone());
+            }
+            // The newer Mind's offer as it last stood, until a Mind is picked.
+            ToClient::MindNew { .. } | ToClient::MindDownload { .. } | ToClient::MindReady { .. } => {
+                self.latest.retain(|kept| !offers_a_mind(kept));
                 self.latest.push(event.clone());
             }
             ToClient::Said { .. } | ToClient::Meant { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
@@ -342,6 +359,11 @@ impl Page {
         let text = json(&event);
         self.replay.lock().unwrap().keep(&event);
         self.events.send(text).ok();
+    }
+
+    /// A Mind was picked: a page opened from now on isn't offered the newer one.
+    pub fn forget_mind_offer(&self) {
+        self.replay.lock().unwrap().latest.retain(|kept| !offers_a_mind(kept));
     }
 
     /// What the page is sent from here on, as an open page reads it.
@@ -580,6 +602,9 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Forget { what: Forgets::Speech } => FromPage::ForgetSpeech,
                         FromClient::Words => FromPage::Words,
                         FromClient::ForgetWord { word } => FromPage::ForgetWord(word),
+                        FromClient::GetMind { file } => FromPage::GetMind(file),
+                        FromClient::UseMind { file, old } => FromPage::UseMind { file, old },
+                        FromClient::DeleteMind { file } => FromPage::DeleteMind(file),
                         FromClient::Library
                         | FromClient::Add { .. }
                         | FromClient::OpenBook { .. }
@@ -770,6 +795,9 @@ mod tests {
             ToClient::SetupTrouble { .. } => "setup_trouble",
             ToClient::Heard { .. } => "heard",
             ToClient::Welcome { .. } => "welcome",
+            ToClient::MindNew { .. } => "mind_new",
+            ToClient::MindDownload { .. } => "mind_download",
+            ToClient::MindReady { .. } => "mind_ready",
         }
     }
 
@@ -784,6 +812,7 @@ mod tests {
             voice: String::new(),
             voiced: false,
             minds: Vec::new(),
+            mind_files: Vec::new(),
             speed: None,
             volume: None,
             voices: Vec::new(),
@@ -863,6 +892,9 @@ mod tests {
             ToClient::SetupTrouble { text: String::new(), retry_ms: None },
             ToClient::Heard { level: 0.0, microphone: String::new(), silent: false },
             ToClient::Welcome { name: None, keeps_speech: false },
+            ToClient::MindNew { name: String::new(), file: String::new(), bytes: 0, using: String::new() },
+            ToClient::MindDownload { file: String::new(), percent: 0 },
+            ToClient::MindReady { file: String::new() },
         ];
         for event in &every {
             let kind = kind(event);

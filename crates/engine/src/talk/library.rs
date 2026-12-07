@@ -8,8 +8,8 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use ukoo_core::library::asks::{self, Filing, Leave, Move, Study as Asked};
-use ukoo_core::library::teach::{self, How};
+use ukoo_core::library::asks::{self, Filing, Leave, Move, Study as Asked, Summed};
+use ukoo_core::library::teach::{self, How, Unit};
 use ukoo_core::library::{Kind, pdf};
 use ukoo_protocol::{Card, Cite, FromClient, Missed, Mode, Shows, ToClient};
 
@@ -26,6 +26,15 @@ use crate::talk::screen::Screen;
 // A spoken explanation is at most five sentences.
 const EXPLAIN_TOKENS: i32 = 320;
 const ITEM_TOKENS: i32 = 300;
+const SUMMARY_TOKENS: i32 = 700;
+// A summary's ask fits the Mind's 4,096-token context: up to 10,000 characters of pages (about 2,500 tokens), or 1,800
+// words of notes on them, with room for the answer.
+const MOST_SUMMED: usize = 10_000;
+const MOST_NOTES: usize = 1_800;
+// At about 10 s an ask, the most chunks summed up for one ask: some 60 pages, a few minutes.
+const MOST_CHUNKS: usize = 20;
+// A web page is cut into parts this long, at its lines, to go into chunks like a document's pages.
+const PART_CHARS: usize = 2_000;
 // A quiz has this many questions and cards this many cards.
 const QUESTIONS: usize = 5;
 const CARDS: usize = 8;
@@ -147,6 +156,7 @@ pub(super) fn saved_leaf(store: &Store, saved: &Saved) -> Option<Leaf> {
 /// Opens `book` on the face page at `page`, or where it was left: the document, then the page. `on_page` when the page
 /// opened it; otherwise the page is told Fren did, so its reader shows it.
 fn open(parts: Parts<'_>, seen: &mut Seen, book: &Book, page: Option<usize>, on_page: bool) -> Result<()> {
+    seen.page = None;
     let page = page.unwrap_or(book.place.page).clamp(1, book.pages.max(1));
     let desk = desk_for(seen, book, on_page);
     if desk.page != page {
@@ -393,6 +403,110 @@ async fn explain(parts: Parts<'_>, asking: &Asking<'_>, ahead: Option<(Leaf, Joi
     format!("Here's what the page says. {words}")
 }
 
+/// A summary of what was asked for: the web page read aloud last, unless they name the open document's pages, or else
+/// the document's pages.
+async fn summarise(parts: Parts<'_>, seen: &Seen, summed: Summed) -> Result<String> {
+    if let Some(page) = seen.page.as_ref().filter(|_| seen.desk.is_none() || !matches!(summed, Summed::Pages(..))) {
+        let chunks = teach::chunked(&teach::parts_of(&page.words, PART_CHARS), MOST_SUMMED, MOST_CHUNKS);
+        if chunks.len() > 1 {
+            say_line(parts, "That's a long page, so give me a minute to go through it.", false);
+        }
+        let size = teach::summary_size(teach::pages_long(&page.words));
+        let said = sum_all(parts, &page.title, Unit::Part, &chunks, &size).await;
+        return Ok(said.unwrap_or_else(|| "I couldn't sum up that page just now.".to_string()));
+    }
+    let Some(desk) = seen.desk.as_ref() else { return Ok("Open a document first.".to_string()) };
+    let Some(book) = parts.store.book(desk.book)? else { return Ok(NO_BOOK.to_string()) };
+    let last = book.pages.max(1);
+    let (from, to) = match summed {
+        Summed::Here => (desk.page, desk.page),
+        Summed::Whole => (1, last),
+        Summed::Pages(from, to) => (from.clamp(1, last), to.clamp(1, last)),
+    };
+    let kept = parts.store.book_pages(book.id, from, to)?;
+    let pages: Vec<(usize, String)> = (from..=to)
+        .map(|page| {
+            let words: Vec<&str> =
+                kept.iter().filter(|part| part.page == page && part.kind == Kind::Text).map(|part| part.words.as_str()).collect();
+            (page, words.join("\n"))
+        })
+        .collect();
+    let chunks = teach::chunked(&pages, MOST_SUMMED, MOST_CHUNKS);
+    let Some(upto) = chunks.last().map(|chunk| chunk.to) else {
+        return Ok(format!("There are no words on {} to sum up.", Unit::Page.named(from, to)));
+    };
+    if chunks.len() > 1 {
+        say_line(parts, &format!("That's {}, so give me a minute to go through it.", Unit::Page.named(from, upto)), false);
+    }
+    let said = sum_all(parts, &book.title, Unit::Page, &chunks, &teach::summary_size(upto - from + 1)).await;
+    Ok(match said {
+        Some(said) if upto < to => format!(
+            "That's more than I can take in at once, so here's {}. {said} Ask me to sum up {} for the rest.",
+            Unit::Page.named(from, upto),
+            Unit::Page.named(upto + 1, to)
+        ),
+        Some(said) => said,
+        None => format!("I couldn't sum up {} just now.", Unit::Page.named(from, upto)),
+    })
+}
+
+/// A summary of `chunks`, in order. One is summed up at once; more are summed up one at a time into notes, and the
+/// notes summed up again until they fit one ask.
+async fn sum_all(parts: Parts<'_>, title: &str, unit: Unit, chunks: &[teach::Chunk], size: &teach::Size) -> Option<String> {
+    let all: String = chunks.iter().map(|chunk| chunk.words.as_str()).collect::<Vec<_>>().join("\n");
+    let (first, last) = (chunks.first()?.from, chunks.last()?.to);
+    if let [only] = chunks {
+        return sum_up(parts, title, unit, only, false, size, &all).await;
+    }
+    let note = teach::summary_size(1);
+    let mut notes = Vec::new();
+    for chunk in chunks {
+        if let Some(words) = sum_up(parts, title, unit, chunk, false, &note, &all).await {
+            notes.push(teach::Chunk { words, ..chunk.clone() });
+        }
+    }
+    while notes.len() > 1 && notes.iter().map(|note| note.words.split_whitespace().count()).sum::<usize>() > MOST_NOTES {
+        let mut fewer = Vec::new();
+        for run in teach::batched(&notes, MOST_NOTES) {
+            let together = teach::Chunk { from: run[0].from, to: run[run.len() - 1].to, words: teach::notes_text(&run, unit) };
+            if let Some(words) = sum_up(parts, title, unit, &together, true, &note, &all).await {
+                fewer.push(teach::Chunk { words, ..together });
+            }
+        }
+        notes = fewer;
+    }
+    if notes.is_empty() {
+        return None;
+    }
+    let together = teach::Chunk { from: first, to: last, words: teach::notes_text(&notes, unit) };
+    sum_up(parts, title, unit, &together, true, size, &all).await
+}
+
+/// One ask for a summary of `chunk`, pages or notes on them, asked once more if the check drops it. Its numbers are
+/// checked against `pages`, the words of every page summed up.
+async fn sum_up(
+    parts: Parts<'_>,
+    title: &str,
+    unit: Unit,
+    chunk: &teach::Chunk,
+    of_notes: bool,
+    size: &teach::Size,
+    pages: &str,
+) -> Option<String> {
+    for _ in 0..2 {
+        let messages = teach::summary(title, unit, (chunk.from, chunk.to), &chunk.words, of_notes, size);
+        match write(parts, messages, SUMMARY_TOKENS, teach::say_schema()).await {
+            Ok(Ok(written)) => match teach::checked_summary(&written, pages, size.most) {
+                Ok(said) => return Some(said),
+                Err(why) => parts.screen.note(&format!("A summary was dropped: {why:?}")),
+            },
+            Ok(Err(e)) => parts.screen.note(&format!("Couldn't write a summary: {e:#}")),
+            Err(_) => {}
+        }
+    }
+    None
+}
+
 /// What the face page asks of the Library; an event when it starts a reading. `reading` is the document being read aloud
 /// or taught, if one is.
 pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromClient, reading: Option<i64>) -> Result<Option<Source>> {
@@ -606,6 +720,11 @@ pub(super) async fn asked(parts: Parts<'_>, seen: &mut Seen, said: &str) -> Resu
                 None => Ok(None),
             };
         }
+    }
+    if (seen.desk.is_some() || seen.page.is_some())
+        && let Some(summed) = asks::summarises(said)
+    {
+        return line(summarise(parts, seen, summed).await?);
     }
     if asks::adds_a_file(said) {
         return line(ADD_HOW.to_string());

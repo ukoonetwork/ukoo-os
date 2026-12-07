@@ -29,7 +29,9 @@ use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::memory::words as taught_words;
 use crate::mind::Mind;
-use crate::mind::llama::{Client, same};
+use crate::mind::llama::{Client, same, stem};
+use crate::mind::pick;
+use crate::setup::minds;
 use crate::setup::plan::With;
 use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
 use crate::talk::library;
@@ -113,7 +115,7 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     store.end_if_silent(Timestamp::now().as_second())?;
     let waiting = store.unsummarized()?.len();
     let profile = waiting == 0 && store.setting(upkeep::PROFILE)?.is_none() && store.counts()?.1 > 0;
-    let model = args.mind.clone();
+    let model = starting_mind(args, store, llama)?;
     let cold = !llama.loaded().iter().any(|(name, _)| same(name, &model));
     let loading = Loading::begin(&screen, Starting::new(&past(store), voice, (waiting + usize::from(profile)) as u32, cold), launch);
     // Fren is offered the skills of whatever body answers, and none when nothing does.
@@ -169,6 +171,7 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     let mut status = Status {
         mind: mind.contract.model.clone(),
         minds: Vec::new(),
+        mind_files: Vec::new(),
         body: found.trim_start_matches("Body: ").to_string(),
         voice: match (&audio.mouth, &audio.ears, voice) {
             (Some(_), Some(_), _) => "Kokoro speaks, Parakeet hears".to_string(),
@@ -224,7 +227,11 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
         }
     }
     status.minds = llama.minds();
+    status.mind_files = minds::here(&crate::ukoo_folder());
     status.show(&screen, store)?;
+    if let Some(offer) = minds::offer(&crate::ukoo_folder(), &mind.contract.model) {
+        screen.to_page(offer);
+    }
     let voices = audio.voices(store, &screen).await?;
     loading.finish(&screen, store)?;
     let trace = Trace::start(db, std::env::var_os("UKOO_TRACE").is_some());
@@ -439,4 +446,18 @@ fn past(store: &Store) -> Starts {
 
 fn millis(took: Duration) -> u64 {
     took.as_millis() as u64
+}
+
+/// The Mind Fren starts with: one asked for by name, or else the one picked in Settings, the newest, or the newest here
+/// while an update's new Mind isn't downloaded.
+fn starting_mind(args: &Args, store: &Store, llama: &Client) -> Result<String> {
+    if args.mind != pick::DEFAULT {
+        return Ok(args.mind.clone());
+    }
+    let here = llama.minds();
+    let files: Vec<String> = here.iter().map(|name| stem(name)).collect();
+    let picked = store.setting(minds::PICKED)?;
+    Ok(minds::starting(picked.as_deref(), &minds::newest(), &files)
+        .and_then(|file| here.iter().find(|name| same(name, &file)).cloned())
+        .unwrap_or_else(|| args.mind.clone()))
 }

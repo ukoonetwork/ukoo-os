@@ -1,14 +1,19 @@
-//! Updates, in release builds only: `tauri.release.json` gives them the address to look at. A newer release, signed
-//! for its version by the key in tauri.conf.json, waits on disk until Restart to update or the next start.
+//! Updates, in release builds only: `tauri.release.json` gives them the address to look at. Ukoo looks once a day, a
+//! small file; a newer release is fetched only on Download, or by itself when Settings says so, since some connections
+//! are paid by the megabyte. Signed for its version by the key in tauri.conf.json, it waits on disk until Restart to
+//! update or the next start.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use serde::Serialize;
+use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Webview, Wry};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 use crate::Shell;
@@ -17,20 +22,51 @@ use crate::Shell;
 const FIRST_LOOK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const RESTART: &str = "restart-to-update";
+pub const DOWNLOAD: &str = "download-update";
 /// The waiting release as the releases page described it, and its package.
 const RELEASE: &str = "release.json";
 const PACKAGE: &str = "package";
+/// In the app's config folder: whether updates download by themselves.
+const SETTINGS: &str = "updates.json";
+/// In the app's cache, beside the update folder: the version an update was put in as, so the new app can say so once.
+const PUT_IN: &str = "updated.json";
 
 #[derive(Default)]
 pub struct Updates {
     /// Held while the waiting update is written or taken, so it's never read half written.
     held: Mutex<()>,
     menu: OnceLock<Menu<Wry>>,
+    offer: Mutex<Option<Offer>>,
+    /// The newer release last found, for Download to fetch.
+    found: Mutex<Option<Update>>,
+    fetching: AtomicBool,
 }
 
-/// Looks a minute after start and then once a day, and offers what it fetches in `menu`.
+/// What the page and the menu show of an update.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Offer {
+    version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    state: Stage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    percent: Option<u8>,
+    auto: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Available,
+    Downloading,
+    Ready,
+    Installed,
+}
+
+/// Looks a minute after start and then once a day, and offers what it finds in `menu` and on the page.
 pub async fn watch(app: AppHandle, menu: Menu<Wry>) {
     app.state::<Updates>().menu.set(menu).ok();
+    say_put_in(&app);
     let updater = match updater(&app) {
         Ok(Some(updater)) if replaceable() => updater,
         Ok(Some(_)) => {
@@ -45,10 +81,8 @@ pub async fn watch(app: AppHandle, menu: Menu<Wry>) {
     };
     tokio::time::sleep(FIRST_LOOK).await;
     loop {
-        match look(&app, &updater).await {
-            Ok(true) => offer(&app),
-            Ok(false) => {}
-            Err(e) => eprintln!("Ukoo: looking for an update: {e:#}"),
+        if let Err(e) = look(&app, &updater).await {
+            eprintln!("Ukoo: looking for an update: {e:#}");
         }
         tokio::time::sleep(EVERY).await;
     }
@@ -70,8 +104,8 @@ pub fn put_in_waiting(app: &AppHandle) -> bool {
     })
 }
 
-/// Restart to update, from the menu.
-pub fn restart_to_update(app: &AppHandle) {
+/// Restart to update, from the menu or the page.
+pub fn restart(app: &AppHandle) {
     let app = app.clone();
     // Off the main thread: unpacking takes a moment, and on Windows Fren stops first.
     tauri::async_runtime::spawn_blocking(move || {
@@ -81,7 +115,7 @@ pub fn restart_to_update(app: &AppHandle) {
             .and_then(|(update, package)| put_in(&app, &update, &package));
         if let Err(e) = done {
             eprintln!("Ukoo: the update didn't go in: {e:#}");
-            withdraw(&app);
+            set(&app, None);
         }
     });
 }
@@ -115,15 +149,66 @@ fn replaceable() -> bool {
     true
 }
 
-/// Whether a release newer than this Ukoo is waiting, fetched first when it's a new one.
-async fn look(app: &AppHandle, updater: &Updater) -> Result<bool> {
-    let Some(update) = updater.check().await? else { return Ok(false) };
-    let folder = folder(app)?;
-    if waiting_version(&folder).as_deref() != Some(update.version.as_str()) {
-        let package = update.download(|_, _| {}, || {}).await?;
-        keep(app, &folder, &update, &package)?;
+/// Looks for a release newer than this Ukoo: one already fetched is ready, and a new one is fetched only when
+/// updates download by themselves.
+async fn look(app: &AppHandle, updater: &Updater) -> Result<()> {
+    let Some(update) = updater.check().await? else { return Ok(()) };
+    let offer = Offer { version: update.version.clone(), size: size_of(&update), state: Stage::Available, percent: None, auto: auto(app) };
+    if waiting_version(&folder(app)?).as_deref() == Some(update.version.as_str()) {
+        set(app, Some(Offer { state: Stage::Ready, ..offer }));
+        return Ok(());
     }
-    Ok(true)
+    *app.state::<Updates>().found.lock().unwrap() = Some(update);
+    let busy = app.state::<Updates>().fetching.load(Ordering::SeqCst);
+    if !busy {
+        set(app, Some(offer.clone()));
+    }
+    if offer.auto && !busy {
+        fetch(app.clone()).await;
+    }
+    Ok(())
+}
+
+/// The package's size, which `cargo xtask release` writes beside each platform's address; none from an older feed.
+fn size_of(update: &Update) -> Option<u64> {
+    update.raw_json["platforms"].as_object()?.iter().find(|(target, _)| target.starts_with(&update.target))?.1["size"].as_u64()
+}
+
+/// Fetches the release last found, saying how far it's got, and offers Restart once it's whole.
+async fn fetch(app: AppHandle) {
+    let updates = app.state::<Updates>();
+    let Some(update) = updates.found.lock().unwrap().clone() else { return };
+    if updates.fetching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let offer =
+        Offer { version: update.version.clone(), size: size_of(&update), state: Stage::Downloading, percent: Some(0), auto: auto(&app) };
+    set(&app, Some(offer.clone()));
+    let (mut got, mut shown) = (0u64, 0u8);
+    let fetched = update
+        .download(
+            |chunk, length| {
+                got += chunk as u64;
+                let Some(whole) = length.or(offer.size).filter(|whole| *whole > 0) else { return };
+                let percent = (got * 100 / whole).min(99) as u8;
+                if percent != shown {
+                    shown = percent;
+                    set(&app, Some(Offer { percent: Some(percent), ..offer.clone() }));
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|package| keep(&app, &folder(&app)?, &update, &package));
+    updates.fetching.store(false, Ordering::SeqCst);
+    match fetched {
+        Ok(()) => set(&app, Some(Offer { state: Stage::Ready, percent: None, auto: auto(&app), ..offer })),
+        Err(e) => {
+            eprintln!("Ukoo: fetching the update: {e:#}");
+            set(&app, Some(Offer { state: Stage::Available, percent: None, auto: auto(&app), ..offer }));
+        }
+    }
 }
 
 /// Where an update waits: the app's own cache, since an update is the app's, not one person's Ukoo folder's.
@@ -168,6 +253,9 @@ fn take(app: &AppHandle, updater: &Updater) -> Result<Option<(Update, Vec<u8>)>>
 
 /// Puts `update` in and starts Ukoo again on it. On Windows its installer does both, and the app ends as it starts.
 fn put_in(app: &AppHandle, update: &Update, package: &[u8]) -> Result<()> {
+    if let Ok(cache) = app.path().app_cache_dir() {
+        fs::write(cache.join(PUT_IN), json!({ "version": update.version }).to_string()).ok();
+    }
     update.install(package)?;
     reopen(app)?;
     app.exit(0);
@@ -210,28 +298,137 @@ fn reopen(app: &AppHandle) -> Result<()> {
     app.restart()
 }
 
-/// Offers Restart to update in the menu, after Open Ukoo.
-fn offer(app: &AppHandle) {
+/// Once after an update went in: the page says what Ukoo was updated to.
+fn say_put_in(app: &AppHandle) {
+    let Ok(file) = app.path().app_cache_dir().map(|cache| cache.join(PUT_IN)) else { return };
+    let Ok(put_in) = fs::read(&file) else { return };
+    fs::remove_file(&file).ok();
+    let version = serde_json::from_slice::<Value>(&put_in).ok().and_then(|put_in| Some(put_in["version"].as_str()?.to_string()));
+    if version.as_deref() == Some(app.package_info().version.to_string().as_str()) {
+        let offer = Offer { version: version.unwrap_or_default(), size: None, state: Stage::Installed, percent: None, auto: auto(app) };
+        *app.state::<Updates>().offer.lock().unwrap() = Some(offer);
+    }
+}
+
+/// Whether updates download by themselves: off unless Settings turned it on.
+fn auto(app: &AppHandle) -> bool {
+    let Ok(folder) = app.path().app_config_dir() else { return false };
+    fs::read(folder.join(SETTINGS))
+        .ok()
+        .and_then(|kept| serde_json::from_slice::<Value>(&kept).ok())
+        .is_some_and(|kept| kept["auto"] == true)
+}
+
+fn set_auto(app: &AppHandle, on: bool) -> Result<()> {
+    let folder = app.path().app_config_dir()?;
+    fs::create_dir_all(&folder)?;
+    write_whole(&folder.join(SETTINGS), json!({ "auto": on }).to_string().as_bytes())
+}
+
+/// What there is to say about an update now, as the page reads it: only whether updates download by themselves when
+/// there's none.
+fn said(app: &AppHandle) -> Value {
+    app.state::<Updates>().offer.lock().unwrap().as_ref().map_or_else(|| json!({ "auto": auto(app) }), |offer| json!(offer))
+}
+
+/// Keeps `offer`, tells the page, and puts the menu's line for it after Open Ukoo: Download, how far, or Restart.
+fn set(app: &AppHandle, offer: Option<Offer>) {
     let updates = app.state::<Updates>();
+    *updates.offer.lock().unwrap() = offer.clone();
+    app.emit("update", said(app)).ok();
     let Some(menu) = updates.menu.get() else { return };
-    if menu.get(RESTART).is_some() {
+    let (id, text, enabled) = match &offer {
+        Some(Offer { state: Stage::Available, size, .. }) => {
+            (DOWNLOAD, size.map_or("Download update".to_string(), |size| format!("Download update ({})", megabytes(size))), true)
+        }
+        Some(Offer { state: Stage::Downloading, percent, .. }) => {
+            (DOWNLOAD, format!("Downloading update, {}%", percent.unwrap_or(0)), false)
+        }
+        Some(Offer { state: Stage::Ready, .. }) => (RESTART, "Restart to update".to_string(), true),
+        _ => ("", String::new(), false),
+    };
+    for other in [DOWNLOAD, RESTART].into_iter().filter(|other| *other != id) {
+        if let Some(item) = menu.get(other) {
+            menu.remove(&item).ok();
+        }
+    }
+    if id.is_empty() {
         return;
     }
-    let added = MenuItem::with_id(app, RESTART, "Restart to update", true, None::<&str>).and_then(|item| {
+    if let Some(item) = menu.get(id).and_then(|item| item.as_menuitem().cloned()) {
+        item.set_text(&text).ok();
+        item.set_enabled(enabled).ok();
+        return;
+    }
+    let added = MenuItem::with_id(app, id, &text, enabled, None::<&str>).and_then(|item| {
         let at = menu.items()?.iter().position(|item| item.id().as_ref() == "open").map_or(0, |open| open + 1);
         menu.insert(&item, at)
     });
     if let Err(e) = added {
-        eprintln!("Ukoo: no Restart to update in the menu: {e}");
+        eprintln!("Ukoo: no update line in the menu: {e}");
     }
 }
 
-fn withdraw(app: &AppHandle) {
+/// "44 MB", as the menu and the page say it.
+fn megabytes(bytes: u64) -> String {
+    format!("{} MB", (bytes + 500_000) / 1_000_000)
+}
+
+/// Download update, from the menu.
+pub fn download(app: &AppHandle) {
+    tauri::async_runtime::spawn(fetch(app.clone()));
+}
+
+/// The page asks what there is to say about an update. "Updated to" is said once.
+#[tauri::command]
+pub fn update(app: AppHandle, webview: Webview) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    let now = said(&app);
     let updates = app.state::<Updates>();
-    let Some(menu) = updates.menu.get() else { return };
-    if let Some(item) = menu.get(RESTART) {
-        menu.remove(&item).ok();
+    let mut offer = updates.offer.lock().unwrap();
+    if offer.as_ref().is_some_and(|offer| offer.state == Stage::Installed) {
+        *offer = None;
     }
+    Ok(now)
+}
+
+#[tauri::command]
+pub fn download_update(app: AppHandle, webview: Webview) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    if app.state::<Updates>().found.lock().unwrap().is_none() {
+        return Err("There's no update to download.".into());
+    }
+    download(&app);
+    Ok(said(&app))
+}
+
+#[tauri::command]
+pub fn restart_to_update(app: AppHandle, webview: Webview) -> Result<(), String> {
+    asked_by_page(&app, &webview)?;
+    restart(&app);
+    Ok(())
+}
+
+/// Settings' Download updates by itself: on, a release already found starts downloading.
+#[tauri::command]
+pub fn set_update_auto(app: AppHandle, webview: Webview, on: bool) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    set_auto(&app, on).map_err(|e| format!("{e:#}"))?;
+    let offer = app.state::<Updates>().offer.lock().unwrap().clone();
+    match offer {
+        Some(offer) => {
+            set(&app, Some(Offer { auto: on, ..offer.clone() }));
+            if on && offer.state == Stage::Available {
+                download(&app);
+            }
+            Ok(said(&app))
+        }
+        None => Ok(said(&app)),
+    }
+}
+
+fn asked_by_page(app: &AppHandle, webview: &Webview) -> Result<(), String> {
+    if app.state::<Shell>().shows_its_page(webview) { Ok(()) } else { Err("Only Fren's own page can ask.".into()) }
 }
 
 #[cfg(all(test, target_os = "macos"))]

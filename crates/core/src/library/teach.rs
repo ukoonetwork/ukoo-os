@@ -56,6 +56,166 @@ pub fn say_schema() -> Value {
     json!({ "type": "object", "properties": { "say": { "type": "string" } }, "required": ["say"] })
 }
 
+const SUMMER: &str = "You sum up a reader's own document aloud, from its pages. You say only what the pages say, in plain \
+spoken words: the main points, in order. Never add a fact, number or name that isn't in the pages. No lists, headings or symbols: \
+everything you write is said aloud. Answer as JSON: {\"say\": \"...\"}.";
+
+/// How long a summary is asked to be, and the most words it may run to: the 4B runs past what it's asked, so it's asked
+/// for less than it's allowed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Size {
+    pub ask: String,
+    pub most: usize,
+}
+
+/// A summary's size for `pages` pages: about three sentences a page, up to about two minutes of speech, past which a
+/// listener stops taking it in.
+pub fn summary_size(pages: usize) -> Size {
+    match pages {
+        0 | 1 => Size { ask: "in three to five short sentences, under 100 words".into(), most: 150 },
+        2..=4 => Size { ask: format!("in up to {} short sentences, under {} words", 3 * pages, 60 * pages), most: 90 * pages },
+        _ => Size { ask: "in ten to twelve short sentences, under 300 words".into(), most: 400 },
+    }
+}
+
+/// What a summary's stretches are: a document's pages, or a web page's parts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unit {
+    Page,
+    Part,
+}
+
+impl Unit {
+    /// "page 3", "pages 3 to 5"; "part 2", "parts 1 to 4".
+    pub fn named(self, from: usize, to: usize) -> String {
+        let one = if self == Unit::Page { "page" } else { "part" };
+        if from == to { format!("{one} {from}") } else { format!("{one}s {from} to {to}") }
+    }
+}
+
+/// The messages that ask for a summary of `from` to `to` of `title`, given their words, or the notes already made on
+/// them in order when `of_notes`.
+pub fn summary(title: &str, unit: Unit, (from, to): (usize, usize), words: &str, of_notes: bool, size: &Size) -> Vec<Message> {
+    let what = if unit == Unit::Page { format!("\"{title}\"") } else { format!("the web page \"{title}\"") };
+    let stretch = unit.named(from, to);
+    let (given, from_what) = if of_notes { ("Notes on", " from these notes") } else { ("From", "") };
+    let ask = &size.ask;
+    vec![
+        Message::system(SUMMER.to_string()),
+        Message::user(format!("{given} {what}, {stretch}:\n\"\"\"\n{words}\n\"\"\"\n\nSum it up for them{from_what} {ask}.")),
+    ]
+}
+
+/// A web page's words in parts of up to `most` characters, cut at line breaks, or at a space in a long line.
+pub fn parts_of(words: &str, most: usize) -> Vec<(usize, String)> {
+    let mut parts = Vec::new();
+    for line in words.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let cut = if rest.chars().count() <= most {
+                rest.len()
+            } else {
+                let end = rest.char_indices().nth(most).map_or(rest.len(), |(at, _)| at);
+                rest[..end].rfind(' ').filter(|&at| at > 0).unwrap_or(end)
+            };
+            parts.push(rest[..cut].trim().to_string());
+            rest = rest[cut..].trim_start();
+        }
+    }
+    parts.into_iter().enumerate().map(|(i, part)| (i + 1, part)).collect()
+}
+
+/// About how many pages a web page's words would fill, for its summary's size.
+pub fn pages_long(words: &str) -> usize {
+    words.split_whitespace().count().div_ceil(400).max(1)
+}
+
+/// Pages `from` to `to` of a document, or notes on them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chunk {
+    pub from: usize,
+    pub to: usize,
+    pub words: String,
+}
+
+/// Pages, `(page, words)` in order, put together into chunks of whole pages of up to `most` characters each, at most
+/// `chunks` of them; a page longer than `most` is cut to it. Pages with no words are left out.
+pub fn chunked(pages: &[(usize, String)], most: usize, chunks: usize) -> Vec<Chunk> {
+    let mut out: Vec<Chunk> = Vec::new();
+    for (page, words) in pages {
+        let words = words.trim();
+        if words.is_empty() {
+            continue;
+        }
+        let words: String = words.chars().take(most).collect();
+        let full = out.len() == chunks;
+        match out.last_mut() {
+            Some(last) if last.words.len() + 1 + words.len() <= most => {
+                last.to = *page;
+                last.words.push('\n');
+                last.words.push_str(&words);
+            }
+            _ if full => break,
+            _ => out.push(Chunk { from: *page, to: *page, words }),
+        }
+    }
+    out
+}
+
+/// Notes in order, put together into runs of up to `most` words, each summed up again as one; a run is never one note
+/// alone unless it's the last, so each round has fewer.
+pub fn batched(notes: &[Chunk], most: usize) -> Vec<Vec<Chunk>> {
+    let mut out: Vec<Vec<Chunk>> = Vec::new();
+    let mut words = 0;
+    for note in notes {
+        let length = note.words.split_whitespace().count();
+        match out.last_mut() {
+            Some(run) if run.len() < 2 || words + length <= most => {
+                run.push(note.clone());
+                words += length;
+            }
+            _ => {
+                out.push(vec![note.clone()]);
+                words = length;
+            }
+        }
+    }
+    out
+}
+
+/// Notes as given to be summed up again: each with its stretch.
+pub fn notes_text(notes: &[Chunk], unit: Unit) -> String {
+    let named = |note: &Chunk| {
+        let named = unit.named(note.from, note.to);
+        let mut chars = named.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    notes.iter().map(|note| format!("{}: {}", named(note), note.words)).collect::<Vec<_>>().join("\n")
+}
+
+/// The summary, if it passes: no number the pages don't have, not too long, and not the pages read out.
+pub fn checked_summary(written: &str, words: &str, most: usize) -> Result<String, Dropped> {
+    #[derive(Deserialize)]
+    struct Said {
+        say: String,
+    }
+    let said: Said = serde_json::from_str(written).map_err(|e| Dropped::Broken(e.to_string()))?;
+    let say = said.say.split_whitespace().collect::<Vec<_>>().join(" ");
+    if say.is_empty() {
+        return Err(Dropped::Empty);
+    }
+    if say.split_whitespace().count() > most {
+        return Err(Dropped::TooLong);
+    }
+    if let Some(number) = made_up(&say, words) {
+        return Err(Dropped::MadeUp(number));
+    }
+    if copied(&say, words) {
+        return Err(Dropped::Copied);
+    }
+    Ok(say)
+}
+
 /// Why an explanation, a question or a card was dropped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dropped {
@@ -464,6 +624,67 @@ mod tests {
         assert!(note.starts_with("(They have \"Lecture 4\" open in their Library."));
         assert!(note.contains("\"Bread, fuel"));
         assert!(!note.contains("page 1"), "{note}");
+    }
+
+    #[test]
+    fn a_summary_keeps_to_the_pages() {
+        let say = |text: &str| json!({ "say": text }).to_string();
+        assert_eq!(
+            checked_summary(&say("A price rise cuts what people buy, and how much it cuts is the elasticity."), PART, 150),
+            Ok("A price rise cuts what people buy, and how much it cuts is the elasticity.".to_string())
+        );
+        assert_eq!(checked_summary(&say("Prices rose 35% last year."), PART, 150), Err(Dropped::MadeUp("35".into())));
+        assert_eq!(checked_summary(&say(&"word ".repeat(200)), PART, 150), Err(Dropped::TooLong));
+        assert_eq!(checked_summary(&say(PART), PART, 150), Err(Dropped::Copied));
+        let asked = summary("Economics", Unit::Page, (3, 5), PART, false, &summary_size(3));
+        assert!(asked[1].content.contains("pages 3 to 5") && asked[1].content.contains(PART));
+        assert!(asked[1].content.contains("under 180 words"));
+        let again = summary("Economics", Unit::Page, (1, 40), "Pages 1 to 20: …", true, &summary_size(40));
+        assert!(again[1].content.starts_with("Notes on") && again[1].content.contains("from these notes in ten to twelve"));
+        let web = summary("Why batteries got cheap", Unit::Part, (1, 1), PART, false, &summary_size(1));
+        assert!(web[1].content.starts_with("From the web page \"Why batteries got cheap\", part 1:"));
+    }
+
+    #[test]
+    fn a_summary_grows_with_its_pages_up_to_about_two_minutes() {
+        assert_eq!(summary_size(1).most, 150);
+        assert_eq!(summary_size(3), Size { ask: "in up to 9 short sentences, under 180 words".into(), most: 270 });
+        assert_eq!(summary_size(5).most, 400);
+        assert_eq!(summary_size(300), summary_size(5));
+    }
+
+    #[test]
+    fn pages_go_in_chunks_of_whole_pages() {
+        let pages: Vec<(usize, String)> =
+            vec![(1, "a".repeat(40)), (2, String::new()), (3, "b".repeat(40)), (4, "c".repeat(40)), (5, "d".repeat(300))];
+        let chunks = chunked(&pages, 100, 10);
+        let spans: Vec<(usize, usize, usize)> = chunks.iter().map(|chunk| (chunk.from, chunk.to, chunk.words.len())).collect();
+        assert_eq!(spans, [(1, 3, 81), (4, 4, 40), (5, 5, 100)], "page 2 had no words; page 5 is cut to the most");
+        assert_eq!(chunked(&pages, 100, 2).last().map(|chunk| chunk.to), Some(4), "no more than two chunks");
+    }
+
+    #[test]
+    fn notes_go_in_runs_that_shrink_each_round() {
+        let note = |page: usize, words: usize| Chunk { from: page, to: page, words: "word ".repeat(words) };
+        let notes: Vec<Chunk> = (1..=5).map(|page| note(page, 100)).collect();
+        let runs: Vec<Vec<usize>> = batched(&notes, 250).iter().map(|run| run.iter().map(|note| note.from).collect()).collect();
+        assert_eq!(runs, [vec![1, 2], vec![3, 4], vec![5]]);
+        let big: Vec<Chunk> = (1..=3).map(|page| note(page, 300)).collect();
+        assert_eq!(batched(&big, 250).len(), 2, "two at least to a run, even past the most");
+        assert_eq!(
+            notes_text(&[note(1, 1), Chunk { from: 2, to: 4, words: "two".into() }], Unit::Page),
+            "Page 1: word \nPages 2 to 4: two"
+        );
+        assert_eq!(notes_text(&[note(3, 1)], Unit::Part), "Part 3: word ");
+    }
+
+    #[test]
+    fn a_web_page_goes_in_parts_at_its_lines() {
+        let parts = parts_of("First line.\n\n  Second line is longer than ten.\nThird.", 12);
+        let parts: Vec<&str> = parts.iter().map(|(_, part)| part.as_str()).collect();
+        assert_eq!(parts, ["First line.", "Second line", "is longer", "than ten.", "Third."]);
+        assert_eq!(pages_long(&"word ".repeat(401)), 2);
+        assert_eq!(pages_long(""), 1);
     }
 
     #[test]

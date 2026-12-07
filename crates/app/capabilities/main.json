@@ -1,9 +1,14 @@
 {
   "identifier": "main",
-  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar, print, which on macOS is the app's to do, forget or export the memory and uninstall Ukoo from Settings, then close the window; nothing else.",
-  "windows": ["main"],
+  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar, print, which on macOS is the app's to do, forget or export the memory, download and put in an update, and uninstall Ukoo from Settings, then close the window, and hear when an update changes; nothing else.",
+  "windows": [
+    "main"
+  ],
   "remote": {
-    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
   },
   "permissions": [
     "core:window:allow-start-dragging",
@@ -13,6 +18,12 @@
     "allow-uninstall",
     "allow-forget-everything",
     "allow-export-memory",
-    "allow-memory-done"
+    "allow-memory-done",
+    "allow-update",
+    "allow-download-update",
+    "allow-restart-to-update",
+    "allow-set-update-auto",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

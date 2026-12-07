@@ -17,7 +17,7 @@ use ukoo_core::flourish::Flourishes;
 use ukoo_core::manners::said_last;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
-use ukoo_protocol::{Setting, ToClient};
+use ukoo_protocol::{OldMind, Setting, ToClient};
 
 use crate::audio::ears::{self, Ears, Heard};
 use crate::audio::mouth::Mouth;
@@ -33,8 +33,9 @@ use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::upkeep;
 use crate::memory::words as taught_words;
-use crate::mind::llama::Client;
+use crate::mind::llama::{Client, same, stem};
 use crate::mind::{self, Mind, pick};
+use crate::setup::minds;
 use crate::talk::aloud::{self, Opened, Reader, Riding, Source, Unread};
 use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
@@ -109,6 +110,8 @@ pub(super) struct Seen {
     pub(super) reports: Reports,
     /// The document open in the Library.
     pub(super) desk: Option<Desk>,
+    /// The web page read aloud last, until a document is opened: what a summary asked for is of.
+    pub(super) page: Option<aloud::Page>,
     /// Documents whose titles fit what was asked for as well: Fren asked which.
     pub(super) choosing: Option<Choosing>,
 }
@@ -288,6 +291,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
         store.set_setting(onboarding::PROGRESS, &steps.progress())?;
     }
     let (mut dropped_shown, mut gaps_shown) = (0, (0, 0));
+    // A Mind picked for good in Settings or the new Mind's offer, and the one to delete once it's in charge.
+    let (mut for_good, mut then_delete) = (false, None::<String>);
     let mut coach_at = Instant::now();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     // One upkeep for a whole quiet spell, kept from pass to pass: made anew on every pass, it was dropped by whichever
@@ -467,6 +472,38 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 }
                 FromPage::Words => {
                     screen.to_page(settings::words(store)?);
+                    None
+                }
+                FromPage::GetMind(file) => {
+                    match &screen.page {
+                        Some(page) if same(&file, &minds::newest()) => {
+                            tokio::spawn(minds::get(crate::ukoo_folder(), page.clone(), mind.contract.model.clone()));
+                        }
+                        _ => screen.note(&format!("{} isn't the Mind this Ukoo offers.", minds::shown(&file))),
+                    }
+                    None
+                }
+                FromPage::UseMind { file, old } => {
+                    store.set_setting(minds::PICKED, &stem(&file))?;
+                    if let Some(page) = &screen.page {
+                        page.forget_mind_offer();
+                    }
+                    // Not now: the Mind in charge stays, at every start too.
+                    if same(&file, &mind.contract.model) {
+                        None
+                    } else {
+                        for_good = true;
+                        then_delete = (old == OldMind::Delete).then(|| mind.contract.model.clone());
+                        Some(Event::PickedMind(file))
+                    }
+                }
+                FromPage::DeleteMind(file) => {
+                    match minds::delete(&crate::ukoo_folder(), &file, &mind.contract.model) {
+                        Ok(()) => screen.note(&format!("Deleted {}.", minds::shown(&file))),
+                        Err(e) => screen.note(&format!("{e:#}.")),
+                    }
+                    (status.minds, status.mind_files) = (llama.minds(), minds::here(&crate::ukoo_folder()));
+                    status.show(&screen, store)?;
                     None
                 }
                 FromPage::ForgetWord(word) => {
@@ -857,6 +894,9 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                                 (fetched, opened)
                             }),
                         };
+                        if let Ok((fetched, _)) = &fetched {
+                            seen.page = fetched.text.page();
+                        }
                         next_event = Some(Event::Fetched(fetched.map(|(fetched, opened)| {
                             reader = Some(fetched);
                             opened
@@ -901,16 +941,23 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         // A summary, the news, a report or a layout would load the old Mind straight back.
                         (upkeep, writing, laying) = (None, None, None);
                         match switch_mind(parts, &seen, &asked).await {
-                            Ok((next, minds)) => {
-                                screen.note(&format!(
-                                    "Thinking with {} until Fren restarts; its first reply waits for it to load.",
-                                    next.contract.model
-                                ));
-                                (status.mind, status.minds) = (next.contract.model.clone(), minds);
+                            Ok((next, names)) => {
+                                let until = if std::mem::take(&mut for_good) { "" } else { " until Fren restarts" };
+                                screen
+                                    .note(&format!("Thinking with {}{until}; its first reply waits for it to load.", next.contract.model));
+                                if let Some(old) = then_delete.take() {
+                                    match minds::delete(&crate::ukoo_folder(), &old, &next.contract.model) {
+                                        Ok(()) => screen.note(&format!("Deleted {}.", minds::shown(&old))),
+                                        Err(e) => screen.note(&format!("{e:#}: Settings can delete it later.")),
+                                    }
+                                }
+                                (status.mind, status.minds) = (next.contract.model.clone(), names);
+                                status.mind_files = minds::here(&crate::ukoo_folder());
                                 status.show(&screen, store)?;
                                 switched = Some(next);
                             }
                             Err(why) => {
+                                (for_good, then_delete) = (false, None);
                                 screen.note(&why);
                                 // The page's menu waits on a status to show the Mind still in charge.
                                 status.show(&screen, store)?;

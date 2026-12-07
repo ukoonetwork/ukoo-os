@@ -113,7 +113,11 @@ fn main() {
             uninstall::uninstall,
             memory::forget_everything,
             memory::export_memory,
-            memory::memory_done
+            memory::memory_done,
+            update::update,
+            update::download_update,
+            update::restart_to_update,
+            update::set_update_auto
         ])
         .setup(move |app| {
             if update::put_in_waiting(app.handle()) {
@@ -225,7 +229,8 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
             "mic" => pick(app, FromClient::Mic { on: app.state::<Shell>().muted.borrow().mic_off }),
             "sleep" => pick(app, FromClient::Sleep),
             "open" => open(app),
-            update::RESTART => update::restart_to_update(app),
+            update::RESTART => update::restart(app),
+            update::DOWNLOAD => update::download(app),
             "quit" => app.exit(0),
             _ => {}
         })

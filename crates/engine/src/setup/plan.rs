@@ -344,6 +344,9 @@ const UFREN: Download = Download {
     inside: &[],
 };
 
+/// The newest Mind this Ukoo was made for, which an update can bring before it's downloaded (setup/minds.rs).
+pub const NEWEST_MIND: &Download = &UFREN;
+
 /// EmbeddingGemma as ggml-org converts it: Ollama's own copy is in a layout llama.cpp can't read. Its vectors match the
 /// ones memory already holds (LLAMA-CPP.md, 1 Dec).
 const EMBEDDINGGEMMA: Download = Download {

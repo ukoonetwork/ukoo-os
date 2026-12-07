@@ -53,6 +53,9 @@ pub enum ToClient {
         /// The installed models the Mind can be, the one in charge among them; left out when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         minds: Vec<String>,
+        /// The Minds' files on this computer, for Settings to switch to or delete; left out when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mind_files: Vec<MindFile>,
         /// How fast Fren speaks, in steps from its normal pace (-3 to 3, 0 normal); left out without a voice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<i8>,
@@ -280,6 +283,31 @@ pub enum ToClient {
         name: Option<String>,
         keeps_speech: bool,
     },
+    /// A newer UFren than the one Fren runs on: this Ukoo knows it, but it isn't downloaded. It's fetched only on
+    /// `get_mind`.
+    MindNew {
+        name: String,
+        file: String,
+        bytes: u64,
+        using: String,
+    },
+    /// How far `get_mind`'s download is.
+    MindDownload {
+        file: String,
+        percent: u8,
+    },
+    /// The new Mind is downloaded and checked: `use_mind` switches to it.
+    MindReady {
+        file: String,
+    },
+}
+
+/// A Mind's file on this computer: its name without `.gguf`, the name it's shown by, and its size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MindFile {
+    pub file: String,
+    pub name: String,
+    pub bytes: u64,
 }
 
 /// A part of what setup downloads, as the page names it.
@@ -763,6 +791,28 @@ pub enum FromClient {
     },
     /// The person has been through setup's screens: setup ends once everything is downloaded.
     Finish,
+    /// Download the newer Mind `mind_new` offered.
+    GetMind {
+        file: String,
+    },
+    /// Think with this Mind from now on, at every start, keeping or deleting the one in charge until now. The one in
+    /// charge itself keeps it ("Not now").
+    UseMind {
+        file: String,
+        old: OldMind,
+    },
+    /// Delete a Mind's file; never the one in charge.
+    DeleteMind {
+        file: String,
+    },
+}
+
+/// What `use_mind` does with the Mind it switches from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldMind {
+    Keep,
+    Delete,
 }
 
 /// A pane of the system's privacy settings.
@@ -1291,6 +1341,20 @@ mod tests {
                 r#"{"type":"studied","book":1,"kind":"quiz","pages":[1,34],"right":7,"of":10,"missed":[{"item":40,"text":"What does a price elasticity above one mean?","page":31}]}"#,
             ),
             (ToClient::State { state: Face::Listening }, r#"{"type":"state","state":"listening"}"#),
+            (
+                ToClient::MindNew {
+                    name: "UFren 0.4".into(),
+                    file: "ufren-0.4-4b".into(),
+                    bytes: 2_497_278_944,
+                    using: "ufren-0.3-4b".into(),
+                },
+                r#"{"type":"mind_new","name":"UFren 0.4","file":"ufren-0.4-4b","bytes":2497278944,"using":"ufren-0.3-4b"}"#,
+            ),
+            (
+                ToClient::MindDownload { file: "ufren-0.4-4b".into(), percent: 62 },
+                r#"{"type":"mind_download","file":"ufren-0.4-4b","percent":62}"#,
+            ),
+            (ToClient::MindReady { file: "ufren-0.4-4b".into() }, r#"{"type":"mind_ready","file":"ufren-0.4-4b"}"#),
             (ToClient::Said { text: "Go to the tent.".into() }, r#"{"type":"said","text":"Go to the tent."}"#),
             (
                 ToClient::Hearing { text: "what's the weather in lamu in".into() },
@@ -1313,6 +1377,7 @@ mod tests {
                     voice: "off".into(),
                     voiced: false,
                     minds: Vec::new(),
+                    mind_files: Vec::new(),
                     speed: None,
                     volume: None,
                     voices: Vec::new(),
@@ -1331,6 +1396,7 @@ mod tests {
                     voice: "on".into(),
                     voiced: true,
                     minds: Vec::new(),
+                    mind_files: Vec::new(),
                     speed: None,
                     volume: None,
                     voices: Vec::new(),
@@ -1349,6 +1415,7 @@ mod tests {
                     voice: "on".into(),
                     voiced: true,
                     minds: vec!["qwen3:14b".into(), "qwen3:8b".into()],
+                    mind_files: Vec::new(),
                     speed: Some(-1),
                     volume: Some(0.5),
                     voices: vec!["robot".into(), "man".into()],
@@ -1884,6 +1951,16 @@ mod tests {
             (r#"{"type":"chatty","on":false}"#, FromClient::Chatty { on: false }),
             (r#"{"type":"sarcasm","on":true}"#, FromClient::Sarcasm { on: true }),
             (r#"{"type":"settings"}"#, FromClient::Settings),
+            (r#"{"type":"get_mind","file":"ufren-0.4-4b"}"#, FromClient::GetMind { file: "ufren-0.4-4b".into() }),
+            (
+                r#"{"type":"use_mind","file":"ufren-0.4-4b","old":"keep"}"#,
+                FromClient::UseMind { file: "ufren-0.4-4b".into(), old: OldMind::Keep },
+            ),
+            (
+                r#"{"type":"use_mind","file":"ufren-0.4-4b","old":"delete"}"#,
+                FromClient::UseMind { file: "ufren-0.4-4b".into(), old: OldMind::Delete },
+            ),
+            (r#"{"type":"delete_mind","file":"ufren-0.2-4b"}"#, FromClient::DeleteMind { file: "ufren-0.2-4b".into() }),
             (r#"{"type":"set","name":"keep_speech","value":false}"#, FromClient::Set(Setting::KeepSpeech(false))),
             (r#"{"type":"set","name":"keep_speech_for","value":"my_voice"}"#, FromClient::Set(Setting::KeepSpeechFor(KeepFor::MyVoice))),
             (r#"{"type":"set","name":"voice_guard","value":false}"#, FromClient::Set(Setting::VoiceGuard(false))),

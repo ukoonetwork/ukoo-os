@@ -51,9 +51,10 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
         .arg("-C")
         .arg(bundles.join("macos"))
         .arg("Ukoo.app"))?;
+    // The size beside each address lets the app say how big an update is before anyone downloads it.
     let platforms = json!({
-        "darwin-aarch64": { "url": download(&repo, &tag, MAC_UPDATE), "signature": sign(&update, &version, &pubkey)? },
-        "windows-x86_64": { "url": download(&repo, &tag, WINDOWS), "signature": sign(&windows, &version, &pubkey)? },
+        "darwin-aarch64": { "url": download(&repo, &tag, MAC_UPDATE), "signature": sign(&update, &version, &pubkey)?, "size": size(&update)? },
+        "windows-x86_64": { "url": download(&repo, &tag, WINDOWS), "signature": sign(&windows, &version, &pubkey)?, "size": size(&windows)? },
     });
     let notes = git(&root, &["tag", "-l", "--format=%(contents)", &tag])?;
     let published = output(Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]))?;
@@ -193,6 +194,10 @@ fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Resul
     fs::rename(&built, &installer).map_err(|e| format!("windows.yml's build has no {}: {e}", built.display()))?;
     fs::remove_dir_all(&downloaded).ok();
     Ok(installer)
+}
+
+fn size(file: &Path) -> Result<u64, String> {
+    fs::metadata(file).map(|meta| meta.len()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Signs `file` for the updater as app version `version`, and checks the signature is one the app takes: by the key

@@ -12,7 +12,7 @@ use anyhow::Result;
 use jiff::{Timestamp, Zoned};
 use ukoo_core::contract;
 use ukoo_core::face::Doing;
-use ukoo_protocol::{Card, Face, ToClient};
+use ukoo_protocol::{Card, Face, MindFile, ToClient};
 
 use crate::audio::mouth::{Mouth, Reading, Shown};
 use crate::audio::voices::Voice;
@@ -25,6 +25,8 @@ pub(super) struct Status {
     pub(super) mind: String,
     /// The installed models the page offers to switch the Mind to.
     pub(super) minds: Vec<String>,
+    /// The Minds' files on this computer, for Settings.
+    pub(super) mind_files: Vec<MindFile>,
     pub(super) body: String,
     pub(super) voice: String,
     pub(super) voiced: bool,
@@ -50,6 +52,7 @@ impl Status {
             voice: self.voice.clone(),
             voiced: self.voiced,
             minds: self.minds.clone(),
+            mind_files: self.mind_files.clone(),
             speed: self.speed,
             volume: self.volume,
             voices: if self.speaks_as.is_some() { Voice::names() } else { Vec::new() },

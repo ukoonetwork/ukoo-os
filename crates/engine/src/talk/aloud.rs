@@ -132,6 +132,15 @@ pub struct Text {
     starts: Vec<bool>,
     /// Where the page shows each piece, when it does.
     shown: Vec<Option<Shown>>,
+    /// A web page's words as written, for a summary; empty for the Library's, which keeps its own.
+    words: String,
+}
+
+/// A web page read aloud, kept as the conversation goes on, so it can be summed up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub title: String,
+    pub words: String,
 }
 
 /// A page's words as a text to read, or what Fren says when there are none worth reading.
@@ -150,10 +159,11 @@ impl Text {
         let mut clauses = Clauses::default();
         let mut pieces = clauses.push(&format!("{heading}{words}"));
         pieces.extend(clauses.finish());
-        let pieces: Vec<String> = pieces.iter().map(|piece| speakable(piece)).filter(|piece| !piece.is_empty()).collect();
+        let pieces: Vec<String> = pieces.iter().map(|piece| speakable(&marked(piece))).filter(|piece| !piece.is_empty()).collect();
         let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
         let shown = vec![None; pieces.len()];
-        Self { link: link.to_string(), title: title.map_or_else(|| site(link), str::to_string), pieces, starts, shown }
+        let title = title.map_or_else(|| site(link), str::to_string);
+        Self { link: link.to_string(), title, pieces, starts, shown, words: words.to_string() }
     }
 
     /// A Library page's parts, `(part, words)`, read word for word, and where each piece ends among them: its part and
@@ -165,7 +175,7 @@ impl Text {
             let mut cut = clauses.clauses(words);
             cut.extend(clauses.rest());
             for clause in cut {
-                let piece = speakable(&clause.words);
+                let piece = speakable(&marked(&clause.words));
                 if !piece.is_empty() {
                     pieces.push(piece);
                     ends.push((*part, clause.end));
@@ -174,7 +184,7 @@ impl Text {
         }
         let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
         let shown = (0..pieces.len()).map(|upto| Some(Shown { reply: READ_ALONG, upto })).collect();
-        (Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown }, ends)
+        (Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown, words: String::new() }, ends)
     }
 
     /// Fren's own words, shown on the page as reply `reply` and lit there as they're said.
@@ -188,7 +198,12 @@ impl Text {
             .filter(|(piece, _)| !piece.is_empty())
             .unzip();
         let starts = (0..pieces.len()).map(|i| i == 0 || ends_sentence(&pieces[i - 1])).collect();
-        Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown }
+        Self { link: link.to_string(), title: title.to_string(), pieces, starts, shown, words: String::new() }
+    }
+
+    /// The page to sum up, for a web page.
+    pub fn page(&self) -> Option<Page> {
+        (!self.words.is_empty()).then(|| Page { title: self.title.clone(), words: self.words.clone() })
     }
 
     pub fn len(&self) -> usize {
@@ -223,6 +238,62 @@ impl Text {
         let piece = piece.min(self.len().saturating_sub(1));
         let from = self.sentence_of(self.sentence_of(piece).saturating_sub(1));
         self.pieces[from..=piece].join(" ")
+    }
+}
+
+/// A clause of a page with its brackets and quotes said, for a listener who can't see them: "in brackets, …" and a
+/// pause after, "quote, … end quote". A footnote's number in brackets, "[12]", is left out.
+fn marked(clause: &str) -> String {
+    let chars: Vec<char> = clause.chars().collect();
+    let mut said = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let opens = match c {
+            '"' => i == 0 || chars[i - 1].is_whitespace() || matches!(chars[i - 1], '(' | '['),
+            '\u{201c}' => true,
+            _ => false,
+        };
+        match c {
+            '[' if let Some(close) = footnote_end(&chars, i) => i = close,
+            '(' | '[' => said.push_str(" in brackets, "),
+            ')' | ']' => pause(&mut said, &chars[i + 1..], ""),
+            '"' | '\u{201c}' if opens => said.push_str(" quote, "),
+            '"' | '\u{201d}' => pause(&mut said, &chars[i + 1..], " end quote"),
+            _ => said.push(c),
+        }
+        i += 1;
+    }
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where a footnote's "[12]" or "[3, 4]" starting at `open` closes.
+fn footnote_end(chars: &[char], open: usize) -> Option<usize> {
+    let close = open + chars[open..].iter().position(|&c| c == ']')?;
+    let inside = &chars[open + 1..close];
+    (inside.iter().any(char::is_ascii_digit) && inside.iter().all(|&c| c.is_ascii_digit() || matches!(c, ',' | '-' | ' '))).then_some(close)
+}
+
+/// The end of something said in brackets or quotes: `then` before any stop it ended on, and a comma for a pause before
+/// more words.
+fn pause(said: &mut String, rest: &[char], then: &str) {
+    let stops = |c: &char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?');
+    said.truncate(said.trim_end().len());
+    if !then.is_empty() {
+        let stop = said.chars().last().filter(stops);
+        if stop.is_some() {
+            said.pop();
+        }
+        said.push(',');
+        said.push_str(then);
+        said.extend(stop);
+    }
+    let next = rest.iter().find(|c| !c.is_whitespace());
+    if next.is_some_and(|c| c.is_alphanumeric()) && !said.chars().last().is_some_and(|c| stops(&c)) {
+        said.push(',');
+    }
+    if !next.is_some_and(stops) {
+        said.push(' ');
     }
 }
 
@@ -657,6 +728,29 @@ mod tests {
         let untitled = Text::new(LINK, None, WORDS);
         assert_eq!(untitled.title, "example.com", "no title: the site stands in, and nothing extra is read");
         assert_eq!(untitled.pieces[0], "Batteries got cheap.");
+    }
+
+    #[test]
+    fn a_web_page_keeps_its_words_to_sum_up_and_a_library_page_does_not() {
+        assert_eq!(text().page(), Some(Page { title: "Why batteries got cheap".into(), words: WORDS.into() }));
+        let (library, _) = Text::of_parts("library:1/2", "Data", &[(0, "Some words here.".into())]);
+        assert_eq!(library.page(), None);
+    }
+
+    #[test]
+    fn says_its_brackets_and_quotes() {
+        assert_eq!(marked("can find it again later (databases)"), "can find it again later in brackets, databases");
+        assert_eq!(
+            marked("an expensive operation (caches), to speed up reads."),
+            "an expensive operation in brackets, caches, to speed up reads."
+        );
+        assert_eq!(marked("such as [sic] this"), "such as in brackets, sic, this");
+        assert_eq!(marked("She said \"no.\" Then left."), "She said quote, no, end quote. Then left.");
+        assert_eq!(marked("the \u{201c}grid\u{201d} was slow"), "the quote, grid, end quote, was slow");
+        assert_eq!(marked("It rose 90%[12] in a year[3, 4]."), "It rose 90% in a year.");
+        assert_eq!(marked("Batteries got cheap."), "Batteries got cheap.");
+        let (text, _) = Text::of_parts(LINK, "Data", &[(0, "Remember an operation (caches). Search by keyword (search indexes).".into())]);
+        assert_eq!(text.pieces, ["Remember an operation in brackets, caches.", "Search by keyword in brackets, search indexes."]);
     }
 
     #[test]

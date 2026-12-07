@@ -467,12 +467,81 @@ fn study_of(spoken: &str) -> Option<Study> {
     if rest.is_empty() {
         return Some(Study::Quiz { from: None, to: None });
     }
+    let (from, to) = pages_said(rest)?;
+    Some(Study::Quiz { from: Some(from), to: Some(to) })
+}
+
+/// "page 4", "pages 9 to 14": the first and last page, in order.
+fn pages_said(rest: &str) -> Option<(usize, usize)> {
     let pages = rest.strip_prefix("pages ").or_else(|| rest.strip_prefix("page "))?;
     let (from, to) = match pages.split_once(" to ").or_else(|| pages.split_once(" through ")).or_else(|| pages.split_once(" and ")) {
         Some((from, to)) => (number(from)?, number(to)?),
         None => (number(pages)?, number(pages)?),
     };
-    Some(Study::Quiz { from: Some(from.min(to)), to: Some(from.max(to)) })
+    Some((from.min(to), from.max(to)))
+}
+
+/// What a summary is asked of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Summed {
+    /// The page open.
+    Here,
+    Whole,
+    /// Pages `from` to `to`, from 1.
+    Pages(usize, usize),
+}
+
+const SUM_UP: &[&str] = &[
+    "summarise",
+    "summarize",
+    "sum up",
+    "give me a summary of",
+    "give me a summary",
+    "a summary of",
+    "summary of",
+    "give me the gist of",
+    "the gist of",
+    "give me the short version of",
+];
+const HERE: &[&str] = &["", "it", "this", "that", "this page", "the page", "that page", "this one", "it for me", "this page for me"];
+const WHOLE: &[&str] = &[
+    "the document",
+    "this document",
+    "the whole document",
+    "the book",
+    "this book",
+    "the whole book",
+    "the whole thing",
+    "the file",
+    "this file",
+    "it all",
+    "everything",
+];
+
+/// A summary, if the words ask for one: "summarise this page", "can you sum up pages 3 to 5?", "sum it up", "give me
+/// a summary of the document".
+pub fn summarises(said: &str) -> Option<Summed> {
+    text::ask_forms(said, BESIDE).iter().find_map(|spoken| summed(spoken))
+}
+
+fn summed(spoken: &str) -> Option<Summed> {
+    let spoken = spoken.strip_suffix(" for me").unwrap_or(spoken);
+    let rest = match spoken.strip_prefix("sum ").and_then(|rest| rest.strip_suffix(" up")) {
+        Some(rest) => rest,
+        None => {
+            let lead =
+                SUM_UP.iter().filter(|lead| spoken == **lead || spoken.starts_with(&format!("{lead} "))).max_by_key(|lead| lead.len())?;
+            spoken[lead.len()..].trim()
+        }
+    };
+    let rest = rest.strip_prefix("for me ").unwrap_or(rest);
+    if HERE.contains(&rest) {
+        return Some(Summed::Here);
+    }
+    if WHOLE.contains(&rest) {
+        return Some(Summed::Whole);
+    }
+    pages_said(rest).map(|(from, to)| Summed::Pages(from, to))
 }
 
 const LETTERS: &[&str] = &["a", "b", "c", "d"];
@@ -715,6 +784,18 @@ mod tests {
         assert_eq!(studies("test me on page twelve"), Some(Study::Quiz { from: Some(12), to: Some(12) }));
         assert_eq!(studies("Flashcards please"), Some(Study::Cards));
         assert_eq!(studies("I had a quiz today"), None);
+    }
+
+    #[test]
+    fn catches_a_summary_asked_for() {
+        assert_eq!(summarises("Can you summarise this page?"), Some(Summed::Here));
+        assert_eq!(summarises("Fren, sum it up."), Some(Summed::Here));
+        assert_eq!(summarises("summarize pages 3 to 5"), Some(Summed::Pages(3, 5)));
+        assert_eq!(summarises("Give me a summary of page twelve."), Some(Summed::Pages(12, 12)));
+        assert_eq!(summarises("Could you give me a summary of the whole document please"), Some(Summed::Whole));
+        assert_eq!(summarises("Sum this page up for me."), Some(Summed::Here));
+        assert_eq!(summarises("I wrote a summary of my week"), None);
+        assert_eq!(summarises("summarise the news for me"), None);
     }
 
     #[test]

@@ -11,8 +11,9 @@ use crate::memory::store::{EMBEDDER, Memory, MemoryId, Store};
 use crate::memory::when::{self, Asked};
 use crate::mind::llama::Client;
 
-/// The most memories one message carries.
-pub const MOST: usize = 2;
+/// The most memories one message carries. remembers_broadly on UFren 0.3, 7 Dec: broad points 21 → 24 of 57 from 2 to 3,
+/// none more at 5, as the score rules let few through; the prompt stayed at 1,194 tokens.
+pub const MOST: usize = 3;
 // Two pieces of one conversation can answer one question: Baraka's return and the pilau for him.
 const MOST_FROM_ONE: usize = 2;
 const MOST_WORDS: usize = 20;
@@ -376,17 +377,17 @@ mod tests {
                 fact(4, "The red tent has a broken zip", [0.6, 0.8]),
             ]
         };
-        assert_eq!(picked(memories(), &query, None), ["f1", "f2"]);
+        assert_eq!(picked_of(memories(), &query, None, 2, &[]), ["f1", "f2"]);
         let read = ["Baraka gets back from Mombasa on Saturday.".to_string()];
-        assert_eq!(picked_of(memories(), &query, None, MOST, &read), ["f2", "f3"]);
+        assert_eq!(picked_of(memories(), &query, None, 2, &read), ["f2", "f3"]);
         // In other words, as the summary put it, it's still read.
         let reworded = ["Yesterday (9 Nov): Baraka is getting back from Mombasa on Saturday.".to_string()];
-        assert_eq!(picked_of(memories(), &query, None, MOST, &reworded), ["f2", "f3"]);
+        assert_eq!(picked_of(memories(), &query, None, 2, &reworded), ["f2", "f3"]);
         // f4 is too far behind the best, even with the best already read.
         let all_but_f4 =
             ["Baraka gets back from Mombasa on Saturday.", "Baraka loves pilau.", "The generator needs oil every fifty hours."]
                 .map(String::from);
-        assert!(picked_of(memories(), &query, None, MOST, &all_but_f4).is_empty());
+        assert!(picked_of(memories(), &query, None, 2, &all_but_f4).is_empty());
     }
 
     #[test]

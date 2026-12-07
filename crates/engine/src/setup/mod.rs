@@ -2,6 +2,7 @@
 //! it gets only what's missing or changed, so it also repairs an install.
 
 mod fetch;
+pub mod minds;
 pub mod plan;
 mod serve;
 pub mod uninstall;
@@ -68,9 +69,10 @@ pub async fn run(args: Args, db: &Path) -> Result<()> {
     if let Some(stop) = machine_check()?.first() {
         bail!("{stop}");
     }
-    // Quick, with no fingerprints: the app asks at every start.
+    // Quick, with no fingerprints: the app asks at every start. A newer Mind an update brought isn't needed to talk: the
+    // page offers it.
     if args.check {
-        if !Part::TALKING.into_iter().any(missing) {
+        if !minds::talking_missing(&root) {
             return Ok(());
         }
         std::process::exit(NEEDS_SETUP);
