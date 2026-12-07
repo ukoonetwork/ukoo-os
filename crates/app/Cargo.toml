@@ -25,6 +25,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The window is a WebView (wry) on the engine's own page, so no frontend is built; the menu-bar icon is Tauri's tray.
 tauri = { version = "2.12.7", default-features = false, features = ["wry", "tray-icon"] }
+# Fetches a signed release and puts it in place; its default features unpack the Mac's .app.tar.gz.
+tauri-plugin-updater = "2.14.1"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-tungstenite = "0.30"
 ukoo-protocol = { path = "../protocol" }

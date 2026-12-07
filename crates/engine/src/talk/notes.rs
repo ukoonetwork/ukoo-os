@@ -5,6 +5,7 @@
 use anyhow::Result;
 use jiff::Zoned;
 use ukoo_core::contract;
+use ukoo_core::count;
 use ukoo_core::lookup;
 use ukoo_core::manners::said_last;
 use ukoo_core::music;
@@ -30,6 +31,8 @@ use crate::talk::report;
 /// What they said this turn, as the notes under their words need it.
 pub(super) struct Words<'a> {
     pub(super) said: &'a str,
+    /// Their last ask redone with what they said, when it corrects Fren's reply to that ask.
+    pub(super) redone: Option<&'a str>,
     /// The words speech recognition wasn't sure of.
     pub(super) unsure: &'a [String],
     pub(super) now: &'a Zoned,
@@ -65,7 +68,7 @@ pub(super) struct Under {
 /// coach and chatty mode each decide their own; what Fren tells or looks up stays with the next turns in `seen.reading`.
 pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: Words<'_>) -> Result<Under> {
     let Parts { store, llama, mind, lookups, room, embedder, screen, .. } = parts;
-    let Words { said, unsure, now, conversation, opens, nudged, chatty, in_company } = words;
+    let Words { said, redone, unsure, now, conversation, opens, nudged, chatty, in_company } = words;
     let at = now.timestamp().as_second();
     let in_history = contract::remembered_in(&contract::history(&seen.messages));
     let request = recall::Request { current: Some(conversation), in_history: &in_history, ..recall::Request::new(said) };
@@ -158,13 +161,16 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     let riding = riding.filter(|_| !matches!(reading_on, Some(Ok(_))));
     let more_note = (more && reading_on.is_none()).then(|| contract::MORE_NOTE.to_string());
     let plan_note = plan.then(|| steps::NOTE.to_string());
+    // Asked for a number of things, they get that many: with "keep your answers short" kept and a question asked back,
+    // three dinner ideas came as two (3 Dec). A redone ask keeps its count: "Actually, I meant breakfast" got one.
+    let counted = redone.map_or_else(|| count::asked_for(said), |redone| count::kept_in(redone, said));
     let smaller_note = smaller.as_ref().map(|(_, _, step)| smaller::note(step));
     // What was just read aloud stays with the next turns while the reading is paused, so "what does that word mean?"
     // gets the text.
     let read = seen.aloud.as_mut().and_then(Riding::this_turn);
     // When to ask back, or only keep them going, is the engine's call: left to the talk rules, it asked far less often
     // than the reference speaker and never only kept them going. An opening, a check of a word, a plan said back or what a lookup found
-    // is enough already, and so is an ask for more or for a plan laid out.
+    // is enough already, and so is an ask for more, for a plan laid out or for a number of things.
     let note = (topic.is_none()
         && unclear.is_none()
         && heard.is_none()
@@ -174,7 +180,8 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         && !more
         && !plan
         && smaller.is_none()
-        && reported.is_none())
+        && reported.is_none()
+        && counted.is_none())
     .then(|| chatty::note(chatty, &seen.messages, said))
     .flatten();
     let time = contract::about_time(said).then(|| contract::time_note(now));
@@ -219,6 +226,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         reminders,
         more_note,
         plan_note,
+        counted.map(count::note),
         smaller_note,
         reported,
         report_riding,

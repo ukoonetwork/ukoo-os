@@ -42,3 +42,5 @@ mod still;
 mod topics;
 pub mod trace;
 mod turns;
+#[cfg(test)]
+mod vm_talk;

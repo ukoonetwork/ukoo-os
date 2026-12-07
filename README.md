@@ -1,6 +1,6 @@
 # Ukoo OS
 
-A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up or to download its models.
+A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models, or, as the app from the releases page, to look for a newer version of itself.
 
 **Status:** early, and used by very few people so far. It runs on Macs with Apple silicon; a Windows build is in progress. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
 
@@ -18,7 +18,7 @@ A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren 
 - The memory is one encrypted file (SQLCipher), its key in the system keychain. `ukoo memory` exports, imports and forgets it.
 - The sound of what's said is kept only if you switch that on, and then it's everyone's in the room. It goes after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
-- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. Fren looks things up only when asked, unless you switch on looking things up without asking in Settings. Fren puts up a map or a picture only when you ask to see one. There's no telemetry.
+- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; the downloads `ukoo setup` lists before fetching them; and, in the app from the releases page, a daily look there for a newer version, which goes in when you restart it. Fren looks things up only when asked, unless you switch on looking things up without asking in Settings. Fren puts up a map or a picture only when you ask to see one. There's no telemetry.
 
 ## Looking things up
 
@@ -50,7 +50,7 @@ cargo build --release
 - `cargo xtask fetch` gets sherpa-onnx's libraries, which the engine links, and checks their fingerprint. On Linux it prints the `SHERPA_ONNX_LIB_DIR` line to export.
 - `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, llama.cpp's server, the Mind and memory search. Each model runs in a `llama-server` of its own, which Fren starts when it's first needed, on this computer's own address behind a key made at each start, and stops to free its memory.
 - `ukoo talk` starts Fren and opens its face page. With an empty memory, Fren starts by getting to know you.
-- `cargo install --path crates/engine` puts `ukoo` on your PATH; `cargo xtask pack` makes the Ukoo app and its DMG on a Mac (it needs the Tauri CLI).
+- `cargo install --path crates/engine` puts `ukoo` on your PATH; `cargo xtask pack` makes the Ukoo app and its DMG on a Mac (it needs the Tauri CLI); `cargo xtask release <tag>` drafts a release on [the releases page](https://github.com/ukoonetwork/ukoo-releases), which the app from there updates from.
 
 ### More than one Ukoo on a Mac
 
@@ -80,9 +80,9 @@ On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D w
 | `crates/core/` | Fren's decisions, with no I/O: what the Mind reads, the skills it may choose, and how its words come out. |
 | `crates/protocol/` | The messages between the engine and its clients, a crate of its own so any client can use it. |
 | `crates/app/` | Ukoo for Mac, on Tauri: a window on the face page and a menu-bar icon. |
-| `crates/xtask/` | `cargo xtask fetch` and `cargo xtask pack`. |
+| `crates/xtask/` | `cargo xtask fetch`, `cargo xtask pack` and `cargo xtask release`. |
 
-Fren is the assistant's name and voice; UFren is the small model it thinks with by default; releases are named fiti, then kodjo.
+Fren is the assistant's name and voice; UFren is the small model it thinks with by default; releases are tagged by version, such as v0.0.1.
 
 ## How Ukoo is built
 

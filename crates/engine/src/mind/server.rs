@@ -19,8 +19,9 @@ const PROGRAM: &str = "llama-server";
 #[cfg(windows)]
 const PROGRAM: &str = "llama-server.exe";
 
-// A model loaded cold on a swapping Mac can take a minute.
-const STARTS_WITHIN: Duration = Duration::from_secs(120);
+// A server still running is still loading: on an 8 GB PC, beside hearing and voice, the Mind took over 120 s and was
+// killed every time (3 Dec VM), so this only catches one that's stuck.
+const STARTS_WITHIN: Duration = Duration::from_secs(600);
 const STOPS_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
@@ -140,7 +141,7 @@ impl Servers {
             let log = std::fs::File::create(&log_path)?;
             let mut command = Command::new(&self.program);
             command
-                .args(wire::args(kind, files, port, &key))
+                .args(wire::args(kind, files, port, &key, super::budget::Budget::here()))
                 .stdin(std::process::Stdio::null())
                 .stdout(log.try_clone()?)
                 .stderr(log)

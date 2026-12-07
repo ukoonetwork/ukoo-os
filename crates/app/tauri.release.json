@@ -1,0 +1,7 @@
+{
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/ukoonetwork/ukoo-releases/releases/latest/download/latest.json"]
+    }
+  }
+}

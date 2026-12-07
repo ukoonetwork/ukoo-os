@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Renaming, removing or retyping anything after fiti-v0.1 ships needs a new number; adding a message or an optional
+/// Renaming, removing or retyping anything after v0.1 ships needs a new number; adding a message or an optional
 /// field doesn't, since clients ignore what they don't know.
 pub const VERSION: u32 = 1;
 

@@ -38,6 +38,7 @@ use crate::mind::budget::Budget;
 use crate::talk::act::{self, Effects};
 use crate::talk::chat::{Chose, Parts, Said, Seen, Started, VOICE_SPEED, profile, remembered};
 use crate::talk::chatty::{self, OWNER_NAME};
+use crate::talk::coach;
 use crate::talk::docs;
 use crate::talk::library;
 use crate::talk::lookup::{self as looking, Looked, answer_note, look_up, promises_a_lookup, put_right};
@@ -54,6 +55,8 @@ const WANT_TO_SEE: &str = "Want to see it?";
 
 /// Said when asked to forget what was just said; kept nowhere.
 const FORGOTTEN: &str = "Done: I've forgotten that.";
+/// Said to a goodbye when the reply had nothing else in it.
+pub(super) const SEE_YOU: &str = "Talk soon.";
 
 /// One exchange: `said` is what the person said, and `line` the line Fren started that this answers, if any.
 pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, line: Option<Started>, chatty: bool) -> Result<Chose> {
@@ -109,9 +112,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     } else {
         None
     };
-    // A plan just set takes its own corrections ("No, 7"), and a line Fren started is what they're answering.
-    let correcting =
-        line.is_none() && earlier.is_none() && since_last <= REPEAT_WITHIN && !seen.table.as_ref().is_some_and(|t| t.still_on(at));
+    // A plan just set takes its own corrections ("No, 7"), and a line Fren started is what they're answering. Any other
+    // "I meant…" redoes the ask, plan or not: within two minutes of a reminder, "I meant breakfast" wasn't (3 Dec).
+    let moves_the_plan = seen.table.as_ref().is_some_and(|t| t.still_on(at)) && coach::correction(said, &now).is_some();
+    let correcting = line.is_none() && earlier.is_none() && since_last <= REPEAT_WITHIN && !moves_the_plan;
     if let Some(line) = line {
         store.add_turn(conversation, line.at, Speaker::Ukoo, &line.text, None)?;
         seen.messages.push(Message::assistant(json!({ "say": line.text, "do": [] }).to_string()));
@@ -277,7 +281,17 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     }
 
     // The engine's own checks go by the correction alone, so a lookup of the misheard words isn't run again.
-    let words = Words { said, unsure, now: &now, conversation, opens, nudged, chatty, in_company: by.is_some() || !private };
+    let words = Words {
+        said,
+        redone: redone.as_deref(),
+        unsure,
+        now: &now,
+        conversation,
+        opens,
+        nudged,
+        chatty,
+        in_company: by.is_some() || !private,
+    };
     let Under { recall, mut notes, follows, offered, looked_up, found, planned, smaller } = under_their_words(parts, seen, words).await?;
     if let (Some(spoken), Some(found)) = (spoken, &found) {
         put_right(store, screen, turn, spoken, found)?;
@@ -352,6 +366,13 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
                 say_after(parts, &reply.say);
             }
         }
+    }
+    // A goodbye gets one back: UFren said "Thanks, that's all for now." back, and with their words left out, nothing
+    // was said (3 Dec).
+    if reply.say.trim().is_empty() && chatty::is_goodbye(said) {
+        reply.say = SEE_YOU.to_string();
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+        say_after(parts, &reply.say);
     }
     if !follows && promises_news(&reply.say) {
         caught.push("promised_news".into());
@@ -680,9 +701,10 @@ async fn speak(
     // the rest.
     let lays_out = messages.last().is_some_and(|m| steps::lays_out(&m.content));
     let mut gist = (screen.watched() && lays_out).then(Gist::default);
-    // A phone number goes out only if the Mind was given it, and while a plan is made, a time of day too.
+    // A phone number goes out only if the Mind was given it, and while a plan is made, a time of day too. A time given
+    // as now is the clock's.
     let planning = chatty::planning(&messages[..messages.len().saturating_sub(1)], theirs);
-    let mut numbers = NoMadeUpNumber::new(Given::from(messages)).with_times(planning);
+    let mut numbers = NoMadeUpNumber::new(Given::from(messages)).with_times(planning).with_now(&Zoned::now());
     // A step to do goes out without a time already gone.
     let mut gone = NoGoneTimes::new(lays_out, Zoned::now().date());
     let mut echo = NoEcho::new(theirs);
@@ -746,6 +768,9 @@ async fn speak(
     if !gone.left_out.is_empty() {
         screen.note(&format!("Left out of the plan, already gone: {}.", gone.left_out.join(", ")));
     }
+    if numbers.put_right {
+        screen.note("It gave a time that isn't now as the time now: put right.");
+    }
     // Memory and the history keep what was said, so a made-up number, a time gone or their words said back isn't seen and
     // copied.
     if numbers.changed || echo.dropped || !gone.left_out.is_empty() {
@@ -753,7 +778,8 @@ async fn speak(
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
     }
     if echo.dropped && reply.say.is_empty() {
-        screen.note("It was only going to say your words back, so it said nothing.");
+        let then = if chatty::is_goodbye(theirs) { "" } else { ", so it said nothing" };
+        screen.note(&format!("It was only going to say your words back{then}."));
     } else if echo.dropped && std::env::var_os("UKOO_TRACE").is_some() {
         screen.note("trace: left off their words, said back at the start");
     }

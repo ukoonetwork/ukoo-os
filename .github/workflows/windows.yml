@@ -3,6 +3,8 @@ name: windows
 on:
   push:
     branches: [windows]
+    # A release's installer, which `cargo xtask release` takes from the tag's run.
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -111,8 +113,13 @@ jobs:
 
       - name: The installer
         working-directory: crates/app
-        # The files it packs are named only here: Tauri checks they exist whenever the app compiles.
-        run: cargo tauri build --bundles nsis --config tauri.installer.windows.json
+        shell: bash
+        # The files it packs are named only here: Tauri checks they exist whenever the app compiles. Only a release's
+        # build knows where to look for updates.
+        run: |
+          release=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then release=(--config tauri.release.json); fi
+          cargo tauri build --bundles nsis --config tauri.installer.windows.json "${release[@]}"
 
       - uses: actions/cache/save@v4
         if: always()

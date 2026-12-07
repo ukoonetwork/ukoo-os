@@ -6,7 +6,8 @@ default-members = ["crates/core", "crates/engine", "crates/protocol", "crates/xt
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+# The app's number, which its updates compare: a release tag's, as `cargo xtask release` reads it (v0.0.1 is 0.0.1).
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
 publish = false

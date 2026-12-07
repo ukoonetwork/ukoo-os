@@ -36,6 +36,11 @@ impl Budget {
         self.lean
     }
 
+    /// Whether the Mind's server reads its weights straight from the file, rather than keeping a second copy for the processor.
+    pub fn mind_reads_weights_from_the_file(self) -> bool {
+        self.lean
+    }
+
     /// Parakeet's threads: on a small processor two hear faster than four while the Mind is writing (0.54 s against
     /// 0.81 s a turn on four cores, 25 Nov).
     pub fn hearing_threads(self, roomy: i32) -> i32 {
@@ -90,10 +95,10 @@ mod tests {
     fn an_8_gb_pc_runs_lean_and_a_16_gb_mac_does_not() {
         let pc = Budget::for_memory(8 << 30);
         assert_eq!((pc.sight_unloads_after_a_look(), pc.hearing_threads(4)), (true, 2));
-        assert!(pc.mind_steps_aside_for_sight());
+        assert!(pc.mind_steps_aside_for_sight() && pc.mind_reads_weights_from_the_file());
         let mac = Budget::for_memory(16 << 30);
         assert_eq!((mac.sight_unloads_after_a_look(), mac.hearing_threads(4)), (false, 4));
-        assert!(!mac.mind_steps_aside_for_sight());
+        assert!(!mac.mind_steps_aside_for_sight() && !mac.mind_reads_weights_from_the_file());
     }
 
     #[test]

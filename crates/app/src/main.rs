@@ -12,7 +12,10 @@ mod client;
 mod engine;
 mod home;
 mod memory;
+#[cfg(target_os = "macos")]
+mod place;
 mod uninstall;
+mod update;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +24,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
-use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 #[cfg(target_os = "macos")]
 use tauri::{LogicalPosition, TitleBarStyle};
 use tokio::sync::{mpsc, watch};
@@ -101,6 +104,7 @@ fn main() {
         done: Mutex::new(None),
     };
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             uninstall::uninstall,
             memory::forget_everything,
@@ -108,7 +112,11 @@ fn main() {
             memory::memory_done
         ])
         .setup(move |app| {
-            let items = tray(app.handle())?;
+            if update::put_in_waiting(app.handle()) {
+                return Ok(());
+            }
+            let (menu, items) = tray(app.handle())?;
+            tauri::async_runtime::spawn(update::watch(app.handle().clone(), menu));
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
             let woken = app.handle().clone();
@@ -124,6 +132,7 @@ fn main() {
             Ok(())
         })
         .manage(shell)
+        .manage(update::Updates::default())
         .on_window_event(|window, event| match event {
             // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back. Once Ukoo is uninstalled it
             // quits, and the app goes after it.
@@ -180,8 +189,8 @@ fn arguments() -> (Option<Url>, Vec<String>) {
     (page, rest)
 }
 
-/// The menu-bar icon and its menu; its Talk, Mute and microphone, which follow what's muted.
-fn tray(app: &AppHandle) -> tauri::Result<Items> {
+/// The menu-bar icon and its menu, which an update adds to; its Talk, Mute and microphone, which follow what's muted.
+fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
     let talk = MenuItem::with_id(app, "talk", "Talk", true, None::<&str>)?;
     let mute = MenuItem::with_id(app, "mute", "Mute", true, Some(MUTE_KEYS))?;
     let mic = MenuItem::with_id(app, "mic", "Turn off microphone", true, None::<&str>)?;
@@ -210,11 +219,12 @@ fn tray(app: &AppHandle) -> tauri::Result<Items> {
             "mic" => pick(app, FromClient::Mic { on: app.state::<Shell>().muted.borrow().mic_off }),
             "sleep" => pick(app, FromClient::Sleep),
             "open" => open(app),
+            update::RESTART => update::restart_to_update(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
-    Ok(Items { talk, mute, mic })
+    Ok((menu, Items { talk, mute, mic }))
 }
 
 /// Muted, Mute reads Unmute, Talk and the microphone wait for it, and the menu-bar icon is struck through, as the window's

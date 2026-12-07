@@ -108,14 +108,9 @@ fn remove_app(app: &AppHandle) -> Vec<String> {
 #[cfg(target_os = "macos")]
 fn bundle() -> Result<PathBuf, String> {
     let program = std::env::current_exe().map_err(|e| format!("The app stays: {e}"))?;
-    let bundle = program
-        .ancestors()
-        .nth(3)
-        .filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app") && bundle.join("Contents/Info.plist").is_file())
-        .ok_or_else(|| format!("The app stays: {} isn't inside an app.", program.display()))?;
+    let bundle = crate::place::bundle_of(&program).ok_or_else(|| format!("The app stays: {} isn't inside an app.", program.display()))?;
     let name = bundle.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    // Opened where it was downloaded, macOS runs a copy from a place it keeps to itself, which can't be removed.
-    if bundle.components().any(|part| part.as_os_str() == "AppTranslocation") {
+    if crate::place::translocated(bundle) {
         return Err(format!("{name} stays: macOS opened it where it was downloaded. Drag it to the Trash."));
     }
     let parent = bundle.parent().unwrap_or(std::path::Path::new("/"));

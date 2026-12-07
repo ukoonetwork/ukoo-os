@@ -5,6 +5,7 @@ pub mod advice;
 pub mod collate;
 pub mod contract;
 pub mod corrections;
+pub mod count;
 pub mod crisis;
 pub mod face;
 pub mod flourish;

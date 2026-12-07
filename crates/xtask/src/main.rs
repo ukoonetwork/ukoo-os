@@ -2,7 +2,11 @@
 //! against its SHA-256; the engine links them, so a fresh clone runs this before its first build.
 //!
 //! `cargo xtask pack`: the Ukoo app and its DMG, on a Mac, with the engine inside as `ukoo serve`'s program and the two
-//! libraries in Contents/Frameworks. Signed ad hoc until there's a Developer ID; needs the Tauri CLI (`cargo tauri`).
+//! libraries in Contents/Frameworks. Signed ad hoc; needs the Tauri CLI (`cargo tauri`).
+//!
+//! `cargo xtask release <tag>`: a draft on the releases page that release builds of Ukoo update from (release.rs).
+
+mod release;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -66,43 +70,70 @@ fn fetch() -> Result<PathBuf, String> {
     Ok(lib)
 }
 
-/// The app: the engine built for it, then Tauri's bundle around it.
-fn pack() -> Result<(), String> {
+/// Where and how the app is built.
+struct Build {
+    /// The engine's build folder, apart from the app's: Tauri copies the sidecar beside the app's own program, which in
+    /// the engine's folder would replace the engine's build.
+    engine: PathBuf,
+    app: PathBuf,
+    /// Merged into Tauri's configuration in order, after the sidecar's: JSON, or a file in crates/app.
+    configs: Vec<String>,
+    /// For cargo, and the compiler under it.
+    env: Vec<(String, String)>,
+}
+
+/// The engine as the app's program, and the "Hey Fren" detector, which isn't in git or any download: the app carries
+/// it, as Windows' installer does.
+const SIDECAR: &str =
+    r#"{"bundle": {"externalBin": ["binaries/ukoo"], "resources": {"../../models/keywords/any-voice.onnx": "any-voice.onnx"}}}"#;
+
+/// The app: the engine built for it, then Tauri's bundle around it. Returns the folder of bundles.
+fn build_app(build: &Build) -> Result<PathBuf, String> {
     if env::consts::OS != "macos" {
         return Err("the app is packed on a Mac only so far".into());
     }
     let lib = fetch()?;
     let root = root();
-    run(Command::new("cargo").current_dir(&root).args(["build", "--release", "-p", "ukoo-engine"]))?;
+    let cargo = |folder: &Path, target: &Path| {
+        let mut command = Command::new("cargo");
+        command.current_dir(folder).env("CARGO_TARGET_DIR", target).envs(build.env.iter().map(|(name, value)| (name, value)));
+        command
+    };
+    run(cargo(&root, &build.engine).args(["build", "--release", "-p", "ukoo-engine"]))?;
     let app = root.join("crates/app");
     std::fs::create_dir_all(app.join("binaries")).map_err(|e| e.to_string())?;
     // Tauri takes its sidecar by the name with the target's triple, and copies it into the app as Contents/MacOS/ukoo.
     let sidecar = app.join("binaries/ukoo-aarch64-apple-darwin");
-    std::fs::copy(root.join("target/release/ukoo"), &sidecar).map_err(|e| e.to_string())?;
+    std::fs::copy(build.engine.join("release/ukoo"), &sidecar).map_err(|e| e.to_string())?;
     // In the app the libraries are in Contents/Frameworks, never in this checkout.
     run(Command::new("install_name_tool").arg("-delete_rpath").arg(&lib).arg(&sidecar))?;
-    // The "Hey Fren" detector isn't in git or any download; the app carries it, as Windows' installer does.
     let detector = root.join("models/keywords/any-voice.onnx");
     let bytes = std::fs::read(&detector).map_err(|e| format!("{}: {e}", detector.display()))?;
     if sha256(&bytes) != DETECTOR_SHA256 {
         return Err(format!("{} isn't the detector the Windows build ships", detector.display()));
     }
+    let mut tauri = cargo(&app, &build.app);
+    tauri.env("CI", "true").args(["tauri", "build", "--bundles", "app,dmg", "--config", SIDECAR]);
+    for config in &build.configs {
+        tauri.args(["--config", config]);
+    }
+    run(&mut tauri)?;
+    Ok(build.app.join("release/bundle"))
+}
+
+/// The app for this Mac, signed ad hoc.
+fn pack() -> Result<(), String> {
+    let root = root();
     let (name, identity) = worktree_name(&root);
-    let config = format!(
-        r#"{{"bundle": {{"externalBin": ["binaries/ukoo"], "resources": {{"../../models/keywords/any-voice.onnx": "any-voice.onnx"}}, "macOS": {{"entitlements": "Entitlements.adhoc.plist"}}}}{identity}}}"#
-    );
-    // The app builds into target/app, so Tauri's copy of the sidecar doesn't replace the engine's own build; a branch's
-    // into target/app.noindex, which Spotlight skips, so its app isn't found beside the real Ukoo.
+    // A branch's app goes in target/app.noindex, which Spotlight skips, so it isn't found beside the real Ukoo.
     let out = if identity.is_empty() { "target/app" } else { "target/app.noindex" };
-    run(Command::new("cargo").current_dir(&app).env("CI", "true").env("CARGO_TARGET_DIR", root.join(out)).args([
-        "tauri",
-        "build",
-        "--bundles",
-        "app,dmg",
-        "--config",
-        &config,
-    ]))?;
-    println!("{}", root.join(format!("{out}/release/bundle/macos/{name}.app")).display());
+    let bundles = build_app(&Build {
+        engine: root.join("target"),
+        app: root.join(out),
+        configs: vec![format!(r#"{{"bundle": {{"macOS": {{"entitlements": "Entitlements.adhoc.plist"}}}}{identity}}}"#)],
+        env: Vec::new(),
+    })?;
+    println!("{}", bundles.join(format!("macos/{name}.app")).display());
     Ok(())
 }
 
@@ -140,7 +171,8 @@ fn main() -> ExitCode {
             }
         }),
         "pack" => pack(),
-        _ => Err("cargo xtask fetch | pack".into()),
+        "release" => release::release(env::args().nth(2)),
+        _ => Err("cargo xtask fetch | pack | release <tag>".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

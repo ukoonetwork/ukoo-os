@@ -205,6 +205,8 @@ const OKAY: &[&str] = &[
 ];
 // Said right after a plan is set, before a new time, these correct it rather than make a second plan.
 const CORRECTING: &[&str] = &["no", "nah", "actually", "wait", "sorry", "make it", "change it", "instead", "rather", "not"];
+// Words anywhere in a line that ask for the plan's time to change: "Can you make it 8 pm instead?".
+const MOVING: &[&str] = &["make it", "change it", "move it", "instead"];
 // Answers as short as this can be a bare "no" or "okay"; past it, they're saying something else.
 const SHORT: usize = 8;
 
@@ -342,7 +344,10 @@ pub fn correction(said: &str, now: &Zoned) -> Option<Correction> {
     let correcting = rest.len() < lower.trim().len();
     // A new "remind me…" is a plan of its own: on 13 Nov "Remind me in one minute to stretch" moved the oven's plan.
     let new_plan = intends(&lower) || ASKED.iter().any(|phrase| lower.contains(&format!(" {phrase} ")));
-    (correcting || !new_plan).then_some(Correction::Move(at))
+    // Asking for something else isn't moving it: "Give me three ideas for dinner tonight" moved a reminder set a minute
+    // before to 8 pm (3 Dec).
+    let asks_else = ukoo_core::manners::asks(said) && !MOVING.iter().any(|phrase| lower.contains(&format!(" {phrase} ")));
+    (correcting || (!new_plan && !asks_else)).then_some(Correction::Move(at))
 }
 
 /// What's left after the words that start a correction: "no, make it 8" is "8".
@@ -534,6 +539,7 @@ mod tests {
         assert_eq!(correction("And I'll call mum at 9.", &two), None, "a second plan");
         assert_eq!(correction("Remind me in one minute to stretch.", &two), None, "a new reminder");
         assert_eq!(correction("Thanks!", &two), None);
+        assert_eq!(correction("Give me three ideas for dinner tonight.", &two), None, "an ask for something else");
     }
 
     #[test]

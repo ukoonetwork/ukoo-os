@@ -185,10 +185,32 @@ async fn runs(program: &Path, arg: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// What setup says as it listens, and when the microphone gives only silence, on `os` (`std::env::consts::OS`): only
+/// macOS asks first, and each system turns the microphone on in a setting of its own.
+fn microphone_words(os: &str) -> (&'static str, &'static str) {
+    match os {
+        "macos" => (
+            "Listening for a moment: if macOS asks whether this terminal may use the microphone, say OK.",
+            "The microphone gives only silence: in System Settings → Privacy & Security → Microphone, turn on this terminal app, \
+             then run `ukoo talk`.",
+        ),
+        "windows" => (
+            "Listening for a moment, to check the microphone.",
+            "The microphone gives only silence: check it isn't muted, and in Settings → Privacy & security → Microphone, let \
+             desktop apps use it. Then run `ukoo talk`.",
+        ),
+        _ => (
+            "Listening for a moment, to check the microphone.",
+            "The microphone gives only silence: check it isn't muted, then run `ukoo talk`.",
+        ),
+    }
+}
+
 /// Opens the microphone for a moment, so macOS asks about it now rather than in the first conversation, and says
-/// where to turn it on when it gives only silence: macOS's answer to a refused microphone.
+/// where to turn it on when it gives only silence: what a refused microphone gives.
 async fn hear_the_room() {
-    println!("Listening for a moment: if macOS asks whether this terminal may use the microphone, say OK.");
+    let (listening, silent) = microphone_words(std::env::consts::OS);
+    println!("{listening}");
     let heard = tokio::task::spawn_blocking(|| -> Result<(bool, String)> {
         let (chunks_in, chunks) = std::sync::mpsc::channel();
         let (_stream, _rate, name) = crate::audio::microphone::open(chunks_in, Arc::new(AtomicU64::new(0)))?;
@@ -203,10 +225,7 @@ async fn hear_the_room() {
     .await;
     match heard {
         Ok(Ok((true, name))) => println!("The microphone hears the room ({name})."),
-        Ok(Ok((false, _))) => println!(
-            "The microphone gives only silence: in System Settings → Privacy & Security → Microphone, turn on this terminal app, \
-             then run `ukoo talk`."
-        ),
+        Ok(Ok((false, _))) => println!("{silent}"),
         Ok(Err(e)) => println!("No microphone to listen with: {e:#}"),
         Err(e) => println!("The microphone check stopped: {e}"),
     }
@@ -282,4 +301,20 @@ pub fn ffmpeg_missing() -> bool {
 pub fn voices_missing() -> bool {
     let root = crate::ukoo_folder();
     DOWNLOADS.iter().filter(|d| d.part == Part::Voice).any(|d| !root.join(d.to).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_macos_only_on_macos() {
+        assert!(microphone_words("macos").0.contains("macOS"));
+        for os in ["windows", "linux"] {
+            let (listening, silent) = microphone_words(os);
+            assert!(!format!("{listening} {silent}").contains("macOS"), "{os}");
+            assert!(!silent.contains("System Settings"), "{os}");
+        }
+        assert!(microphone_words("windows").1.contains("Settings → Privacy & security → Microphone"));
+    }
 }

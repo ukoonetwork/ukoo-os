@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ukoo_core::contract::{self, Abilities, Body};
+use ukoo_core::count;
 use ukoo_core::lookup::{Found, WebPage};
 use ukoo_core::manners::said_last;
 use ukoo_core::numbers;
@@ -323,6 +324,37 @@ async fn a_phone_number_nobody_gave_isnt_said() {
 }
 
 #[tokio::test]
+async fn a_reminder_s_time_given_as_now_is_put_right() {
+    // As in the 8 GB VM (3 Dec), where "in 10 minutes, at 3:21 am" came back as "It's 3:21 am now.".
+    let before = jiff::Zoned::now();
+    let due = contract::clock(&before.checked_add(jiff::Span::new().minutes(10)).unwrap());
+    let reply = format!(r#"{{"say": "I'll remind you to drink water in ten minutes. It's {due} now.", "do": []}}"#);
+    let mut room = Room::new("time-now", Abilities::default(), &[&reply]).await;
+    room.says("Remind me to drink water in ten minutes.").await;
+    let kept = room.kept().last().unwrap().1.clone();
+    let said_at = |at: &jiff::Zoned| format!("I'll remind you to drink water in ten minutes. It's {} now.", contract::clock(at));
+    assert!(kept == said_at(&before) || kept == said_at(&jiff::Zoned::now()), "{kept}");
+}
+
+#[tokio::test]
+async fn a_count_asked_for_holds_the_reply_and_its_redo() {
+    // As in the 8 GB VM (3 Dec): under a question asked back, three dinner ideas came as two, and the redo got one. On the
+    // Mac, said within two minutes of the reminder, "tonight" moved the reminder to 8 pm and kept the redo from happening.
+    let mut room = Room::new("count", Abilities::default(), &[OK, OK, OK]).await;
+    room.says("Remind me to drink water in ten minutes.").await;
+    let due = room.store.plans(5).unwrap().pop().expect("a plan").due_at;
+    room.says("Give me three ideas for dinner tonight.").await;
+    room.says("Actually, I meant ideas for breakfast.").await;
+    assert_eq!(room.store.plans(5).unwrap().pop().unwrap().due_at, due, "the reminder stays where it was");
+    let asked = room.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[2].starts_with("Give me three ideas for dinner tonight. Actually, I meant ideas for breakfast."), "{asked:?}");
+    for ask in &asked[1..] {
+        assert!(ask.contains(&count::note(3)) && !ask.contains(contract::ASK_BACK), "{asked:?}");
+    }
+}
+
+#[tokio::test]
 async fn their_words_said_back_are_left_out() {
     // As once, when UFren opened reply after reply with the line it was answering.
     let echoed = r#"{"say": "It's doing a lot of work. That's a good sign.", "do": []}"#;
@@ -335,6 +367,18 @@ async fn their_words_said_back_are_left_out() {
     assert_eq!(said(&room.seen.messages[1]), "That's a good sign.", "the history the Mind reads next has no echo to copy");
     room.says(line).await;
     assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, String::new()), "all of it theirs, nothing is said");
+}
+
+#[tokio::test]
+async fn a_goodbye_said_back_gets_one_back() {
+    // As in the 8 GB VM (3 Dec): UFren's whole reply was the goodbye it was answering.
+    let goodbye = "Thanks, that's all for now.";
+    let echoed = format!(r#"{{"say": "{goodbye}", "do": []}}"#);
+    let mut room = Room::new("goodbye", Abilities::default(), &[&echoed]).await;
+    room.says(goodbye).await;
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, crate::talk::reply::SEE_YOU.to_string()));
+    let said = |message: &ukoo_core::Message| serde_json::from_str::<serde_json::Value>(&message.content).unwrap()["say"].clone();
+    assert_eq!(said(&room.seen.messages[1]), crate::talk::reply::SEE_YOU, "the history has what was said");
 }
 
 #[tokio::test]
