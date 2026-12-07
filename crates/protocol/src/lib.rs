@@ -114,7 +114,7 @@ pub enum ToClient {
         look_up_unasked: bool,
         /// Whether Fren may use the camera, from its next start.
         sight: bool,
-        /// Whether a lesson goes on to the next page without asking first.
+        /// Whether a reading or a lesson goes on to the next page without asking first (named when only lessons asked).
         #[serde(default)]
         teach_turns_pages: bool,
         /// Whether Fren keeps a rule to be sarcastic, from Settings or asked for.
@@ -241,6 +241,67 @@ pub enum ToClient {
         conversations: Vec<Matched>,
         docs: Vec<Listed>,
     },
+    /// What setup gets for Fren and how each part stands: sent as setup starts, and again as each part is in. `stops`
+    /// says why this computer can't run Fren, when it can't; `ready` comes once everything is downloaded and checked.
+    Setup {
+        parts: Vec<Needed>,
+        download_bytes: u64,
+        disk_bytes: u64,
+        free_bytes: u64,
+        stops: Vec<String>,
+        ready: bool,
+    },
+    /// How setup's download stands, about twice a second while it runs: the part coming down, and all of them.
+    Downloading {
+        part: Need,
+        done_bytes: u64,
+        total_bytes: u64,
+        all_done_bytes: u64,
+        all_bytes: u64,
+        bytes_per_s: u64,
+        left_ms: u64,
+    },
+    /// Why setup's download stopped, and how long until it tries again: none when it won't by itself.
+    SetupTrouble {
+        text: String,
+        retry_ms: Option<u64>,
+    },
+    /// What the microphone hears while setup checks it, a dozen times a second: how loud, 0 to 1, which microphone, and
+    /// `silent` once it has given nothing at all for a while, as a microphone the system refuses does.
+    Heard {
+        level: f32,
+        microphone: String,
+        silent: bool,
+    },
+    /// Once, as the first conversation ends: what the page's welcome card says Fren remembers, the name left out when
+    /// Fren doesn't know it.
+    Welcome {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        keeps_speech: bool,
+    },
+}
+
+/// A part of what setup downloads, as the page names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    /// How Fren speaks.
+    Voice,
+    /// How it hears, tells voices apart and knows when someone has finished.
+    Hearing,
+    /// How it thinks: the Mind, and what runs it.
+    Mind,
+    /// How it finds what it remembers.
+    Memory,
+}
+
+/// One of setup's parts: its size, and whether it's in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Needed {
+    pub part: Need,
+    pub bytes: u64,
+    pub done: bool,
 }
 
 /// A quiz question or a card worth going over again: the question or the card's term, and the page it rests on.
@@ -511,7 +572,7 @@ pub enum FromClient {
     Volume {
         value: f32,
     },
-    /// Another voice picked, by a name `status` gives.
+    /// Another voice picked, by a name `status` gives. During setup it also says a line in that voice, once the voice is in.
     Voice {
         name: String,
     },
@@ -522,7 +583,8 @@ pub enum FromClient {
     /// Fren hears and speaks again, and listens as if Talk were pressed.
     Unmute,
     /// The microphone alone, off or on: off, Fren hears nothing, its name included, but still speaks and reads aloud; on,
-    /// it listens as if Talk were pressed. `status` says which it is.
+    /// it listens as if Talk were pressed. `status` says which it is. During setup, the microphone's check: `heard` says
+    /// what it hears until it's off.
     Mic {
         on: bool,
     },
@@ -688,6 +750,26 @@ pub enum FromClient {
     ForgetReminder {
         reminder: i64,
     },
+    /// Setup may download what Fren needs: the person agreed.
+    Download,
+    /// What Fren calls the person, typed during setup.
+    Name {
+        name: String,
+    },
+    /// The system's privacy settings, opened at one pane.
+    OpenSettings {
+        #[serde(rename = "for")]
+        pane: Pane,
+    },
+    /// The person has been through setup's screens: setup ends once everything is downloaded.
+    Finish,
+}
+
+/// A pane of the system's privacy settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pane {
+    Microphone,
 }
 
 /// How long kept speech stays.
@@ -1720,6 +1802,51 @@ mod tests {
                 },
                 r#"{"type":"recalled","text":"Lamu","facts":[41,17],"conversations":[{"conversation":12,"line":"Amara wants four days on Lamu in March."}],"docs":[{"doc":1,"kind":"plan","topic":"Trip to Lamu in March","caption":"24 Nov · 2 of 7 done"}]}"#,
             ),
+            (
+                ToClient::Setup {
+                    parts: vec![
+                        Needed { part: Need::Voice, bytes: 362_651_235, done: true },
+                        Needed { part: Need::Hearing, bytes: 717_000_000, done: false },
+                        Needed { part: Need::Mind, bytes: 2_517_000_000, done: false },
+                        Needed { part: Need::Memory, bytes: 333_600_000, done: false },
+                    ],
+                    download_bytes: 3_930_000_000,
+                    disk_bytes: 4_940_000_000,
+                    free_bytes: 87_480_000_000,
+                    stops: Vec::new(),
+                    ready: false,
+                },
+                r#"{"type":"setup","parts":[{"part":"voice","bytes":362651235,"done":true},{"part":"hearing","bytes":717000000,"done":false},{"part":"mind","bytes":2517000000,"done":false},{"part":"memory","bytes":333600000,"done":false}],"download_bytes":3930000000,"disk_bytes":4940000000,"free_bytes":87480000000,"stops":[],"ready":false}"#,
+            ),
+            (
+                ToClient::Downloading {
+                    part: Need::Mind,
+                    done_bytes: 1_400_000_000,
+                    total_bytes: 2_517_000_000,
+                    all_done_bytes: 2_480_000_000,
+                    all_bytes: 3_930_000_000,
+                    bytes_per_s: 4_600_000,
+                    left_ms: 240_000,
+                },
+                r#"{"type":"downloading","part":"mind","done_bytes":1400000000,"total_bytes":2517000000,"all_done_bytes":2480000000,"all_bytes":3930000000,"bytes_per_s":4600000,"left_ms":240000}"#,
+            ),
+            (
+                ToClient::SetupTrouble { text: "No internet connection.".into(), retry_ms: Some(20_000) },
+                r#"{"type":"setup_trouble","text":"No internet connection.","retry_ms":20000}"#,
+            ),
+            (
+                ToClient::SetupTrouble { text: "Fren's mind came with the wrong fingerprint.".into(), retry_ms: None },
+                r#"{"type":"setup_trouble","text":"Fren's mind came with the wrong fingerprint.","retry_ms":null}"#,
+            ),
+            (
+                ToClient::Heard { level: 0.5, microphone: "MacBook Pro Microphone".into(), silent: false },
+                r#"{"type":"heard","level":0.5,"microphone":"MacBook Pro Microphone","silent":false}"#,
+            ),
+            (
+                ToClient::Welcome { name: Some("Amara".into()), keeps_speech: true },
+                r#"{"type":"welcome","name":"Amara","keeps_speech":true}"#,
+            ),
+            (ToClient::Welcome { name: None, keeps_speech: false }, r#"{"type":"welcome","keeps_speech":false}"#),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
@@ -1813,6 +1940,10 @@ mod tests {
             (r#"{"type":"forget_fact","fact":41}"#, FromClient::ForgetFact { fact: 41 }),
             (r#"{"type":"forget_conversation","conversation":12}"#, FromClient::ForgetConversation { conversation: 12 }),
             (r#"{"type":"forget_reminder","reminder":7}"#, FromClient::ForgetReminder { reminder: 7 }),
+            (r#"{"type":"download"}"#, FromClient::Download),
+            (r#"{"type":"name","name":"Amara"}"#, FromClient::Name { name: "Amara".into() }),
+            (r#"{"type":"open_settings","for":"microphone"}"#, FromClient::OpenSettings { pane: Pane::Microphone }),
+            (r#"{"type":"finish"}"#, FromClient::Finish),
         ];
         for (json, message) in from_client {
             assert_eq!(serde_json::from_str::<FromClient>(json).unwrap(), message);

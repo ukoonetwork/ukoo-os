@@ -109,9 +109,9 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     if let Command::Library { command } = cli.command {
         return memory::library::command(&llama, &cli.embedder, &db, command.unwrap_or(memory::library::Command::List)).await;
     }
-    // Setup needs no memory: it runs before there is one.
+    // Setup needs no memory, as it runs before there is one, but the app's keeps the name and voice picked there.
     if let Command::Setup(args) = cli.command {
-        return setup::run(args).await;
+        return setup::run(args, &db).await;
     }
     // Uninstall opens no memory: it deletes it, or leaves it as it is.
     if let Command::Uninstall(args) = cli.command {

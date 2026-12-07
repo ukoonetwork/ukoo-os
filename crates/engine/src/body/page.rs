@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use ukoo_protocol::{Face, Forgets, FromClient, Setting, Shows, ToClient, VERSION};
+use ukoo_protocol::{Face, Forgets, FromClient, Pane, Setting, Shows, ToClient, VERSION};
 
 use crate::body::rover::Brake;
 use crate::memory::library::MOST_UPLOAD;
@@ -137,6 +137,14 @@ pub enum FromPage {
         name: String,
         bytes: Vec<u8>,
     },
+    /// Setup's: download what Fren needs, as the person agreed.
+    Download,
+    /// Setup's: what Fren calls the person.
+    Name(String),
+    /// Setup's: the system's privacy settings, opened at a pane.
+    OpenSettings(Pane),
+    /// Setup's: the person is through its screens.
+    Finish,
 }
 
 #[derive(Clone)]
@@ -208,6 +216,20 @@ impl Replay {
                 _ => self.log.push(event.clone()),
             },
             ToClient::Started { .. } => self.latest.retain(|kept| !matches!(kept, ToClient::Starting { .. })),
+            // Setup's latest word on each: a download going again ends its trouble, and a ready setup has neither.
+            ToClient::Setup { ready, .. } => {
+                let ready = *ready;
+                self.latest.retain(|kept| match kept {
+                    ToClient::Setup { .. } => false,
+                    ToClient::Downloading { .. } | ToClient::SetupTrouble { .. } => !ready,
+                    _ => true,
+                });
+                self.latest.push(event.clone());
+            }
+            ToClient::Downloading { .. } | ToClient::SetupTrouble { .. } => {
+                self.latest.retain(|kept| !matches!(kept, ToClient::Downloading { .. } | ToClient::SetupTrouble { .. }));
+                self.latest.push(event.clone());
+            }
             ToClient::Said { .. } | ToClient::Meant { .. } | ToClient::ReplyEnd | ToClient::Note { .. } => self.log.push(event.clone()),
             // The documents, the settings, the taught words and the memory answer one page's ask; a page opened later
             // asks for its own, so the kept speech's size is never an old one, nor is what was forgotten.
@@ -233,6 +255,8 @@ impl Replay {
             | ToClient::At { .. }
             | ToClient::OpenBook { .. }
             | ToClient::CloseBook { .. } => {}
+            // The microphone's check and the welcome card are for the page open as they happen.
+            ToClient::Heard { .. } | ToClient::Welcome { .. } => {}
         }
         if self.log.len() > REPLAYED {
             self.log.drain(..self.log.len() - REPLAYED);
@@ -577,6 +601,10 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         | FromClient::ForgetFact { .. }
                         | FromClient::ForgetConversation { .. }
                         | FromClient::ForgetReminder { .. } => FromPage::Memory(message),
+                        FromClient::Download => FromPage::Download,
+                        FromClient::Name { name } => FromPage::Name(name),
+                        FromClient::OpenSettings { pane } => FromPage::OpenSettings(pane),
+                        FromClient::Finish => FromPage::Finish,
                         // Closed on one page, it closes on all of them; the chat needn't know.
                         FromClient::Hide => {
                             page.send(ToClient::Hide);
@@ -595,7 +623,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ukoo_protocol::{Card, KeepFor, Pose, Step};
+    use ukoo_protocol::{Card, KeepFor, Need, Needed, Pose, Step};
 
     #[tokio::test]
     async fn a_browser_gets_the_whole_page_and_a_clean_close() {
@@ -737,6 +765,11 @@ mod tests {
             ToClient::MemoryLinks { .. } => "memory_links",
             ToClient::Conversation { .. } => "conversation",
             ToClient::Recalled { .. } => "recalled",
+            ToClient::Setup { .. } => "setup",
+            ToClient::Downloading { .. } => "downloading",
+            ToClient::SetupTrouble { .. } => "setup_trouble",
+            ToClient::Heard { .. } => "heard",
+            ToClient::Welcome { .. } => "welcome",
         }
     }
 
@@ -817,6 +850,19 @@ mod tests {
             ToClient::MemoryLinks { links: Vec::new() },
             ToClient::Conversation { conversation: 0, lines: Vec::new(), facts: Vec::new(), reminders: Vec::new(), docs: Vec::new() },
             ToClient::Recalled { text: String::new(), facts: Vec::new(), conversations: Vec::new(), docs: Vec::new() },
+            ToClient::Setup { parts: Vec::new(), download_bytes: 0, disk_bytes: 0, free_bytes: 0, stops: Vec::new(), ready: false },
+            ToClient::Downloading {
+                part: Need::Mind,
+                done_bytes: 0,
+                total_bytes: 0,
+                all_done_bytes: 0,
+                all_bytes: 0,
+                bytes_per_s: 0,
+                left_ms: 0,
+            },
+            ToClient::SetupTrouble { text: String::new(), retry_ms: None },
+            ToClient::Heard { level: 0.0, microphone: String::new(), silent: false },
+            ToClient::Welcome { name: None, keeps_speech: false },
         ];
         for event in &every {
             let kind = kind(event);
@@ -908,6 +954,39 @@ mod tests {
         assert_eq!(replay.all(), [r#"{"type":"starting","step":"mind","took_ms":4000,"left_ms":9000}"#], "the latest only");
         replay.keep(&ToClient::Started { took_ms: 13_100 });
         assert!(replay.all().is_empty(), "nothing once Fren has started");
+    }
+
+    #[test]
+    fn a_page_opened_during_setup_gets_where_it_stands() {
+        let setup = |ready| ToClient::Setup {
+            parts: vec![Needed { part: Need::Voice, bytes: 10, done: ready }],
+            download_bytes: 10,
+            disk_bytes: 20,
+            free_bytes: 100,
+            stops: Vec::new(),
+            ready,
+        };
+        let downloading = |done_bytes| ToClient::Downloading {
+            part: Need::Voice,
+            done_bytes,
+            total_bytes: 10,
+            all_done_bytes: done_bytes,
+            all_bytes: 10,
+            bytes_per_s: 5,
+            left_ms: 1_000,
+        };
+        let trouble = ToClient::SetupTrouble { text: "No internet connection.".into(), retry_ms: Some(5_000) };
+        let mut replay = Replay::default();
+        for event in
+            [setup(false), downloading(2), trouble.clone(), ToClient::Heard { level: 0.4, microphone: "Mic".into(), silent: false }]
+        {
+            replay.keep(&event);
+        }
+        assert_eq!(replay.all(), [json(&setup(false)), json(&trouble)], "the trouble replaces the download it stopped; no hearing");
+        replay.keep(&downloading(6));
+        assert_eq!(replay.all(), [json(&setup(false)), json(&downloading(6))], "going again ends the trouble");
+        replay.keep(&setup(true));
+        assert_eq!(replay.all(), [json(&setup(true))], "ready: nothing downloading");
     }
 
     #[test]

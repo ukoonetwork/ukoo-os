@@ -3,6 +3,7 @@
 
 mod fetch;
 pub mod plan;
+mod serve;
 pub mod uninstall;
 
 use std::io::{IsTerminal, Write};
@@ -32,6 +33,10 @@ pub struct Args {
     /// Get everything every feature needs
     #[arg(long)]
     all: bool,
+    /// Set up on the face page, for the Ukoo app: the first line printed is its address, and it stops when its input
+    /// closes
+    #[arg(long, conflicts_with_all = ["yes", "check", "with", "all"])]
+    serve: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -54,7 +59,10 @@ pub const NEEDS_SETUP: i32 = 2;
 const MICROPHONE_WAIT: Duration = Duration::from_secs(30);
 const SHOW_EVERY: Duration = Duration::from_millis(250);
 
-pub async fn run(args: Args) -> Result<()> {
+pub async fn run(args: Args, db: &Path) -> Result<()> {
+    if args.serve {
+        return serve::serve(db).await;
+    }
     let root = crate::ukoo_folder();
     std::fs::create_dir_all(&root)?;
     if let Some(stop) = machine_check()?.first() {
@@ -62,7 +70,7 @@ pub async fn run(args: Args) -> Result<()> {
     }
     // Quick, with no fingerprints: the app asks at every start.
     if args.check {
-        if !voices_missing() && !missing(Part::Mind) {
+        if !Part::TALKING.into_iter().any(missing) {
             return Ok(());
         }
         std::process::exit(NEEDS_SETUP);
@@ -129,21 +137,31 @@ pub async fn get_parts(with: With, yes: bool) -> Result<bool> {
 async fn get(root: &Path, plan: &plan::Plan<'_>) -> Result<()> {
     let http = fetch::client()?;
     for download in plan.downloads.iter().filter(|d| d.part != Part::Camera) {
-        if download.is_archive() {
-            let archive = fetch::archive(root, download);
-            if !archive.is_file() {
-                fetch::fetch(&http, download, &archive, shown(download.what)).await?;
-            }
-            println!("  Unpacking {}…", download.what);
-            fetch::unpack(&archive, download, &root.join(download.to)).await?;
-        } else {
-            fetch::fetch(&http, download, &root.join(download.to), shown(download.what)).await?;
-        }
+        get_one(&http, root, download, shown(download.what), || println!("  Unpacking {}…", download.what)).await?;
     }
     if let Some(ffmpeg) = plan.downloads.iter().find(|d| d.part == Part::Camera) {
         install_ffmpeg(root, &http, ffmpeg).await?;
     }
     Ok(())
+}
+
+/// Puts one download in place under `root`: an archive is downloaded, then unpacked after `unpacking` is told.
+async fn get_one(
+    http: &reqwest::Client,
+    root: &Path,
+    download: &Download,
+    progress: impl FnMut(u64, u64),
+    unpacking: impl FnOnce(),
+) -> Result<()> {
+    if !download.is_archive() {
+        return fetch::fetch(http, download, &root.join(download.to), progress).await;
+    }
+    let archive = fetch::archive(root, download);
+    if !archive.is_file() {
+        fetch::fetch(http, download, &archive, progress).await?;
+    }
+    unpacking();
+    fetch::unpack(&archive, download, &root.join(download.to)).await
 }
 
 #[cfg(not(windows))]
@@ -297,10 +315,9 @@ pub fn ffmpeg_missing() -> bool {
         .is_err()
 }
 
-/// Whether a voice model `ukoo talk` loads is missing, so it can say that `ukoo setup` gets it.
+/// Whether a voice or hearing model `ukoo talk` loads is missing, so it can say that `ukoo setup` gets it.
 pub fn voices_missing() -> bool {
-    let root = crate::ukoo_folder();
-    DOWNLOADS.iter().filter(|d| d.part == Part::Voice).any(|d| !root.join(d.to).exists())
+    missing(Part::Voice) || missing(Part::Hearing)
 }
 
 #[cfg(test)]

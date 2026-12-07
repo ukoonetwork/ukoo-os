@@ -43,6 +43,7 @@ const ASKING: &[&str] = &[
     "help me",
     "explain",
     "describe",
+    "define",
     "list",
     "make",
     "create",
@@ -72,8 +73,9 @@ const ASKING: &[&str] = &[
 ];
 
 // Words before a request that leave it one: "So, give me…", "Okay Fren, tell me…".
-const BEFORE_ASKING: &[&str] =
-    &["so", "okay", "ok", "well", "um", "uh", "hey", "fren", "alright", "right", "now", "yeah", "yes", "oh", "just"];
+const BEFORE_ASKING: &[&str] = &[
+    "so", "okay", "ok", "well", "um", "uh", "erm", "er", "hmm", "hm", "hey", "fren", "alright", "right", "now", "yeah", "yes", "oh", "just",
+];
 
 // A question typed without its "?": "what does it take…" opens on a question word and then one of AFTER_ASKING, where
 // "what I did yesterday…" and "when we got there…" tell something.
@@ -88,8 +90,18 @@ const ASKED_OF: &[&str] = &["i", "you", "we", "they", "he", "she", "it", "there"
 
 // A need said anywhere in a line asks for an answer, with no question in it: on 25 Nov "I just need to know how to
 // monetize it. You're not even helping." was taken for telling, and got "Yeah.".
-const NEEDS: &[&str] =
-    &["i need to know", "i want to know", "i'd like to know", "i need help", "i need your", "what do you think", "help me", "not helping"];
+const NEEDS: &[&str] = &[
+    "i need to know",
+    "i want to know",
+    "i'd like to know",
+    "i need help",
+    "i need your",
+    "what do you think",
+    "help me",
+    "not helping",
+    "i have a question",
+    "quick question",
+];
 // Words inside a need that leave it one: "I just need to know", "you're not even helping".
 const INSIDE_A_NEED: &[&str] = &["just", "really", "even", "still", "honestly", "actually"];
 
@@ -674,6 +686,9 @@ mod tests {
         assert!(asks("what's the fastest way for someone like me to get good at systems programming"));
         assert!(asks("should I learn C first or go straight into Rust if I want to write drivers"));
         assert!(asks("I would like you to create a report on building AI-powered drones using ROS."));
+        // Spoken over a reading, with no "?" written: dropped as talk in the room.
+        assert!(asks("Hmm, what is an embedding"));
+        assert!(asks("Define latency."));
         assert!(!asks("What I did yesterday was walk all the way to the market and back with no shoes"));
         assert!(!asks("When we got there the whole place was shut and nobody could tell us why at all"));
         assert!(!asks("Did the laundry this morning and then the power went out for the rest of the day"));
@@ -685,6 +700,7 @@ mod tests {
         assert!(asks("People can crack the application and make it free forever, so I don't know how I'm going to monetize it"));
         assert!(asks("My landlord put the rent up by a third last week and honestly what should I do about it"));
         assert!(!asks("I didn't know how to get home so we walked all the way from the market in the rain"));
+        assert!(asks("Hold on, I have a question about that."));
         assert!(!asks("She said she needed to know by Friday and then never picked up when I called her back"));
     }
 

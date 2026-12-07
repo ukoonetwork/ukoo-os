@@ -36,7 +36,8 @@ const UNREAD: &str = "I haven't read that page's words yet: it's a scan, and I r
 const NO_MORE_WORDS: &str = "There are no more words in it.";
 const ADD_HOW: &str = "Pick it with Add a file in the Library, or drop it on my window.";
 
-/// The setting that has a lesson go on to the next page without asking first; off, Fren asks at each page's end.
+/// The setting that has a reading or a lesson go on to the next page without asking first; off, Fren asks at each
+/// page's end.
 pub const TURNS_PAGES: &str = "teach_turns_pages";
 
 pub fn turns_pages(store: &Store) -> Result<bool> {

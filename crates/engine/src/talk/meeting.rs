@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use jiff::Timestamp;
+use ukoo_protocol::ToClient;
 
 use crate::body::eyes;
 use crate::memory::speech;
@@ -16,11 +17,29 @@ use crate::talk::screen::Screen;
 pub(super) const HOW: &str =
     "The first conversation: a few questions and a few lines in your voice. \"Skip\" moves on, \"not now\" leaves it for later.";
 
-/// The first conversation, asked for with "set me up": on from where it was left, or from the start. It never starts
-/// by itself, since being made to do it before asking felt forced (14 Nov).
+/// The first conversation, asked for with "set me up": on from where it was left, or from the start. Being made to do
+/// it before asking felt forced (14 Nov), so it starts by itself only straight after the app's setup (`after_setup`).
 pub(super) fn set_up(store: &Store, hears: bool) -> Result<FirstMeeting> {
+    if let Some(steps) = after_setup(store, hears)? {
+        return Ok(steps);
+    }
     let progress = store.setting(onboarding::PROGRESS)?;
     Ok(progress.and_then(|progress| FirstMeeting::resume(&progress, hears)).unwrap_or_else(|| FirstMeeting::new(hears)))
+}
+
+/// The first conversation at Fren's first start after the app's setup, which the person went through to meet Fren
+/// (7 Dec): greeting them by the name they typed. None at any other start.
+pub(super) fn after_setup(store: &Store, hears: bool) -> Result<Option<FirstMeeting>> {
+    if store.setting(onboarding::PROGRESS)?.as_deref() != Some(onboarding::AFTER_SETUP) {
+        return Ok(None);
+    }
+    Ok(Some(FirstMeeting::after_setup(store.setting(chatty::OWNER_NAME)?.as_deref(), hears)))
+}
+
+/// The page's welcome card as the first conversation ends: what Fren now knows of the person.
+pub(super) fn welcome(store: &Store, screen: &Screen) -> Result<()> {
+    screen.to_page(ToClient::Welcome { name: store.setting(chatty::OWNER_NAME)?, keeps_speech: speech::is_on(store)? });
+    Ok(())
 }
 
 /// Whether Fren offers the first conversation at its next wake: once, with a new memory.

@@ -7,16 +7,25 @@ use crate::mind::wire::Kind;
 /// What a download is for, in the order setup gets them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
-    /// Speaking, hearing, the end of a turn, voices apart and the sound of the room.
+    /// Speaking: Kokoro and what turns words into its sounds.
     Voice,
+    /// Hearing, the end of a turn, voices apart and the sound of the room.
+    Hearing,
     /// The Library's PDFs and scanned pages: PDFium and the text recognition models (LIBRARY.md).
     Library,
-    /// llama.cpp's server, the Mind and memory search: talking needs them all.
+    /// llama.cpp's server and the Mind: talking needs both.
     Mind,
+    /// Memory search, which talking needs too.
+    Memory,
     /// The model that describes the camera's photo, which only sight needs.
     Sight,
     /// ffmpeg for sight's photo, only when the Mac has none.
     Camera,
+}
+
+impl Part {
+    /// What talking needs, which a first run gets, in the order Fren wakes up with them.
+    pub const TALKING: [Part; 4] = [Part::Voice, Part::Hearing, Part::Mind, Part::Memory];
 }
 
 /// A file Fren needs. The address is pinned: a Hugging Face commit, or a release page whose file can be replaced under
@@ -96,7 +105,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Parakeet TDT 0.6B v2, hearing",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/encoder.int8.onnx",
         bytes: 652_282_309,
         sha256: "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
@@ -106,7 +115,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Parakeet's decoder",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/decoder.int8.onnx",
         bytes: 7_257_753,
         sha256: "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
@@ -116,7 +125,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Parakeet's joiner",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/joiner.int8.onnx",
         bytes: 1_739_080,
         sha256: "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
@@ -126,7 +135,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Parakeet's tokens",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/tokens.txt",
         bytes: 9_384,
         sha256: "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
@@ -136,7 +145,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Silero, the voice detector",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
         bytes: 643_854,
         sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
@@ -146,7 +155,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "TitaNet small, telling voices apart",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/nemo_en_titanet_small.onnx",
         bytes: 40_257_283,
         sha256: "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e",
@@ -156,7 +165,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "Smart Turn v3.2, the end of a turn",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
         bytes: 8_679_182,
         sha256: "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
@@ -166,7 +175,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "CED tiny, the music in the room",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/efe3a5cfad74e56598d855d055006903adc00e38/model.int8.onnx",
         bytes: 6_133_417,
         sha256: "73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945",
@@ -176,7 +185,7 @@ pub const DOWNLOADS: &[Download] = &[
     },
     Download {
         what: "CED tiny's sound names",
-        part: Part::Voice,
+        part: Part::Hearing,
         url: "https://huggingface.co/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/efe3a5cfad74e56598d855d055006903adc00e38/class_labels_indices.csv",
         bytes: 14_675,
         sha256: "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429",
@@ -339,7 +348,7 @@ const UFREN: Download = Download {
 /// ones memory already holds (LLAMA-CPP.md, 1 Dec).
 const EMBEDDINGGEMMA: Download = Download {
     what: "EmbeddingGemma 300M, memory search",
-    part: Part::Mind,
+    part: Part::Memory,
     url: "https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/0f741b5a6585bd53aeb15cd1372c56f2a0f65e12/embeddinggemma-300M-Q8_0.gguf",
     bytes: 333_590_944,
     sha256: "b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63",
@@ -446,7 +455,7 @@ impl With {
 /// What `found` leaves to do, of talking and what `with` adds. ffmpeg comes only when the computer has none.
 pub fn plan<'a>(found: &[(&'a Download, Found)], have: Have, with: With) -> Plan<'a> {
     let wanted = |download: &Download| match download.part {
-        Part::Voice | Part::Mind => true,
+        Part::Voice | Part::Hearing | Part::Mind | Part::Memory => true,
         Part::Library => with.library,
         Part::Sight => with.sight,
         Part::Camera => with.sight && !have.ffmpeg,
@@ -612,7 +621,7 @@ mod tests {
     fn a_first_run_gets_only_what_talking_needs() {
         let found: Vec<_> = DOWNLOADS.iter().map(|d| (d, Found::Missing { have: 0 })).collect();
         let talk = plan(&found, Have::default(), With::default());
-        assert!(talk.downloads.iter().all(|d| matches!(d.part, Part::Voice | Part::Mind)), "{:?}", talk.listing());
+        assert!(talk.downloads.iter().all(|d| Part::TALKING.contains(&d.part)), "{:?}", talk.listing());
         let sight = plan(&found, Have::default(), With::SIGHT);
         assert_eq!(sight.downloads.iter().filter(|d| matches!(d.part, Part::Sight | Part::Camera)).count(), 3);
         let lines = talk.listing();

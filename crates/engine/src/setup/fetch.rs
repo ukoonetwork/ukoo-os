@@ -15,6 +15,19 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(15);
 // Per read, not per file: a server silent this long has stalled, and running setup again carries on.
 const SILENT_FOR_AT_MOST: Duration = Duration::from_secs(60);
 
+/// A download refused for what came rather than how it came: another fingerprint or size than the manifest's. Trying
+/// again won't help, as it does when a connection drops.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 pub fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().connect_timeout(CONNECT_WITHIN).read_timeout(SILENT_FOR_AT_MOST).user_agent("ukoo-setup").build()?)
 }
@@ -91,10 +104,14 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
         // A server that ignores the range sends the whole file again.
         let mut done = if status == reqwest::StatusCode::PARTIAL_CONTENT { from } else { 0 };
         let mut file = if done > 0 { OpenOptions::new().append(true).open(&part)? } else { File::create(&part)? };
-        while let Some(bytes) = resp.chunk().await? {
+        while let Some(bytes) = resp.chunk().await.with_context(|| format!("the download from {} stopped", host(download.url)))? {
             file.write_all(&bytes)?;
             done += bytes.len() as u64;
-            ensure!(done <= download.bytes, "{} is bigger than it should be; run setup again", download.what);
+            if done > download.bytes {
+                drop(file);
+                std::fs::remove_file(&part).ok();
+                return Err(Refused(format!("{} is bigger than it should be, so it was deleted; run setup again", download.what)).into());
+            }
             progress(done, download.bytes);
         }
         file.sync_all()?;
@@ -104,12 +121,13 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
     let sha = tokio::task::spawn_blocking(move || sha256(&checked)).await??;
     if sha != download.sha256 {
         std::fs::remove_file(&part).ok();
-        bail!(
+        return Err(Refused(format!(
             "{} came with another fingerprint than the one Ukoo OS was tested with, so it was deleted. Run setup again; if it \
              happens again, the file changed at {}.",
             download.what,
             host(download.url)
-        );
+        ))
+        .into());
     }
     std::fs::rename(&part, path)?;
     Ok(())
@@ -134,7 +152,9 @@ pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result
     let inner = if staging.join(name).is_dir() { staging.join(name) } else { staging.clone() };
     let (checked, wanted) = (inner.clone(), download.inside);
     let whole = tokio::task::spawn_blocking(move || unpacked_files(&checked, wanted)).await??;
-    ensure!(whole, "{} doesn't hold the files Ukoo OS was tested with", download.what);
+    if !whole {
+        return Err(Refused(format!("{} doesn't hold the files Ukoo OS was tested with", download.what)).into());
+    }
     if place.exists() {
         std::fs::remove_dir_all(place)?;
     }

@@ -48,7 +48,7 @@ cargo build --release
 ```
 
 - `cargo xtask fetch` gets sherpa-onnx's libraries, which the engine links, and checks their fingerprint. On Linux it prints the `SHERPA_ONNX_LIB_DIR` line to export.
-- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, llama.cpp's server, the Mind and memory search. Each model runs in a `llama-server` of its own, which Fren starts when it's first needed, on this computer's own address behind a key made at each start, and stops to free its memory.
+- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, llama.cpp's server, the Mind and memory search. The Ukoo app runs the same setup in its window, where it also takes your name, a voice and a check of the microphone while the downloads come. Each model runs in a `llama-server` of its own, which Fren starts when it's first needed, on this computer's own address behind a key made at each start, and stops to free its memory.
 - `ukoo talk` starts Fren and opens its face page. With an empty memory, Fren starts by getting to know you.
 - `cargo install --path crates/engine` puts `ukoo` on your PATH; `cargo xtask pack` makes the Ukoo app and its DMG on a Mac (it needs the Tauri CLI); `cargo xtask release <tag>` drafts a release on [the releases page](https://github.com/ukoonetwork/ukoo-releases), which the app from there updates from.
 

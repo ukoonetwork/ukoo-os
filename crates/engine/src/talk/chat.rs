@@ -41,7 +41,7 @@ use crate::talk::coach::{Room, Table};
 use crate::talk::docs;
 use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
-use crate::talk::meeting::{HOW, meet, offer_due, remember_answer, set_up, settle};
+use crate::talk::meeting::{HOW, after_setup, meet, offer_due, remember_answer, set_up, settle, welcome};
 use crate::talk::memories;
 use crate::talk::onboarding::{self, Change, FirstMeeting};
 use crate::talk::people::{self, Who};
@@ -269,7 +269,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
             screen.note("No keyword detector: a spoken \"stop\" brakes once it's heard as words. Stop on the page brakes at once.");
         }
     }
-    let mut meeting = args.meet.then(|| FirstMeeting::new(ears.is_some()));
+    let mut meeting = if args.meet { Some(FirstMeeting::new(ears.is_some())) } else { after_setup(store, ears.is_some())? };
     // Voiceprints of the lines the first conversation asks for, until there are enough for the owner's.
     let mut prints: Vec<Vec<f32>> = Vec::new();
     // Said once, at the next wake.
@@ -284,6 +284,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
         }
         screen.note(HOW);
         meet(parts, steps);
+        // Started by itself after setup once only: a restart before an answer leaves it to "set me up".
+        store.set_setting(onboarding::PROGRESS, &steps.progress())?;
     }
     let (mut dropped_shown, mut gaps_shown) = (0, (0, 0));
     let mut coach_at = Instant::now();
@@ -559,6 +561,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         None
                     }
                 },
+                // Setup's, from a page left open since setup: Fren has everything already.
+                FromPage::Download | FromPage::Name(_) | FromPage::OpenSettings(_) | FromPage::Finish => None,
             }
             // Anything else done on the page is nothing to the floor, but says someone is there.
             .or(Some(Event::Touched)),
@@ -779,6 +783,9 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                                     settle(store, &screen, changes)?;
                                     store.set_setting(onboarding::PROGRESS, &steps.progress())?;
                                     meet(parts, steps);
+                                    if steps.done() {
+                                        welcome(store, &screen)?;
+                                    }
                                 }
                                 steps.done() || steps.paused()
                             }

@@ -24,20 +24,23 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
-use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, Url, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{
+    AppHandle, DragDropEvent, Manager, RunEvent, Url, UserAttentionType, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+};
 #[cfg(target_os = "macos")]
 use tauri::{LogicalPosition, TitleBarStyle};
 use tokio::sync::{mpsc, watch};
 use ukoo_protocol::FromClient;
 
 use crate::client::Muting;
-use crate::engine::Engine;
+use crate::engine::{Engine, News};
 
 const MAIN: &str = "main";
 
 const TRAY: &str = "ukoo";
 // The menu shows it beside Mute; the window takes it while it has the focus.
 const MUTE_KEYS: &str = "Shift+CmdOrCtrl+M";
+const OPEN: &str = "Open Ukoo";
 
 /// What the app keeps: the page's address as it changes, the menu's line to Fren, what's muted as its status last said,
 /// the engine when it runs its own, and how far Settings' Uninstall has got.
@@ -61,11 +64,12 @@ impl Shell {
     }
 }
 
-/// The menu's items that follow what's muted.
+/// The menu's items that follow what's muted, and Open Ukoo, which says how far setup is while it runs.
 struct Items {
     talk: MenuItem<tauri::Wry>,
     mute: MenuItem<tauri::Wry>,
     mic: MenuItem<tauri::Wry>,
+    open: MenuItem<tauri::Wry>,
 }
 
 fn main() {
@@ -116,6 +120,7 @@ fn main() {
                 return Ok(());
             }
             let (menu, items) = tray(app.handle())?;
+            let open_item = items.open.clone();
             tauri::async_runtime::spawn(update::watch(app.handle().clone(), menu));
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
@@ -125,7 +130,7 @@ fn main() {
             match (page, handle.state::<Shell>().engine.clone()) {
                 (Some(page), _) => show(&handle, page),
                 (None, Some(engine)) => {
-                    tauri::async_runtime::spawn(async move { engine.keep_running(|page| show(&handle, page)).await });
+                    tauri::async_runtime::spawn(async move { engine.keep_running(|news| told(&handle, &open_item, news)).await });
                 }
                 (None, None) => unreachable!("an app with no page to show runs its own Fren"),
             }
@@ -194,6 +199,7 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
     let talk = MenuItem::with_id(app, "talk", "Talk", true, None::<&str>)?;
     let mute = MenuItem::with_id(app, "mute", "Mute", true, Some(MUTE_KEYS))?;
     let mic = MenuItem::with_id(app, "mic", "Turn off microphone", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", OPEN, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -202,7 +208,7 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
             &mic,
             &MenuItem::with_id(app, "sleep", "Go to sleep", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "open", "Open Ukoo", true, None::<&str>)?,
+            &open_item,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
@@ -224,7 +230,7 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
             _ => {}
         })
         .build(app)?;
-    Ok((menu, Items { talk, mute, mic }))
+    Ok((menu, Items { talk, mute, mic, open: open_item }))
 }
 
 /// Muted, Mute reads Unmute, Talk and the microphone wait for it, and the menu-bar icon is struck through, as the window's
@@ -256,6 +262,25 @@ fn open(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         window.show().ok();
         window.set_focus().ok();
+    }
+}
+
+/// What the engine's keeper says, done here: a page to show, how far setup is in the menu bar, and once setup is through
+/// the window back, if it was closed, with the Dock's icon bouncing for it.
+fn told(app: &AppHandle, open_item: &MenuItem<Wry>, news: News) {
+    match news {
+        News::Page(address) => show(app, address),
+        News::Downloaded(percent) => drop(open_item.set_text(format!("Open Ukoo · getting Fren ready, {percent}%"))),
+        News::SetUp => {
+            open_item.set_text(OPEN).ok();
+            if let Some(window) = app.get_webview_window(MAIN) {
+                if !window.is_visible().unwrap_or(true) {
+                    window.request_user_attention(Some(UserAttentionType::Informational)).ok();
+                }
+                window.show().ok();
+                window.set_focus().ok();
+            }
+        }
     }
 }
 

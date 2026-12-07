@@ -537,8 +537,8 @@ impl Turns {
         self.listen_until = now.at + LISTEN_FOR;
     }
 
-    /// All of the reading has been said: a document goes on to its next part or page, and at a page's end in a lesson
-    /// Fren asks first, unless the Library's switch has lessons turn pages on their own.
+    /// All of the reading has been said: a document goes on to its next part or page, and at a page's end Fren asks
+    /// first, unless the Library's Auto pages switch turns pages on their own.
     fn read_done(&mut self, now: &When, actions: &mut Vec<Action>) {
         if let Some(at) = self.aloud.as_ref().and_then(|aloud| aloud.book) {
             let leaf = at.leaf;
@@ -549,7 +549,7 @@ impl Turns {
             if leaf.page < at.pages {
                 let next = Leaf { page: leaf.page + 1, part: (leaf.mode == Mode::Teach).then_some(1), how: How::Plain, ..leaf };
                 // A page with nothing taught on it, one read too badly to read out, isn't a lesson to ask about.
-                if leaf.mode == Mode::Read || at.parts == 0 || at.turns_pages {
+                if at.parts == 0 || at.turns_pages {
                     if self.still.ask(now.at) {
                         return self.ask_still(next, now, actions);
                     }

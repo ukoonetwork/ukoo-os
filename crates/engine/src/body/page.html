@@ -1296,6 +1296,65 @@
     #print ol.sources li { margin: 0 0 3pt; }
     #print footer { margin-top: 28pt; font: 500 7pt var(--mono); letter-spacing: .14em; color: #8a8275; }
   }
+  /* Setup in the app's window, before Fren is on this computer (SHIP-MAC.md, section 4; the design canvas "Ukoo first
+     run"): what Fren needs, then the name, a voice and the microphone while it downloads. The face wakes as it comes. */
+  body.setting-up .stage, body.setting-up .top .tgroup { display: none; }
+  .setstatus { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .setbar { position: absolute; left: 0; right: 0; top: var(--top); height: 2px; background: var(--line); z-index: 7; }
+  .setbar i { display: block; height: 100%; width: 0; background: var(--bone); transition: width .5s; }
+  .setup { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 24px; padding: calc(var(--top) + 20px) var(--gutter) 60px; text-align: center; overflow-y: auto; }
+  .setup .face { width: min(520px, 100%, (100vh - 440px) * 360 / 132); min-width: 200px; opacity: calc(.3 + .7 * var(--wake, 0));
+    filter: brightness(calc(1 + 1.5 * var(--level, 0))); transition: opacity .8s, filter .08s; }
+  .setup .scr { width: min(640px, 100%); display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .setup h1 { margin: 0; font: 600 clamp(30px, 3.4vw, 46px)/1.08 var(--disp); font-stretch: 116%; letter-spacing: -.02em; }
+  .setup .lead { margin: 0; max-width: 34em; font-size: 17px; line-height: 1.55; color: #d9cdb5; }
+  .setup .small { margin: 0; font-size: 13px; line-height: 1.65; color: var(--text2); }
+  .setup .eyebrow { margin: 0; font-size: 10px; color: var(--text2); }
+  .setup .acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 4px; }
+  .setup .go, .welcome .go { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 28px; border-radius: 24px;
+    background: var(--bone); color: var(--onbone); font-size: 16px; font-weight: 600; }
+  .setup .go .i { width: 18px; height: 18px; }
+  .setup .alt { min-height: 48px; padding: 0 22px; border-radius: 24px; box-shadow: inset 0 0 0 1px var(--fill2); font-size: 15px; }
+  .setup .go:hover, .setup .alt:hover, .welcome .go:hover { filter: brightness(1.08); }
+  .setup .link, .welcome .link { color: var(--bone); text-decoration: underline; text-underline-offset: 3px; font-size: 13px; }
+  .setup input.name { width: min(380px, 100%); height: 54px; padding: 0 18px; border-radius: 14px; border: 1px solid var(--fill2);
+    background: var(--card); color: var(--text); font: 22px var(--disp); text-align: center; outline: none; }
+  .setup input.name:focus { border-color: rgba(230, 220, 200, .5); }
+  .setup .voices, .setup .asks { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .setup .voices button { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 104px; padding: 16px;
+    border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); text-align: left; }
+  .setup .voices button[aria-pressed="true"] { background: #1c1a17; box-shadow: inset 0 0 0 1.5px var(--bone); }
+  .setup .voices b { display: flex; align-items: center; gap: 8px; font-size: 18px; }
+  .setup .voices span, .setup .parts span { font-size: 13px; line-height: 1.45; color: var(--text2); }
+  .setup .bubble { margin: 0; padding: 12px 20px; border-radius: 22px 22px 22px 6px; background: #1c1a17; font-size: 22px; line-height: 1.35; }
+  .setup .heard { display: flex; align-items: center; gap: 10px; margin: 0; padding: 11px 16px; border-radius: 14px; background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--cardline); font-size: 14px; }
+  .setup .heard .i { color: #b8d8a8; }
+  .setup .heard:not(.yes) .i { display: none; }
+  .setup ol { margin: 0; padding: 14px 18px 14px 40px; border-radius: 14px; background: var(--card); text-align: left; font-size: 15px; line-height: 1.8; }
+  .setup .asks p { margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline);
+    text-align: left; font-size: 15px; line-height: 1.4; }
+  .setup .parts { width: 100%; margin: 0; padding: 0; list-style: none; text-align: left; border-top: 1px solid var(--line); }
+  .setup .parts li { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .setup .parts b { display: block; margin-bottom: 3px; font-size: 17px; }
+  .setup .parts .mono { flex: none; font-size: 10.5px; color: var(--bone); }
+  .setup .trouble { color: var(--amber); }
+  .setup .dots { position: absolute; bottom: 22px; display: flex; gap: 8px; }
+  .setup .dots i { width: 6px; height: 6px; border-radius: 3px; background: rgba(243, 238, 229, .18); }
+  .setup .dots i.on { background: var(--bone); }
+  /* After the first conversation: how to call Fren, and what it now remembers. */
+  .welcome { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; padding: var(--top) var(--gutter); background: rgba(11, 10, 9, .86); text-align: center; }
+  .welcome h1 { margin: 0; font: 600 clamp(32px, 4vw, 54px)/1 var(--disp); font-stretch: 116%; letter-spacing: -.02em; }
+  .welcome > p { margin: 0; font-size: 17px; color: #d9cdb5; }
+  .welcome .knows { width: min(620px, 100%); margin: 8px 0; padding: 20px 24px; border-radius: 20px; background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--cardline); text-align: left; }
+  .welcome .knows p { margin: 0; }
+  .welcome .knows .mono { font-size: 10px; color: var(--amber); }
+  .welcome .knows .fact { margin: 8px 0 10px; font-size: 20px; line-height: 1.4; }
+  .welcome .knows .lock { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); }
+  @media (max-width: 640px) { .setup .voices, .setup .asks { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body class="offline" data-face="asleep">
@@ -1304,6 +1363,7 @@
   <header class="top" data-tauri-drag-region="deep">
     <b class="title disp" id="title" title="⌥-click for the developer panel">Ukoo</b>
     <span class="spacer"></span>
+    <span class="mono setstatus" id="set-status" role="status" hidden></span>
     <div class="tgroup glass">
       <button class="tb" id="lib-toggle" type="button" aria-pressed="false" aria-controls="lib" title="Library">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4v16H5zM9 6h4v14H9zM14.5 7.5l3.8-1 3.2 12.5-3.8 1z"/></svg>
@@ -1366,6 +1426,90 @@
       </form>
     </div>
   </main>
+
+  <!-- Setup, while Fren isn't on this computer yet: `ukoo setup --serve` sends `setup`, and this shows instead of the stage. -->
+  <div class="setbar" id="set-bar" hidden><i></i></div>
+  <section class="setup" id="setup" aria-label="Setting up Fren" hidden>
+    <div class="face" id="setup-face" data-state="asleep" role="img" aria-label="Fren, waking up as it downloads"></div>
+    <div class="scr" data-screen="welcome">
+      <h1>Meet Fren</h1>
+      <p class="lead">Free and private AI that lives on this <span data-device>Mac</span>. It downloads once, <span id="set-size">about 4 GB</span>, then works without the internet.</p>
+      <div class="acts"><button class="go" id="set-wake" type="button">Wake Fren up</button></div>
+      <p class="small">Fren is an AI, not a person. Going ahead says you're 18 or older.<br><button class="link" id="set-details" type="button">What's downloading</button></p>
+    </div>
+    <div class="scr" data-screen="stopped" hidden>
+      <h1>Fren can't run here</h1>
+      <ul class="parts" id="set-stops"></ul>
+    </div>
+    <div class="scr" data-screen="details" hidden>
+      <h1>What Fren downloads</h1>
+      <p class="lead">Once, each file checked before it's used. Nothing is sent back.</p>
+      <ul class="parts">
+        <li><div><b>Voice</b><span>How Fren speaks.</span></div><span class="mono" data-bytes="voice"></span></li>
+        <li><div><b>Hearing</b><span>How Fren hears you, tells voices apart, and knows when you've finished.</span></div><span class="mono" data-bytes="hearing"></span></li>
+        <li><div><b>Fren's mind</b><span>How Fren thinks. It never leaves this <span data-device>Mac</span>.</span></div><span class="mono" data-bytes="mind"></span></li>
+        <li><div><b>Memory search</b><span>How Fren finds what it remembers about you.</span></div><span class="mono" data-bytes="memory"></span></li>
+      </ul>
+      <div class="acts"><button class="alt" id="set-back" type="button">Back</button></div>
+    </div>
+    <div class="scr" data-screen="name" hidden>
+      <p class="mono eyebrow">Fren is waking up</p>
+      <h1 id="set-name-q">What should Fren call you?</h1>
+      <input class="name" id="set-name" type="text" autocomplete="given-name" spellcheck="false" maxlength="40" placeholder="Your name" aria-labelledby="set-name-q">
+      <p class="small">Typed, so it's spelled right from the start.</p>
+      <div class="acts"><button class="go" id="set-name-go" type="button">Continue</button><button class="alt" id="set-name-skip" type="button">Skip</button></div>
+    </div>
+    <div class="scr" data-screen="voice" hidden>
+      <h1>Pick Fren's voice</h1>
+      <div class="voices" id="set-voices" role="group" aria-label="Fren's voice">
+        <button type="button" data-voice="robot" aria-pressed="true"><b><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M10.2 8.6v6.8l5.6-3.4z"/></svg>Robot</b><span>A calm machine, neither a man nor a woman.</span></button>
+        <button type="button" data-voice="woman" aria-pressed="false"><b><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M10.2 8.6v6.8l5.6-3.4z"/></svg>Woman</b><span>A woman's natural voice.</span></button>
+        <button type="button" data-voice="man" aria-pressed="false"><b><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M10.2 8.6v6.8l5.6-3.4z"/></svg>Man</b><span>A man's natural voice.</span></button>
+      </div>
+      <p class="small" id="set-voice-note"></p>
+      <div class="acts"><button class="go" id="set-voice-go" type="button">Use this voice</button></div>
+    </div>
+    <div class="scr" data-screen="mic" hidden>
+      <p class="bubble" id="set-ask">Hi. Can I hear you?</p>
+      <p class="lead" id="set-mic-why">macOS asks once, for Ukoo. What you say is heard on this Mac, and it stays here.</p>
+      <div class="acts"><button class="go" id="set-mic-on" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>Turn on the microphone</button><button class="alt" id="set-mic-later" type="button">Not now, I'll type</button></div>
+    </div>
+    <div class="scr" data-screen="listening" hidden>
+      <h1>Say anything</h1>
+      <p class="lead">The dots move with your voice. That's Fren hearing you.</p>
+      <p class="heard" id="set-heard"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span id="set-heard-words">Listening…</span></p>
+      <div class="acts"><button class="go" id="set-heard-go" type="button">Sounds good</button></div>
+      <button class="link" id="set-nothing" type="button">Nothing moving?</button>
+    </div>
+    <div class="scr" data-screen="micoff" hidden>
+      <h1>Fren can't hear you yet</h1>
+      <p class="lead">The microphone is off for Ukoo. Turn it on and come back: Ukoo notices by itself.</p>
+      <ol id="set-mic-steps"><li>Open Privacy &amp; Security, then Microphone</li><li>Turn on Ukoo</li><li>Come back here</li></ol>
+      <div class="acts"><button class="go" id="set-settings" type="button">Open microphone settings</button><button class="alt" id="set-type" type="button">Type for now</button></div>
+    </div>
+    <div class="scr" data-screen="almost" hidden>
+      <h1 id="set-almost">Fren's mind is on its way</h1>
+      <p class="mono" id="set-left"></p>
+      <p class="lead" id="set-close-why">You can close this window. Ukoo keeps going in the menu bar and opens again when Fren is ready.</p>
+      <p class="mono eyebrow">Things you'll be able to ask</p>
+      <div class="asks"><p>“Remind me to call Mum at six.”</p><p>“Read me the PDF on my desktop.”</p><p>“Plan a weekend away for four.”</p></div>
+      <div class="acts"><button class="alt" id="set-close" type="button">Close the window</button></div>
+    </div>
+    <p class="small trouble" id="set-trouble" role="alert" hidden></p>
+    <div class="dots" id="set-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </section>
+
+  <!-- After the first conversation, once: how to call Fren, and what it remembers now (`welcome`). -->
+  <section class="welcome" id="welcome" aria-labelledby="welcome-h" hidden>
+    <h1 id="welcome-h">Say “Hey Fren”</h1>
+    <p>Or hold Space and talk. Talk over Fren any time to stop it.</p>
+    <div class="knows">
+      <p class="mono">Fren remembers</p>
+      <p class="fact" id="welcome-knows"></p>
+      <p class="lock"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>Encrypted on this <span data-device>Mac</span>. Nothing here leaves it.<button class="link" id="welcome-mem" type="button">Open memory</button></p>
+    </div>
+    <button class="go" id="welcome-go" type="button">Start talking</button>
+  </section>
 
   <section class="lib" id="lib" data-view="shelf" aria-label="Library">
     <div class="lhome" id="lib-home"></div>
@@ -2919,7 +3063,148 @@
 
   // A reply Fren starts on its own, with nothing new heard, takes the place of what was heard before.
   let answered = false;
+  // Setup, while `ukoo setup --serve` gets Fren onto this computer: the screens follow the person; the face, the bar and
+  // the status line follow the download. A Windows PC is a "computer", with its own words for its settings.
+  const MAC = /Mac/.test(navigator.platform);
+  const PARTS = { voice: "Fren's voice", hearing: "Fren's hearing", mind: "Fren's mind", memory: "memory search" };
+  const SCREENS = ["welcome", "name", "voice", "mic", "listening", "almost"];
+  const setup = { info: null, now: null, trouble: null, screen: null, back: "welcome", name: "", voice: "robot", told: null, heard: false,
+    finished: false, speaking: 0 };
+  const sized = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  const minutes = (ms) => ms < 50_000 ? "less than a minute" : ms < 90_000 ? "about a minute" : `about ${Math.round(ms / 60_000)} minutes`;
+  if (!MAC) {
+    for (const word of document.querySelectorAll("[data-device]")) word.textContent = "computer";
+    $("set-mic-why").textContent = "What you say is heard on this computer, and it stays here.";
+    $("set-mic-steps").replaceChildren(...["Open Settings, then Privacy & security, then Microphone", "Let desktop apps use it", "Come back here"]
+      .map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  }
+  const partIn = (part) => !!setup.info?.parts.some((p) => p.part === part && p.done);
+  function setupShow(screen) {
+    setup.screen = screen;
+    for (const el of document.querySelectorAll("#setup .scr")) el.hidden = el.dataset.screen !== screen;
+    const at = SCREENS.indexOf(screen === "micoff" ? "listening" : screen);
+    [...$("set-dots").children].forEach((dot, n) => dot.classList.toggle("on", n === at));
+    $("set-dots").hidden = at < 0;
+    if (screen === "name") $("set-name").focus();
+    // Through the screens: setup ends, and Fren starts, as soon as everything is in.
+    if (screen === "almost" && !setup.finished) {
+      setup.finished = true;
+      send({ type: "finish" });
+    }
+    drawSetup();
+  }
+  function drawSetup() {
+    const { info, now, trouble } = setup;
+    if (!info) return;
+    const all = info.parts.reduce((sum, part) => sum + part.bytes, 0);
+    const done = info.parts.reduce((sum, part) => sum + (part.done ? part.bytes : 0), 0);
+    const share = info.ready ? 1 : now ? now.all_done_bytes / Math.max(1, now.all_bytes) : done / Math.max(1, all);
+    const voiced = partIn("voice");
+    // Asleep until its voice is in, then awake, brighter as the rest comes.
+    const field = $("setup-face");
+    field.style.setProperty("--wake", String(voiced ? .55 + .45 * share : .2 * share));
+    field.dataset.state = !voiced ? "asleep" : ["mic", "listening", "micoff"].includes(setup.screen) ? "listening"
+      : Date.now() < setup.speaking ? "speaking" : "idle";
+    $("set-bar").firstElementChild.style.width = `${Math.round(100 * share)}%`;
+    $("set-status").textContent = info.stops.length ? "" : info.ready ? "Everything downloaded" : trouble ? "Download paused"
+      : now ? `Getting ${PARTS[now.part]}${now.left_ms ? ` · ${minutes(now.left_ms)} left` : ""}` : `${sized(info.download_bytes)} · works offline after`;
+    $("set-size").textContent = `about ${sized(info.download_bytes)}`;
+    for (const el of document.querySelectorAll("#setup [data-bytes]")) {
+      const part = info.parts.find((p) => p.part === el.dataset.bytes);
+      el.textContent = part ? (part.done ? "In place" : sized(part.bytes)) : "";
+    }
+    $("set-trouble").hidden = !trouble;
+    if (trouble) $("set-trouble").textContent = trouble.retry_ms == null ? trouble.text : `${trouble.text} Trying again in ${Math.round(trouble.retry_ms / 1000)} s.`;
+    const hi = setup.name ? `Hi ${setup.name}` : "Hi";
+    $("set-voice-note").textContent = voiced ? `Each one says “${hi}, I'm Fren.” Change it any time in Settings.`
+      : `Fren's voice is still on its way${now ? `: ${minutes(now.left_ms)}` : ""}. Pick one now and hear it once it's here.`;
+    for (const button of $("set-voices").children) button.setAttribute("aria-pressed", String(button.dataset.voice === setup.voice));
+    $("set-voice-go").textContent = `Use the ${setup.voice} voice`;
+    $("set-ask").textContent = `${hi}. Can I hear you?`;
+    $("set-almost").textContent = info.ready ? "Fren is ready" : now?.part === "mind" || now?.part === "memory" ? "Fren's mind is on its way" : "Fren is almost ready";
+    $("set-left").textContent = info.ready ? "Waking Fren…" : now?.left_ms ? `${minutes(now.left_ms)} left` : "";
+    $("set-close").hidden = $("set-close-why").hidden = info.ready || !window.__TAURI_INTERNALS__;
+  }
+  function showSetup(event) {
+    const first = !setup.info;
+    setup.info = event;
+    if (event.ready) Object.assign(setup, { now: null, trouble: null });
+    document.body.classList.add("setting-up");
+    $("setup").hidden = $("set-status").hidden = false;
+    $("set-bar").hidden = event.stops.length > 0;
+    if (event.stops.length) {
+      $("set-stops").replaceChildren(...event.stops.map((stop) => Object.assign(document.createElement("li"), { textContent: stop })));
+      setupShow("stopped");
+    } else if (first) setupShow("welcome");
+    else drawSetup();
+  }
+  // What the microphone hears while setup checks it: the face brightens with it, and silence means the system refuses it.
+  function heardSetup(event) {
+    $("setup-face").style.setProperty("--level", String(event.level));
+    if (event.silent) {
+      if (setup.screen === "listening") setupShow("micoff");
+      return;
+    }
+    if (event.level > .15) setup.heard = true;
+    if (setup.screen === "micoff") setupShow("listening");
+    $("set-heard").classList.toggle("yes", setup.heard);
+    $("set-heard-words").textContent = event.microphone ? `${setup.heard ? "Hearing you" : "Listening"} on ${event.microphone}` : "Listening…";
+  }
+  $("set-wake").addEventListener("click", () => { send({ type: "download" }); setupShow("name"); });
+  $("set-details").addEventListener("click", () => { setup.back = setup.screen; setupShow("details"); });
+  $("set-back").addEventListener("click", () => setupShow(setup.back));
+  function named() {
+    const name = $("set-name").value.trim();
+    if (name) {
+      setup.name = name;
+      send({ type: "name", name });
+    }
+    setupShow("voice");
+  }
+  $("set-name-go").addEventListener("click", named);
+  $("set-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); named(); } });
+  $("set-name-skip").addEventListener("click", () => setupShow("voice"));
+  // Picked, a voice is kept, and says hello once it's here.
+  const tellVoice = () => { send({ type: "voice", name: setup.voice }); setup.told = setup.voice; };
+  for (const button of $("set-voices").children) {
+    button.addEventListener("click", () => {
+      setup.voice = button.dataset.voice;
+      if (partIn("voice")) {
+        tellVoice();
+        setup.speaking = Date.now() + 2500;
+        setTimeout(drawSetup, 2600);
+      }
+      drawSetup();
+    });
+  }
+  $("set-voice-go").addEventListener("click", () => { if (setup.told !== setup.voice) tellVoice(); setupShow("mic"); });
+  $("set-mic-on").addEventListener("click", () => { setup.heard = false; send({ type: "mic", on: true }); setupShow("listening"); });
+  $("set-mic-later").addEventListener("click", () => setupShow("almost"));
+  function micDone() {
+    send({ type: "mic", on: false });
+    $("setup-face").style.setProperty("--level", "0");
+    setupShow("almost");
+  }
+  $("set-heard-go").addEventListener("click", micDone);
+  $("set-type").addEventListener("click", micDone);
+  $("set-nothing").addEventListener("click", () => setupShow("micoff"));
+  $("set-settings").addEventListener("click", () => send({ type: "open_settings", for: "microphone" }));
+  $("set-close").addEventListener("click", () => window.__TAURI_INTERNALS__?.invoke("plugin:window|close", { label: "main" }));
+
+  // After the first conversation, once: how to call Fren and what it remembers, until they talk or close it.
+  function showWelcome(event) {
+    $("welcome-knows").textContent = event.name
+      ? `You're ${event.name}${event.keeps_speech ? ", and you're happy for Fren to learn your voice" : ""}.`
+      : event.keeps_speech ? "You're happy for Fren to learn your voice." : "Nothing about you yet: Fren learns as you talk.";
+    $("welcome").hidden = false;
+    $("welcome-go").focus();
+  }
+  const welcomeClose = () => { $("welcome").hidden = true; };
+  $("welcome-go").addEventListener("click", () => { welcomeClose(); send({ type: "wake" }); });
+  $("welcome-mem").addEventListener("click", () => { welcomeClose(); memOpen(true); });
+
   function show(event) {
+    if (event.type === "said") welcomeClose();
     switch (event.type) {
       case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
       case "state": setState(event.state); break;
@@ -3012,6 +3297,11 @@
       case "note": addActivity(event.text); break;
       case "starting": showStarting(event); break;
       case "started": endStarting(); break;
+      case "setup": showSetup(event); break;
+      case "downloading": Object.assign(setup, { now: event, trouble: null }); drawSetup(); break;
+      case "setup_trouble": setup.trouble = event; drawSetup(); break;
+      case "heard": heardSetup(event); break;
+      case "welcome": showWelcome(event); break;
       case "status":
         showMind(event.mind, event.minds ?? []);
         showMindPick(event.mind, event.minds ?? []);
@@ -3098,6 +3388,12 @@
   $("mute").addEventListener("click", toggleMute);
   $("card-close").addEventListener("click", () => hideCard(true));
   document.addEventListener("keydown", (e) => {
+    // Setup's screens take the keys as any page does; Esc or Space closes the welcome card, and Space then talks.
+    if (document.body.classList.contains("setting-up")) return;
+    if (!$("welcome").hidden && (e.key === "Escape" || e.key === " ")) {
+      welcomeClose();
+      if (e.key === "Escape") return;
+    }
     // Open, Settings take the keys: Esc closes them, and Space presses their buttons.
     if (settingsShown()) {
       if (e.key === "Escape") settingsOpen(false);
@@ -3820,7 +4116,7 @@
       seg.append(button);
     }
     const turns = make("div", { className: "lseg lturns", id: "lib-turns" },
-      make("button", { type: "button", textContent: "Auto pages", title: "Go on to the next page without asking", onclick: () => {
+      make("button", { type: "button", textContent: "Auto pages", title: "Go on to the next page without asking, reading or teaching", onclick: () => {
         if (settings) set("teach_turns_pages", !settings.teach_turns_pages);
       } }));
     // Asked here, a question stops Fren like words said to it, and goes with this page's parts.
@@ -3847,11 +4143,11 @@
     if (!settings) send({ type: "settings" });
     readerState();
   }
-  // Teaching's switch to go on to the next page without asking, as the settings last said.
+  // The switch to go on to the next page without asking, in either mode, as the settings last said.
   function showTurns() {
     const turns = $("lib-turns");
     if (!turns) return;
-    turns.hidden = lib.mode !== "teach" || !settings;
+    turns.hidden = !settings;
     turns.firstChild.setAttribute("aria-pressed", String(!!settings?.teach_turns_pages));
   }
   // Fren reading or teaching the page shown, not answering a question about it.
@@ -3876,10 +4172,12 @@
     drawLesson();
   }
 
-  // Fren goes on in the mode picked, on the page shown: from where it stopped when that's the page it's on.
+  // Fren goes on in the mode picked, on the page shown: from where it stopped when that's the page it's on. Muted, play
+  // means to hear it, so it unmutes first.
   function goOn() {
     if (!lib.book || !lib.page) return;
     Object.assign(lib, { follow: true, turning: true });
+    if (muted) send({ type: "unmute" });
     send({ type: "read", book: lib.book.book, mode: lib.mode, page: lib.page.page });
   }
   function switchMode(mode) {
@@ -4138,7 +4436,32 @@
     renderLib();
     if (!same && !lib.turning) $("lib-desk").scrollTop = 0;
   }
+  // While Fren reads or teaches a document the screen stays on, until five minutes after the last part it began.
+  const screenOn = { lock: null, asking: false, until: 0, timer: 0 };
+  function keepScreenOn() {
+    screenOn.until = Date.now() + 5 * 60 * 1000;
+    clearTimeout(screenOn.timer);
+    screenOn.timer = setTimeout(() => screenOn.lock?.release(), screenOn.until - Date.now());
+    lockScreen();
+  }
+  async function lockScreen() {
+    if (screenOn.lock || screenOn.asking || !navigator.wakeLock || document.hidden || Date.now() >= screenOn.until) return;
+    screenOn.asking = true;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      lock.addEventListener("release", () => { if (screenOn.lock === lock) screenOn.lock = null; });
+      screenOn.lock = lock;
+    } catch {
+      // Refused (low battery, or a page not shown): the screen sleeps as it would.
+    } finally {
+      screenOn.asking = false;
+    }
+  }
+  // A hidden page loses its lock: shown again mid-reading, it takes it back.
+  document.addEventListener("visibilitychange", lockScreen);
+
   function showAt(event) {
+    keepScreenOn();
     const was = lib.at;
     // Where this piece starts in its part: where the last one said in it ended.
     lib.from = event.mode === "read" ? Math.min(lib.said[event.part] ?? 0, event.upto ?? 0) : 0;

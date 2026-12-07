@@ -8,6 +8,9 @@ use crate::talk::chatty;
 
 /// The setting that keeps how far the first conversation got, so a restart carries on from there.
 pub const PROGRESS: &str = "onboarding";
+/// What the Ukoo app's setup leaves in `PROGRESS` once the person is through its screens: Fren's first start greets
+/// them by the name they typed there and goes on with the first conversation.
+pub const AFTER_SETUP: &str = "setup";
 // Misses in a row before Fren moves on from a name it can't make out.
 const MOST_MISSES: u8 = 2;
 // Said around a name, not part of it.
@@ -136,6 +139,15 @@ enum Asked {
 impl FirstMeeting {
     pub fn new(hears: bool) -> FirstMeeting {
         FirstMeeting { step: Step::AskName { misses: 0 }, hears, sight_later: false, lead: None, paused: false }
+    }
+
+    /// Straight after the app's setup: a hello by the name typed there, then on past asking it; from the name question
+    /// when none was typed.
+    pub fn after_setup(name: Option<&str>, hears: bool) -> FirstMeeting {
+        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else { return FirstMeeting::new(hears) };
+        let step = if hears { Step::Voice { done: 0 } } else { Step::KeepSpeech { unclear: false } };
+        let lead = format!("Hi {name}! I'm {NAME}, an AI, not a person, and I'm made for grown-ups.");
+        FirstMeeting { step, hears, sight_later: false, lead: Some(lead), paused: false }
     }
 
     /// Carries on from saved progress; none once it's done.
@@ -607,5 +619,20 @@ mod tests {
         assert!(FirstMeeting::resume("done", true).is_none());
         assert_eq!(FirstMeeting::resume("tries:stop:3", true).unwrap().progress(), "sight", "an older Ukoo's tries come before sight");
         assert_eq!(FirstMeeting::resume("nonsense", true).unwrap().progress(), "name");
+    }
+
+    #[test]
+    fn after_setup_it_greets_by_the_typed_name_and_never_asks_it() {
+        let steps = FirstMeeting::after_setup(Some(" Amara "), true);
+        assert!(steps.line().starts_with("Hi Amara! I'm Fren, an AI, not a person"), "{}", steps.line());
+        assert!(steps.line().contains("tell me a bit about your day"), "{}", steps.line());
+        assert_eq!(steps.progress(), "voice");
+        let typed = FirstMeeting::after_setup(Some("Amara"), false);
+        assert!(typed.line().contains("keep the sound"), "without a microphone, on to keeping speech: {}", typed.line());
+        for unnamed in [None, Some("  ")] {
+            let steps = FirstMeeting::after_setup(unnamed, true);
+            assert_eq!(steps.progress(), "name", "no name typed: it asks");
+            assert!(steps.line().ends_with("What should I call you?"));
+        }
     }
 }

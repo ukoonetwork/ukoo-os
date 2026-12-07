@@ -1,5 +1,5 @@
-//! Fren's engine, `ukoo serve`, run beside the app: started at launch, started again when it dies or once a memory job it
-//! stopped for is done, stopped at Quit.
+//! Fren's engine, `ukoo serve`, run beside the app: started at launch, after `ukoo setup --serve` on a computer that
+//! hasn't got what Fren needs yet; started again when it dies or once a memory job it stopped for is done, stopped at Quit.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -19,14 +19,30 @@ use tokio::sync::{Notify, watch};
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// How long Uninstall waits for the app to stop watching over a Fren that has stopped, which closes its log.
 const OVER_WITHIN: Duration = Duration::from_secs(15);
-/// How often the app asks again whether setup is done, while its window is open.
-const SETUP_CHECK_EVERY: Duration = Duration::from_secs(5);
 /// What `ukoo setup --check` exits with when something is missing (setup::NEEDS_SETUP in the engine).
 const NEEDS_SETUP: i32 = 2;
 /// How long a log is kept, for support.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Why a memory job or Uninstall can't stop Fren while another memory job has it stopped.
 const BUSY: &str = "Fren is stopped for Forget everything or Export: try again once it's back";
+
+/// What `keep_running` tells the app.
+#[derive(Debug, PartialEq)]
+pub enum News {
+    /// A page to show: setup's, then Fren's at each start.
+    Page(Url),
+    /// How much of what Fren needs is downloaded, in percent, while setup runs.
+    Downloaded(u8),
+    /// Setup is through and Fren is starting: the window comes back for it if it was closed.
+    SetUp,
+}
+
+/// What a run of the engine is: setup's page, or Fren.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Setup,
+    Fren,
+}
 
 pub struct Engine {
     program: PathBuf,
@@ -68,22 +84,22 @@ impl Engine {
         Self { program, args, logs, state, ended, again: Notify::new(), released: Notify::new(), over }
     }
 
-    /// Runs Fren until Quit, handing each start's page address to `show`.
-    pub async fn keep_running(&self, show: impl Fn(Url)) {
-        self.run_until_quit(show).await;
+    /// Sets up and runs Fren until Quit, telling the app each page to show and how setup goes.
+    pub async fn keep_running(&self, tell: impl Fn(News)) {
+        self.run_until_quit(tell).await;
         self.over.send_replace(true);
     }
 
-    async fn run_until_quit(&self, show: impl Fn(Url)) {
+    async fn run_until_quit(&self, tell: impl Fn(News)) {
         let mut log = Log::open(&self.logs);
         place_detector(&mut log);
-        self.set_up(&mut log).await;
+        self.set_up(&mut log, &tell).await;
         let mut restarts = Restarts::default();
         loop {
             if self.state.lock().unwrap().quitting {
                 return;
             }
-            if let Err(e) = self.run(&mut log, &show).await {
+            if let Err(e) = self.run(&mut log, &tell, Job::Fren).await {
                 log.line(&format!("Fren didn't start: {e:#}"));
             }
             let (quitting, held) = {
@@ -98,38 +114,53 @@ impl Engine {
                 self.while_held().await;
                 continue;
             }
-            match restarts.after_stop(Instant::now()) {
-                Some(wait) => tokio::time::sleep(wait).await,
-                None => {
-                    log.line("Fren stopped three times in ten minutes; it starts again from Open Ukoo.");
-                    self.state.lock().unwrap().stopped = true;
-                    self.again.notified().await;
-                    self.state.lock().unwrap().stopped = false;
-                    restarts = Restarts::default();
-                }
+            if !self.rest_after_stop(&mut restarts, log_for(&mut log, "Fren")).await {
+                return;
             }
         }
     }
 
-    /// On a computer that doesn't have what Fren needs yet, opens `ukoo setup` in a window of its own, where it says what
-    /// it will download and asks first, and waits until it's done: a person never needs a terminal for it.
-    async fn set_up(&self, log: &mut Log) {
+    /// After the engine stopped: a short wait, or after a third stop in ten minutes, until Open Ukoo. False at Quit.
+    async fn rest_after_stop(&self, restarts: &mut Restarts, said: impl FnOnce()) -> bool {
+        match restarts.after_stop(Instant::now()) {
+            Some(wait) => tokio::time::sleep(wait).await,
+            None => {
+                said();
+                self.state.lock().unwrap().stopped = true;
+                self.again.notified().await;
+                self.state.lock().unwrap().stopped = false;
+                *restarts = Restarts::default();
+            }
+        }
+        !self.state.lock().unwrap().quitting
+    }
+
+    /// On a computer that hasn't got what Fren needs yet, runs `ukoo setup --serve`, whose page the window shows: it says
+    /// what it will download and asks first, so a person never needs a terminal. It runs until what Fren needs is in
+    /// place, started again, as Fren is, when it stops short.
+    async fn set_up(&self, log: &mut Log, tell: &impl Fn(News)) {
         match self.checked().await {
             Some(true) => return,
-            Some(false) => log.line("Fren needs downloads first: opening ukoo setup"),
-            None => log.line("ukoo setup --check didn't answer: opening ukoo setup, which says why"),
+            Some(false) => log.line("Fren needs downloads first: setting up in the window"),
+            None => log.line("ukoo setup --check didn't answer: setting up in the window, which says why"),
         }
-        if let Err(e) = self.open_setup() {
-            log.line(&format!("Couldn't open ukoo setup: {e:#}"));
-            return;
-        }
-        while self.checked().await != Some(true) {
+        let mut restarts = Restarts::default();
+        loop {
+            if let Err(e) = self.run(log, tell, Job::Setup).await {
+                log.line(&format!("Setup didn't start: {e:#}"));
+            }
             if self.state.lock().unwrap().quitting {
                 return;
             }
-            tokio::time::sleep(SETUP_CHECK_EVERY).await;
+            if self.checked().await == Some(true) {
+                log.line("Setup is done");
+                tell(News::SetUp);
+                return;
+            }
+            if !self.rest_after_stop(&mut restarts, log_for(log, "Setup")).await {
+                return;
+            }
         }
-        log.line("Setup is done");
     }
 
     /// Whether this computer has what Fren needs to talk; none when the check itself failed, such as on a computer too
@@ -146,37 +177,6 @@ impl Engine {
         }
     }
 
-    /// `ukoo setup` in a console window of its own.
-    #[cfg(windows)]
-    fn open_setup(&self) -> Result<()> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        std::process::Command::new(&self.program).arg("setup").creation_flags(CREATE_NEW_CONSOLE).spawn()?;
-        Ok(())
-    }
-
-    /// `ukoo setup` in Terminal, through a script Terminal opens.
-    #[cfg(not(windows))]
-    fn open_setup(&self) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let program = self.program.display().to_string();
-        // Terminal starts the script, not the app, so `--home` reaches it only written in.
-        let home = std::env::var("UKOO_HOME").ok().filter(|home| !home.is_empty());
-        anyhow::ensure!(
-            [Some(&program), home.as_ref()].into_iter().flatten().all(|path| !path.contains('\'')),
-            "the app's folder or --home has a quotation mark in its name"
-        );
-        let home = home.map_or(String::new(), |home| format!("export UKOO_HOME='{home}'\n"));
-        let script = std::env::temp_dir().join("ukoo-setup.command");
-        fs::write(
-            &script,
-            format!("#!/bin/sh\n{home}'{program}' setup\necho\necho 'Ukoo starts by itself once this is done. This window can close.'\n"),
-        )?;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
-        std::process::Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).spawn()?;
-        Ok(())
-    }
-
     /// Waits while a memory job has Fren stopped, or until Quit.
     async fn while_held(&self) {
         loop {
@@ -191,10 +191,14 @@ impl Engine {
         }
     }
 
-    /// One run of `ukoo serve`, from its start to its end; none when Quit or a memory job came first.
-    async fn run(&self, log: &mut Log, show: &impl Fn(Url)) -> Result<()> {
+    /// One run of `ukoo serve`, or of setup's page, from its start to its end; none when Quit or a memory job came first.
+    async fn run(&self, log: &mut Log, tell: &impl Fn(News), job: Job) -> Result<()> {
+        let args: Vec<String> = match job {
+            Job::Fren => ["serve"].into_iter().map(String::from).chain(self.args.iter().cloned()).collect(),
+            Job::Setup => ["setup", "--serve"].into_iter().map(String::from).chain(shared(&self.args)).collect(),
+        };
         let mut command = Command::new(&self.program);
-        command.arg("serve").args(&self.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log.file()?);
+        command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log.file()?);
         // Its own process group, so Quit reaches whatever it started too.
         #[cfg(unix)]
         command.process_group(0);
@@ -207,7 +211,7 @@ impl Engine {
             if state.quitting || state.held {
                 return Ok(());
             }
-            log.line(&format!("Starting {} serve {}", self.program.display(), self.args.join(" ")));
+            log.line(&format!("Starting {} {}", self.program.display(), args.join(" ")));
             let mut child = command.spawn().with_context(|| format!("can't run {}", self.program.display()))?;
             (state.pid, state.input) = (child.id(), child.stdin.take());
             child
@@ -217,18 +221,34 @@ impl Engine {
         let mut first = String::new();
         output.read_line(&mut first).await?;
         match Url::parse(first.trim()) {
-            Ok(address) => show(address),
+            Ok(address) => tell(News::Page(address)),
             Err(_) => log.line(&format!("Its first line wasn't an address: {first}")),
         }
-        // The rest of what it prints is the conversation, which stays sealed in the memory, so it's read and dropped;
-        // the log keeps its errors (its stderr) and the app's own lines.
-        let draining = tokio::spawn(async move { tokio::io::copy_buf(&mut output, &mut tokio::io::sink()).await });
-        let status = child.wait().await;
-        draining.await.ok();
+        let status = match job {
+            // Setup says how far its download is, a line at a time.
+            Job::Setup => {
+                let mut lines = output.lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(percent) = downloaded(&line) {
+                        tell(News::Downloaded(percent));
+                    }
+                }
+                child.wait().await
+            }
+            // The rest of what Fren prints is the conversation, which stays sealed in the memory, so it's read and
+            // dropped; the log keeps its errors (its stderr) and the app's own lines.
+            Job::Fren => {
+                let draining = tokio::spawn(async move { tokio::io::copy_buf(&mut output, &mut tokio::io::sink()).await });
+                let status = child.wait().await;
+                draining.await.ok();
+                status
+            }
+        };
         let mut state = self.state.lock().unwrap();
         (state.pid, state.input) = (None, None);
         self.ended.notify_all();
-        log.line(&format!("Fren ended: {}", status.map_or_else(|e| e.to_string(), |status| status.to_string())));
+        let what = if job == Job::Setup { "Setup" } else { "Fren" };
+        log.line(&format!("{what} ended: {}", status.map_or_else(|e| e.to_string(), |status| status.to_string())));
         Ok(())
     }
 
@@ -387,6 +407,16 @@ impl Restarts {
     }
 }
 
+/// A percent from setup's "downloaded 62" line.
+fn downloaded(line: &str) -> Option<u8> {
+    line.strip_prefix("downloaded ")?.trim().parse::<u8>().ok().filter(|&percent| percent <= 100)
+}
+
+/// What the log says when `what` stopped three times in ten minutes.
+fn log_for<'a>(log: &'a mut Log, what: &'a str) -> impl FnOnce() + 'a {
+    move || log.line(&format!("{what} stopped three times in ten minutes; it starts again from Open Ukoo."))
+}
+
 /// The "Hey Fren" detector the Mac app carries in Contents/Resources, put where Fren looks for it when it isn't there yet:
 /// without it a new person can't wake Fren by voice. Windows' installer puts it there itself.
 fn place_detector(log: &mut Log) {
@@ -485,13 +515,16 @@ mod tests {
         assert_eq!(restarts.after_stop(at(601)), Some(Restarts::WAIT), "the first stop is over ten minutes ago");
     }
 
-    /// A stand-in for `ukoo`: setup finds everything, serve shows an address and runs until its input closes, and any
-    /// other command keeps its arguments and what it read beside it, failing as `ukoo` does when told to export to
-    /// full.ukoo.
+    /// A stand-in for `ukoo`: setup finds everything once `$0.set` is there, as setup's page leaves it; serve shows an
+    /// address and runs until its input closes; and any other command keeps its arguments and what it read beside it,
+    /// failing as `ukoo` does when told to export to full.ukoo.
     #[cfg(unix)]
     const FAKE: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "setup --check") [ -e "$0.set" ] && exit 0; exit 2 ;;
+  "setup --serve") echo "http://127.0.0.1:8/"; echo "downloaded 40"; echo "said nothing"; echo "downloaded 100"; touch "$0.set"; exit 0 ;;
+esac
 case "$1" in
-  setup) exit 0 ;;
   serve) echo "http://127.0.0.1:9/"; cat >/dev/null; touch "$0.ended"; exit 0 ;;
 esac
 printf '%s\n' "$@" >"$0.args"
@@ -501,9 +534,9 @@ case "$3" in
 esac
 "#;
 
-    /// FAKE, as `ukoo` in a new folder of its own for `test`.
+    /// FAKE, as `ukoo` in a new folder of its own for `test`, set up already unless `fresh`.
     #[cfg(unix)]
-    fn fake_ukoo(test: &str) -> PathBuf {
+    fn fake_ukoo(test: &str, fresh: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join(format!("ukoo-app-{test}-{}", std::process::id()));
         fs::remove_dir_all(&folder).ok();
@@ -511,13 +544,16 @@ esac
         let program = folder.join("ukoo");
         fs::write(&program, FAKE).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        if !fresh {
+            fs::write(program.with_extension("set"), "").unwrap();
+        }
         program
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn export_sends_the_passphrase_through_the_input_never_the_arguments() {
-        let program = fake_ukoo("export");
+        let program = fake_ukoo("export", false);
         let args = ["--db", "/tmp/copy.sqlite", "--mind", "qwen3:14b"].map(String::from).to_vec();
         let engine = Engine::at(program.clone(), args, program.with_file_name("logs"));
         let read = |end: &str| fs::read_to_string(program.with_extension(end)).unwrap();
@@ -538,12 +574,12 @@ esac
     #[test]
     fn a_memory_job_runs_with_fren_stopped_then_fren_starts_again() {
         tauri::async_runtime::block_on(async {
-            let program = fake_ukoo("job");
+            let program = fake_ukoo("job", false);
             let engine = Arc::new(Engine::at(program.clone(), Vec::new(), program.with_file_name("logs")));
             let (shown, mut addresses) = tokio::sync::mpsc::unbounded_channel();
             let running = tauri::async_runtime::spawn({
                 let engine = engine.clone();
-                async move { engine.keep_running(move |address| drop(shown.send(address))).await }
+                async move { engine.keep_running(move |news| drop(shown.send(news))).await }
             });
             assert!(addresses.recv().await.is_some(), "Fren starts");
 
@@ -561,6 +597,37 @@ esac
             running.await.unwrap();
             fs::remove_dir_all(program.parent().unwrap()).unwrap();
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_computer_is_set_up_in_the_window_then_fren_starts() {
+        tauri::async_runtime::block_on(async {
+            let program = fake_ukoo("setup", true);
+            let engine = Arc::new(Engine::at(program.clone(), Vec::new(), program.with_file_name("logs")));
+            let (told, mut news) = tokio::sync::mpsc::unbounded_channel();
+            let running = tauri::async_runtime::spawn({
+                let engine = engine.clone();
+                async move { engine.keep_running(move |said| drop(told.send(said))).await }
+            });
+            let page = |address: &str| News::Page(Url::parse(address).unwrap());
+            for expected in
+                [page("http://127.0.0.1:8/"), News::Downloaded(40), News::Downloaded(100), News::SetUp, page("http://127.0.0.1:9/")]
+            {
+                assert_eq!(news.recv().await, Some(expected));
+            }
+            engine.clone().stop_for_good().await.unwrap();
+            running.await.unwrap();
+            fs::remove_dir_all(program.parent().unwrap()).unwrap();
+        });
+    }
+
+    #[test]
+    fn reads_how_far_setup_is_from_its_lines_alone() {
+        assert_eq!(downloaded("downloaded 62"), Some(62));
+        assert_eq!(downloaded("downloaded 100"), Some(100));
+        assert_eq!(downloaded("downloaded 101"), None);
+        assert_eq!(downloaded("http://127.0.0.1:8/"), None);
     }
 
     #[test]
