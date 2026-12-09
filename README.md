@@ -1,24 +1,41 @@
 # Ukoo OS
 
-A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models, or, as the app from the releases page, to look for a newer version of itself.
+A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models and, in the released app, to check once a day for a new version.
 
-**Status:** early, and used by very few people so far. It runs on Macs with Apple silicon; a Windows build is in progress. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
+**Status:** early, and used by very few people so far. It runs on Macs with Apple silicon, and on Windows PCs, where it's newer and less tried. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
 
 ## What Fren does
 
-- **Talks by voice**, a robot's, a woman's or a man's, with its questions going up at the end, or by typing on its face page, and keeps a conversation going the way a friend would.
+- **Talks by voice** (a robot's, a woman's or a man's) or by typing, and keeps a conversation going the way a friend would.
 - **Remembers** what you tell it, and who's talking when others join in.
 - **Keeps reminders and plans**, and writes short reports.
-- **Looks things up**: Wikipedia, or with a key of your own, Exa's or Brave's web search and their news, which research mode needs to follow topics.
+- **Looks things up** on Wikipedia, or on the web and in the news with an Exa or Brave key of your own. With a key, research mode follows the news on topics you pick.
 - **Reads documents** (PDF and Word) aloud in its Library, teaches them part by part and quizzes you on them.
 - **Sees**, when you switch the camera on in Settings: a photo when the talk needs one, shown to you, never kept.
 
+## Get Ukoo
+
+Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 16 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; the models take about 8 GB of disk.
+
+The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
+
+- **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway.
+- **Windows:** if you see "Windows protected your PC", click More info, then Run anyway.
+
+On its first start, the app sets itself up in its window: it takes your name, a voice and a check of the microphone while the downloads come.
+
+## How it works
+
+Fren listens for its name, turns what it hears into words, and thinks with a Mind: a language model on your computer, by default UFren, Ukoo's own small one. It answers in its own voice and keeps what matters in its memory. One program, `ukoo`, does all of this. It runs the Mind and memory search each in a `llama-server` of its own, started when first needed, on localhost behind a key made fresh at each start, and stopped to free the memory. Fren's face is a page `ukoo` serves, where you can also type; the Ukoo app is a window on that page, with an icon in the menu bar, or the tray on Windows.
+
 ## What stays on your computer
 
-- The memory is one encrypted file (SQLCipher), its key in the system keychain. `ukoo memory` exports, imports and forgets it.
-- The sound of what's said is kept only if you switch that on, and then it's everyone's in the room. It goes after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
+- The memory is one encrypted file (SQLCipher), its key in the system's keychain, or the Credential Manager on Windows. `ukoo memory` exports, imports and forgets it.
+- Recordings of what's said are kept only if you switch them on, and then they include everyone in the room. They go after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
-- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; the downloads `ukoo setup` lists before fetching them; and, in the app from the releases page, a daily look there for a newer version, which goes in when you restart it. Fren looks things up only when asked, unless you switch on looking things up without asking in Settings. Fren puts up a map or a picture only when you ask to see one. There's no telemetry.
+- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. There's no telemetry.
+- Fren looks things up only when asked, unless you switch on *Look things up without asking* in Settings, and puts up a map or a picture only when you ask to see one.
+- The released app looks at the latest release once a day. It downloads a new version only when you click Download, or by itself with *Auto update* on in Settings, and installs it when Ukoo restarts.
 
 ## Looking things up
 
@@ -30,13 +47,15 @@ security add-generic-password -s "Ukoo OS web search" -a web -w
 
 On Windows it goes in the Credential Manager as a generic credential named `Ukoo OS web search:web` (or `:brave`). `ukoo web` says which keys it finds and which search goes first.
 
-## What it needs
-
-- A Mac with Apple silicon, macOS 14 or later (the Ukoo app needs 15), and 16 GB of memory.
-- About 8 GB of disk for the models.
-- Rust from [rustup](https://rustup.rs): `rust-toolchain.toml` pins the version, and rustup installs it on the first build.
-
 ## Build and run
+
+To build it you need:
+
+- Rust from [rustup](https://rustup.rs): `rust-toolchain.toml` pins the version, and rustup installs it on the first build.
+- On a Mac, Xcode's command line tools: `xcode-select --install`. The `ukoo` program runs on macOS 14 too; the app needs 15.
+- On Linux, the packages CI installs on Ubuntu: `build-essential pkg-config libssl-dev libasound2-dev libbsd-dev`.
+
+### The `ukoo` program
 
 ```bash
 git clone https://github.com/ukoonetwork/ukoo-os.git
@@ -47,20 +66,38 @@ cargo build --release
 ./target/release/ukoo talk
 ```
 
-- `cargo xtask fetch` gets sherpa-onnx's libraries, which the engine links, and checks their fingerprint. On Linux it prints the `SHERPA_ONNX_LIB_DIR` line to export.
-- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one: the voice and hearing models, llama.cpp's server, the Mind and memory search. The Ukoo app runs the same setup in its window, where it also takes your name, a voice and a check of the microphone while the downloads come. Each model runs in a `llama-server` of its own, which Fren starts when it's first needed, on this computer's own address behind a key made at each start, and stops to free its memory.
-- `ukoo talk` starts Fren and opens its face page. With an empty memory, Fren starts by getting to know you.
-- `cargo install --path crates/engine` puts `ukoo` on your PATH; `cargo xtask pack` makes the Ukoo app and its DMG on a Mac (it needs the Tauri CLI); `cargo xtask release <tag>` drafts a release on [the releases page](https://github.com/ukoonetwork/ukoo-os/releases), which the app from there updates from.
+- `cargo xtask fetch` gets sherpa-onnx's libraries, which the engine links, and checks their fingerprint. On Linux and Windows it prints the `SHERPA_ONNX_LIB_DIR` line to export before building.
+- `ukoo setup` lists every download it needs, with its size, source and licence, asks once, then fetches and checks each one into `~/.ukoo`: the voice and hearing models, llama.cpp's server, the Mind and memory search.
+- `ukoo talk` starts Fren and opens its face page. With an empty memory, Fren starts by getting to know you. `ukoo chat` talks by typing, in the terminal.
+- For any voice to wake Fren before it knows yours, `ukoo` needs the detector the app carries, in `~/.ukoo/models/keywords`:
 
-### More than one Ukoo on a Mac
+  ```bash
+  curl -fL --create-dirs -o ~/.ukoo/models/keywords/any-voice.onnx https://github.com/ukoonetwork/ukoo-os/releases/download/windows-parts/any-voice.onnx
+  ```
 
-Ukoo keeps everything, its memory too, in `~/.ukoo`. `--home <folder>` gives a Ukoo a folder of its own, `<folder>/.ukoo`, so it starts as a new person's would and never touches the first:
+- `cargo install --path crates/engine` puts `ukoo` on your PATH. [The engine's README](crates/engine/README.md) lists every command.
+
+### The Ukoo app, on a Mac
+
+From the clone:
 
 ```bash
-open -n -a Ukoo --args --home ~/ukoo-second
+cargo install tauri-cli --version 2.12.6 --locked
+curl -fL --create-dirs -o models/keywords/any-voice.onnx https://github.com/ukoonetwork/ukoo-os/releases/download/windows-parts/any-voice.onnx
+cargo xtask pack
+open target/app/release/bundle/macos/Ukoo.app
 ```
 
-`ukoo` reads the same as `UKOO_HOME=~/ukoo-second ukoo talk`. Each home has its own memory, its own key in the keychain, its own logs and its own downloads; to share the voice models instead of fetching them again, link its `models` folder to the first one's before its first start (`mkdir -p ~/ukoo-second/.ukoo && ln -s ~/.ukoo/models ~/ukoo-second/.ukoo/models`). The Minds are in `models` too, so a linked home shares them. Opened again on a home whose Ukoo is running, Ukoo brings that one's window up.
+- `cargo xtask pack` fetches sherpa-onnx's libraries if they aren't there, builds the engine, packs it in the app with the libraries and the detector, whose fingerprint it checks, and prints where it left `Ukoo.app`; a DMG goes beside it, in `target/app/release/bundle`. The app is signed ad hoc, for this Mac.
+- A build you open uses `~/.ukoo`, memory and all, like an installed Ukoo. `--home` gives it a folder of its own, `<folder>/.ukoo`, where it starts as a new person's would and never touches the first: `open -n target/app/release/bundle/macos/Ukoo.app --args --home ~/ukoo-try`. For `ukoo`, it's `UKOO_HOME=~/ukoo-try ukoo talk`.
+- Each home has its own memory, key, logs and downloads. To share the models, Minds included, instead of fetching them again, link its `models` folder to the first one's before its first start: `mkdir -p ~/ukoo-try/.ukoo && ln -s ~/.ukoo/models ~/ukoo-try/.ukoo/models`.
+
+### Windows and Linux
+
+- On Windows, CI builds the installer: [windows.yml](.github/workflows/windows.yml) shows each step, from the libraries to the installer.
+- On Linux, the engine builds and passes its tests, as CI checks on Ubuntu 24.04, but Fren doesn't run there yet: `ukoo setup` knows only Macs and Windows PCs.
+
+## Checks
 
 Every change passes these, as CI runs them:
 
@@ -70,19 +107,19 @@ cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 ```
 
-On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D warnings` and `cargo test --release -p ukoo-app`. The live evals (`#[ignore]`) need the models `ukoo setup` fetches: `cargo test --release -- --ignored <eval>`. One that compares other Minds needs each as a GGUF in `~/.ukoo/models/minds`, named like `qwen3-14b.gguf` for `qwen3:14b`.
+On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D warnings` and `cargo test --release -p ukoo-app`. The live evals (`#[ignore]`) need the models `ukoo setup` fetches: `cargo test --release -- --ignored <eval>`. Some also need another Mind, as a GGUF in `~/.ukoo/models/minds` named like `qwen3-14b.gguf` for `qwen3:14b`; their `#[ignore]` note says which.
 
 ## What's here
 
 | Folder | What it is |
 |---|---|
-| `crates/engine/` | The `ukoo` program: conversation, memory, voice, the face page, setup, and the Guardian that checks every move a robot body makes, which the simulator's rover needs built in with `cargo build --release --features robot`. [Its README](crates/engine/README.md) lists the commands. |
+| `crates/engine/` | The `ukoo` program: conversation, memory, voice, the face page, setup, and the Guardian, which checks every move a robot body makes. A body over rosbridge needs it built in: `cargo build --release --features robot`. [Its README](crates/engine/README.md) lists the commands. |
 | `crates/core/` | Fren's decisions, with no I/O: what the Mind reads, the skills it may choose, and how its words come out. |
 | `crates/protocol/` | The messages between the engine and its clients, a crate of its own so any client can use it. |
-| `crates/app/` | Ukoo for Mac, on Tauri: a window on the face page and a menu-bar icon. |
-| `crates/xtask/` | `cargo xtask fetch`, `cargo xtask pack` and `cargo xtask release`. |
+| `crates/app/` | The Ukoo app for Mac and Windows, on Tauri: a window on the face page, and an icon in the menu bar or the tray. |
+| `crates/xtask/` | `cargo xtask fetch` and `cargo xtask pack`, and the maintainer's `cargo xtask release`, which drafts a release and signs its updates. |
 
-Fren is the assistant's name and voice; UFren is the small model it thinks with by default; releases are tagged by version, such as v0.0.1.
+Releases are tagged by version, such as v0.0.1.
 
 ## How Ukoo is built
 
@@ -92,6 +129,7 @@ Ukoo OS is designed and directed by its founder, who decides what it should do, 
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to propose a change, and the sign-off each commit carries.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability privately.
+- Something wrong? [Open an issue](https://github.com/ukoonetwork/ukoo-os/issues). Settings > *Export logs* makes a zip of Ukoo's logs to attach, with nothing anyone said in it.
 - Ukoo OS is under the GNU Affero General Public License v3.0 or later ([LICENSE](LICENSE)). [NOTICES.md](NOTICES.md) lists the work of others it uses, under their licences.
 
 ## The Ukoo name and logo
