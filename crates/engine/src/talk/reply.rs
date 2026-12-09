@@ -61,6 +61,8 @@ pub(super) const SEE_YOU: &str = "Talk soon.";
 /// One exchange: `said` is what the person said, and `line` the line Fren started that this answers, if any.
 pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, line: Option<Started>, chatty: bool) -> Result<Chose> {
     let Parts { store, llama, mind, rover, eyes, lookups, mouth, embedder, screen, trace, .. } = parts;
+    // On a slow computer lines wait their turn behind the reply before, and the log has to show it.
+    let (began, hearing, joined) = (said.start.elapsed(), said.took, said.joined);
     let (start, sound, unsure, by, owners, owner_known, said) =
         (said.start, said.sound.as_deref(), &said.unsure, said.by.clone(), said.owners, said.owner_known, said.text.trim());
     // Words they taught go back where Fren's hearing wrote them otherwise ("Surrey" for Zuri); typed words stay as typed.
@@ -651,6 +653,9 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         "first_word_ms": ms(reply.first_word),
         "first_sound_ms": ms(mouth.and_then(|m| m.first_sound(start))),
         "done_ms": reply.done.as_millis() as u64,
+        "began_ms": began.as_millis() as u64,
+        "hearing_ms": hearing.as_millis() as u64,
+        "lines": joined,
         "skills": skills,
         "broke": reply.problem.is_some(),
         "caught": caught,
@@ -658,7 +663,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     }));
     // To the log, for support: how the turn went on this computer, never what was said.
     eprintln!(
-        "turn: {} · prompt {} tokens read in {} ms · first word {} ms · first sound {} ms · done {} ms · memory {}% free",
+        "turn: {} · prompt {} tokens read in {} ms · first word {} ms · first sound {} ms · done {} ms · memory {}% free · hearing {} ms · began {} ms · lines {}",
         mind.contract.model,
         reply.prompt_tokens.unwrap_or(0),
         ms(reply.prefill).unwrap_or(0),
@@ -666,6 +671,9 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         ms(mouth.and_then(|m| m.first_sound(start))).map_or("-".to_string(), |t| t.to_string()),
         reply.done.as_millis(),
         crate::mind::budget::free_percent().map_or("?".to_string(), |free| free.to_string()),
+        hearing.as_millis(),
+        began.as_millis(),
+        joined,
     );
     // Kept before the read-ahead, so the next reply's prompt already has them.
     for (rule, lasts) in rules {

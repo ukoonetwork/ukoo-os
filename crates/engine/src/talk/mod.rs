@@ -15,6 +15,7 @@ mod docs;
 pub(crate) mod dropped;
 #[cfg(test)]
 mod examples;
+mod gather;
 #[cfg(test)]
 mod holds_up;
 pub(crate) mod library;

@@ -1,5 +1,6 @@
 //! `ukoo chat` and `ukoo talk`: the loop that hears and speaks. It tells `turns` what happened and does what it says.
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -41,6 +42,7 @@ use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
 use crate::talk::docs;
 use crate::talk::dropped;
+use crate::talk::gather;
 use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
 use crate::talk::meeting::{HOW, after_setup, meet, offer_due, remember_answer, set_aside, set_up, settle, sign, takes, welcome};
@@ -132,6 +134,9 @@ pub(super) struct Said {
     typed_here: bool,
     /// When they finished: a reply is timed from here.
     pub(super) start: Instant,
+    /// How long hearing took to write it, and how many lines heard it is: those waiting while Fren answered join.
+    pub(super) took: Duration,
+    pub(super) joined: usize,
     /// When heard: the sound, and the words Whisper gave a low chance.
     pub(super) sound: Option<Vec<f32>>,
     pub(super) unsure: Vec<String>,
@@ -145,7 +150,18 @@ pub(super) struct Said {
 
 impl Said {
     pub(super) fn typed(text: String, here: bool) -> Self {
-        Self { text, typed_here: here, start: Instant::now(), sound: None, unsure: Vec::new(), by: None, owners: false, owner_known: false }
+        Self {
+            text,
+            typed_here: here,
+            start: Instant::now(),
+            took: Duration::ZERO,
+            joined: 1,
+            sound: None,
+            unsure: Vec::new(),
+            by: None,
+            owners: false,
+            owner_known: false,
+        }
     }
 
     /// What Fren's hearing wrote, with a moment of silence for its sound.
@@ -155,6 +171,8 @@ impl Said {
             text,
             typed_here: false,
             start: Instant::now(),
+            took: Duration::ZERO,
+            joined: 1,
             sound: Some(vec![0.0; 1_600]),
             unsure: Vec::new(),
             by: None,
@@ -307,6 +325,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
     // The Library's quiet-time work, one batch or one scanned page at a time; after a failure it waits a while.
     let mut shelving: Option<Pin<Box<_>>> = None;
     let mut shelve_after = Instant::now();
+    // What a gathering of lines heard stopped at, taken before anything newer.
+    let mut held = VecDeque::new();
     screen.prompt();
     loop {
         // Muted, Fren's lines are shown and not said, as in `ukoo chat`.
@@ -624,8 +644,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
             }
             // Anything else done on the page is nothing to the floor, but says someone is there.
             .or(Some(Event::Touched)),
-            Some(heard) = next(&mut hearing) => match heard {
-                Heard::Words { text, ended, took, lasted, over, sound, unsure } => {
+            Some(heard) = gather::next(&mut hearing, &mut held) => match gather::gather(heard, &mut hearing, &mut held) {
+                (Heard::Words { text, ended, took, lasted, over, sound, unsure }, joined) => {
                     screen.clear_prompt();
                     shown = true;
                     if let Some(ears) = &ears {
@@ -659,6 +679,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         text,
                         typed_here: false,
                         start: ended - ears::END_OF_SPEECH,
+                        took,
+                        joined,
                         sound: Some(sound),
                         unsure,
                         by: None,
@@ -667,24 +689,24 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                     });
                     Some(event)
                 }
-                Heard::Over => Some(Event::Over),
-                Heard::Failed(e) => {
+                (Heard::Over, _) => Some(Event::Over),
+                (Heard::Failed(e), _) => {
                     screen.clear_prompt();
                     screen.note(&format!("Didn't catch that: {e}"));
                     screen.prompt();
                     None
                 }
-                Heard::Called => Some(Event::Called),
+                (Heard::Called, _) => Some(Event::Called),
                 // Shown while Fren is awake; a line it showed that came to nothing is cleared either way.
-                Heard::Hearing(text) => {
+                (Heard::Hearing(text), _) => {
                     if text.is_empty() || turns.awake() {
                         screen.to_page(ToClient::Hearing { text });
                     }
                     None
                 }
                 // The ears have hushed it already, the moment the word was heard.
-                Heard::Stopped { halted } => Some(Event::Stopped { halted }),
-                Heard::Trace(what) => {
+                (Heard::Stopped { halted }, _) => Some(Event::Stopped { halted }),
+                (Heard::Trace(what), _) => {
                     screen.clear_prompt();
                     screen.note(&what);
                     screen.prompt();
@@ -746,6 +768,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
             let interrupted = || {
                 ears.as_ref().is_some_and(|ears| ears.speaking.load(Ordering::SeqCst))
                     || hearing.as_ref().is_some_and(|heard| !heard.is_empty())
+                    || !held.is_empty()
             };
             for action in actions {
                 if !std::mem::replace(&mut shown, true) {
