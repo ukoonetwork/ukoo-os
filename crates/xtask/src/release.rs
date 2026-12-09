@@ -165,10 +165,14 @@ fn build_mac(root: &Path, dist: &Path) -> Result<PathBuf, String> {
 /// The installer windows.yml built from `tag`, in `out` under its release name.
 fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Result<PathBuf, String> {
     let commit = git(root, &["rev-parse", &format!("{tag}^{{commit}}")])?;
+    // Where the tag was pushed. Named, since gh won't choose among several remotes itself when it could ask instead.
+    let origin = git(root, &["remote", "get-url", "origin"])?;
     let fields = "databaseId,status,conclusion,headSha,url";
-    let runs = output(Command::new("gh").current_dir(root).args([
+    let runs = output(Command::new("gh").args([
         "run",
         "list",
+        "--repo",
+        &origin,
         "--workflow",
         "windows.yml",
         "--branch",
@@ -189,12 +193,11 @@ fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Resul
             let url = last["url"].as_str().unwrap_or_default();
             return Err(format!("windows.yml's build of {tag} ended {}: {url}", conclusion.unwrap_or("without a result")));
         }
-        _ => return Err(format!("windows.yml is still building {tag}: gh run watch {}", last["databaseId"])),
+        _ => return Err(format!("windows.yml is still building {tag}: gh run watch {} --repo {origin}", last["databaseId"])),
     }
     let downloaded = out.join("windows");
     run(Command::new("gh")
-        .current_dir(root)
-        .args(["run", "download", &last["databaseId"].to_string(), "--name", "Ukoo-windows-installer", "--dir"])
+        .args(["run", "download", &last["databaseId"].to_string(), "--repo", &origin, "--name", "Ukoo-windows-installer", "--dir"])
         .arg(&downloaded))?;
     let built = downloaded.join(format!("Ukoo_{version}_x64-setup.exe"));
     let installer = out.join(WINDOWS);
