@@ -1,7 +1,7 @@
 {
   "plugins": {
     "updater": {
-      "endpoints": ["https://github.com/ukoonetwork/ukoo-releases/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/ukoonetwork/ukoo-os/releases/latest/download/latest.json"]
     }
   }
 }
