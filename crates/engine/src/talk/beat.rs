@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::talk::chatty::Chatty;
 
-// Longer after a question, to give room. In a call on 5 Nov, the reference speaker went on by itself after about 7 s of quiet.
+// Longer after a question, to give room. In a reference call, the speaker went on by itself after about 7 s of quiet.
 const BEAT_AFTER: Duration = Duration::from_secs(5);
 const BEAT_AFTER_QUESTION: Duration = Duration::from_secs(8);
 // Held up longer than this, a beat no longer follows on from the line before.

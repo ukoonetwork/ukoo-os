@@ -1,4 +1,4 @@
-//! The Library's readers measured (LIBRARY.md, section 1).
+//! The Library's readers measured.
 
 use std::path::PathBuf;
 

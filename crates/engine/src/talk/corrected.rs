@@ -26,7 +26,7 @@ struct Case {
 
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored redoes_a_corrected_ask --nocapture: a misheard ask, the Mind's
 /// reply to it and "… I meant" or "That's wrong", 3 times as sent before (the correction after that reply) and 3 times as one turn without
-/// it: how many replies do what was asked, use what Fren knows, and say the misheard word. Once, the 4B
+/// it: how many replies do what was asked, use what Fren knows, and say the misheard word. Once, the small Mind
 /// called a company it was told about "a great project" after mishearing it, and gave no ideas.
 #[tokio::test]
 #[ignore]

@@ -1,6 +1,6 @@
 //! Fren's first conversation: what to call its owner, a few lines in their voice, whether to keep what's said as
 //! sound, and sight. The engine runs it from fixed lines, so it can't go off script; this file only
-//! decides what Fren says next and what that changes (ONBOARDING.md).
+//! decides what Fren says next and what that changes.
 
 use ukoo_core::contract::{CALL, NAME};
 
@@ -48,7 +48,7 @@ const YES: &[&str] = &[
     "definitely",
     "please",
 ];
-// A yes with a no word in it ("Alright, no problem." was heard as a no, 14 Nov): checked first, unless "not" follows.
+// A yes with a no word in it ("Alright, no problem." was heard as a no): checked first, unless "not" follows.
 const YES_PHRASES: &[&[&str]] = &[
     &["no", "problem"],
     &["no", "worries"],
@@ -66,7 +66,7 @@ const SKIP: &[&str] = &["skip", "later", "enough", "next"];
 const MEANING: &[&[&str]] =
     &[&["what", "do", "you", "mean"], &["what", "does", "that", "mean"], &["don't", "understand"], &["dont", "understand"]];
 const QUESTION_WORDS: &[&str] = &["what", "why", "how", "explain"];
-// Asking for the first conversation, any time it isn't running. Parakeet heard the owner's "set me up" as "Sets me up." (14 Nov).
+// Asking for the first conversation, any time it isn't running. Parakeet heard the owner's "set me up" as "Sets me up."
 const SET_UP: &[&[&str]] = &[
     &["set", "me", "up"],
     &["sets", "me", "up"],
@@ -283,7 +283,7 @@ impl FirstMeeting {
                 (_, Some(other)) if other.to_lowercase() != name.to_lowercase() => {
                     Step::CheckName { name: other, misses: misses + 1, unclear: false }
                 }
-                // The name said back can be a correction heard the same way: Parakeet heard "It's Amara" as "It's channel." (14 Nov).
+                // The name said back can be a correction heard the same way: Parakeet heard "It's Amara" as "It's channel."
                 (None, Some(_)) if !unclear => Step::CheckName { name, misses, unclear: true },
                 _ => self.missed_name(misses),
             },

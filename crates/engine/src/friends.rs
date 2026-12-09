@@ -27,7 +27,7 @@ const CONTEXT: usize = 6;
 const HISTORY: usize = 12;
 const JUDGE: &str =
     "You read the end of a talk between two friends, A and B, then B's next turn, and mark what that turn does. Answer only with JSON.";
-/// Items the owner labels to check the judge: four marks each, about thirty in all.
+/// Items labelled by hand to check the judge, four marks each.
 const LABELLED: usize = 8;
 
 /// One turn of a talk, in plain words.
@@ -254,7 +254,7 @@ const STRANGERS: [&str; 12] = ["2005", "2233", "2371", "2504", "2647", "2773", "
 
 /// Video calls between strangers getting to know each other, from the CANDOR Corpus v1.1 (BetterUp Labs, BetterUp,
 /// Inc., https://huggingface.co/datasets/betterup/candor-tabular): twelve conversations of 100 to 200 turns, written as
-/// plain turns to `~/.ukoo/memory/evals/candor/talks` by ukoo-plans' `bench/candor/talks.py`. Its licence allows
+/// plain turns to `~/.ukoo/memory/evals/candor/talks` by a conversion script kept out of git. Its licence allows
 /// evaluating on it but not sharing any of it, so only these ids are in git, and a conversation in its removals log goes.
 const CANDOR: [&str; 12] = [
     "0020a0c5-1658-4747-99c1-2839e736b481",
@@ -420,7 +420,7 @@ async fn answers_like_real_friends() {
     let evals = crate::memory_folder().join("evals");
     std::fs::create_dir_all(evals.join("results")).unwrap();
     // A stopped eval goes on from its last point, if it was set up the same way.
-    // The four between friends were the first set; the twelve close talks give three times the points (2 Dec).
+    // The four between friends were the first set; the twelve close talks give three times the points.
     let talks: &[&str] = match std::env::var("UKOO_FRIEND_TALKS").as_deref() {
         Ok("close") => &CLOSE,
         Ok("strangers") => &STRANGERS,

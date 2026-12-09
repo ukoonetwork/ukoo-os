@@ -23,7 +23,7 @@ jobs:
       - name: Rust as rust-toolchain.toml pins it
         run: rustup component add rustfmt clippy
 
-      # The engine links sherpa-onnx's shared libraries, which aren't in git (ENGINEERING.md, Known debt 2).
+      # The engine links sherpa-onnx's shared libraries, which aren't in git.
       - name: sherpa-onnx's Windows libraries
         shell: bash
         run: |

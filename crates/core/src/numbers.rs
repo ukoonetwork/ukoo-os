@@ -1,8 +1,8 @@
-//! Phone numbers nobody gave: Once, the 4B gave "Tunde's number is 0712 345 678", made up, for a
-//! friend someone was about to call. A number like one goes out only if the Mind was given it. While a plan is being made, so
-//! does a time of day: the 4B set a coach's whole week "at 10 am", a time nobody had said (holds_up_in_talk, 1 Dec).
-//! And a time of day given as the time now is the clock's: told it would remind them "in 10 minutes, at 3:21 am", UFren
-//! 0.3 added "It's 3:21 am now." (3 Dec).
+//! Phone numbers nobody gave: once, the small Mind gave "Tunde's number is 0712 345 678", made up, for a friend someone
+//! was about to call. A number like one goes out only if the Mind was given it. While a plan is being made, so does a
+//! time of day: the small Mind set a coach's whole week "at 10 am", a time nobody had said (holds_up_in_talk). And a time
+//! of day given as the time now is the clock's: told it would remind them "in 10 minutes, at 3:21 am", UFren 0.3 added
+//! "It's 3:21 am now."
 
 use std::ops::Range;
 
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn a_made_up_number_goes_no_further() {
         let none = Given::default();
-        // As once: its start had gone out, so it says it would be guessing.
+        // Seen once: its start had gone out, so it says it would be guessing.
         let (out, changed) = streamed(&none, &["Tunde's number ", "is 0712 ", "345 678. ", "Call him now."]);
         assert_eq!(out, format!("Tunde's number {GUESSING}Call him now."));
         assert!(changed);
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn while_planning_a_time_nobody_gave_goes_no_further() {
-        // The coach of holds_up_in_talk, 1 Dec.
+        // The coach of holds_up_in_talk.
         let given = Given::from(&[Message::user("Tuesday: position drills in the morning.".into())]);
         let mut guard = NoMadeUpNumber::new(given.clone()).with_times(true);
         let mut out = guard.push("Tuesday's next. ");
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_time_given_as_now_is_the_clock_s() {
-        // The 8 GB VM's reply, 3 Dec: the reminder's time, given as the time.
+        // An 8 GB computer's reply: the reminder's time, given as the time.
         let mut guard = NoMadeUpNumber::new(Given::default()).with_now(&now(3, 11));
         let mut out = guard.push("I'll remind you to drink water in ten minutes. ");
         out.push_str(&guard.push("It's 3:"));

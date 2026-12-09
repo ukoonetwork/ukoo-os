@@ -1,6 +1,5 @@
 //! The page's Memory view: everything Fren remembers, how its facts link up, one conversation's lines with what was
-//! learned in it, what recall brings back for some words, and one memory forgotten for good with what goes with it
-//! (MEMORY-PRIVACY.md, section 7).
+//! learned in it, what recall brings back for some words, and one memory forgotten for good with what goes with it.
 
 use std::collections::BTreeMap;
 

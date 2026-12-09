@@ -342,10 +342,10 @@ pub fn correction(said: &str, now: &Zoned) -> Option<Correction> {
     let rest = without_correcting(&lower);
     let at = ahead::ahead(said, now).or_else(|| ahead::ahead(&format!("at {rest}"), now))?.at;
     let correcting = rest.len() < lower.trim().len();
-    // A new "remind me…" is a plan of its own: on 13 Nov "Remind me in one minute to stretch" moved the oven's plan.
+    // A new "remind me…" is a plan of its own: once, "Remind me in one minute to stretch" moved the oven's plan.
     let new_plan = intends(&lower) || ASKED.iter().any(|phrase| lower.contains(&format!(" {phrase} ")));
     // Asking for something else isn't moving it: "Give me three ideas for dinner tonight" moved a reminder set a minute
-    // before to 8 pm (3 Dec).
+    // before to 8 pm.
     let asks_else = ukoo_core::manners::asks(said) && !MOVING.iter().any(|phrase| lower.contains(&format!(" {phrase} ")));
     (correcting || (!new_plan && !asks_else)).then_some(Correction::Move(at))
 }

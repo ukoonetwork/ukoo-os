@@ -293,7 +293,7 @@ mod tests {
     /// UKOO_NAMES=<a file of names> cargo test --release -- --ignored heard_back --nocapture: LINES, and "Say hi to <name>."
     /// for each name, said in each voice and heard by Parakeet: the share of words it got wrong of the words written, so a
     /// word the voice drops or blurs shows. With espeak-ng (sherpa-onnx 1.13.8's own Kokoro) it was 16.4, 15.2 and 16.4%
-    /// for the robot, the woman and the man on LINES alone (30 Nov).
+    /// for the robot, the woman and the man on LINES alone.
     #[test]
     #[ignore]
     fn heard_back() {

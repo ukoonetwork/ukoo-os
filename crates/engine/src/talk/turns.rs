@@ -1158,7 +1158,7 @@ impl Turns {
     fn rooms_talk(&mut self, was: Option<aloud::Step>, text: &str, now: &When, actions: &mut Vec<Action>) -> Option<&'static str> {
         let aloud = self.aloud.as_mut().filter(|_| aside(text))?;
         match was {
-            // 26 and 29 Nov: "They are your drivers." got "I'm here, and I'm listening".
+            // Once, "They are your drivers." got "I'm here, and I'm listening".
             Some(aloud::Step::Reading | aloud::Step::Aside) => {
                 aloud.step = aloud::Step::Aside;
                 self.beat = Some(Beat::after_others(now.at));

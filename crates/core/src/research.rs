@@ -1,6 +1,5 @@
 //! Research mode's decisions: what someone asks Fren to follow, the stories a news feed holds, an article's words, and
-//! what the Mind reads about the news it read (contract v2.17; v2.16 is the hello's). Fetching, the Mind and memory are
-//! the engine's.
+//! what the Mind reads about the news it read. Fetching, the Mind and memory are the engine's.
 
 use serde_json::{Value, json};
 
@@ -453,7 +452,7 @@ fn why_clause(reading: &Reading) -> String {
     if reading.why.is_empty() { String::new() } else { format!(" When they asked, they said: \"{}\"", reading.why) }
 }
 
-/// Chatty mode's line about a story, once a conversation goes quiet. Contract v2.17.
+/// Chatty mode's line about a story, once a conversation goes quiet.
 pub fn bring_up(reading: &Reading) -> String {
     // With no reason given, asked what a story could mean for them, it made one up ("your phone could last days").
     let take = match reading.why.is_empty() {

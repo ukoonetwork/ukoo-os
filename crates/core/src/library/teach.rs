@@ -1,6 +1,5 @@
 //! What the Mind is asked when Fren teaches a page, quizzes on it or makes cards from it, and the code that checks what
-//! it writes (LIBRARY.md, sections 6, 7 and 9): a number not on the page, a copy of the page, or a question the page
-//! can't answer never goes out. Contract v2.44.
+//! it writes: a number not on the page, a copy of the page, or a question the page can't answer never goes out.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,7 +17,7 @@ pub enum How {
 }
 
 // Spoken explanations stay short: three sentences of about 20 words, five when they asked for more. Asked for three
-// short sentences, the 4B ran past 70 words on 6 of 40 parts twice running (teaches_from_the_page, 26 Nov), so it's
+// short sentences, the small Mind ran past 70 words on 6 of 40 parts twice running (teaches_from_the_page), so it's
 // asked for fewer words than it's allowed.
 const MOST_WORDS: usize = 80;
 const MOST_DEEPER: usize = 120;
@@ -60,7 +59,7 @@ const SUMMER: &str = "You sum up a reader's own document aloud, from its pages. 
 spoken words: the main points, in order. Never add a fact, number or name that isn't in the pages. No lists, headings or symbols: \
 everything you write is said aloud. Answer as JSON: {\"say\": \"...\"}.";
 
-/// How long a summary is asked to be, and the most words it may run to: the 4B runs past what it's asked, so it's asked
+/// How long a summary is asked to be, and the most words it may run to: the small Mind runs past what it's asked, so it's asked
 /// for less than it's allowed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Size {
@@ -245,7 +244,7 @@ const LISTS_SOURCES: &[&str] = &["available online", "http", "et al", "accessed"
 const STUDY_WORDS: usize = 25;
 
 /// Whether a part teaches something a quiz or a card can be made from: body text, not exercises, a worked example's
-/// set-up or a list of sources, which questions made from it can't be answered from (quizzes_from_the_page, 26 Nov).
+/// set-up or a list of sources, which questions made from it can't be answered from (quizzes_from_the_page).
 pub fn studyable(words: &str) -> bool {
     let lower = words.to_lowercase();
     let numbered = lower
@@ -464,8 +463,8 @@ pub struct Found {
 const NOTE_WORDS: usize = 160;
 
 /// The note under a question asked with a document open: the parts that may answer it. No page numbers go with them:
-/// given "[page 114]", the 4B named pages loosely, and for a topic the book never covers said "it's explained on page
-/// 114" (answers_from_the_document, 26 Nov). Where an answer came from is the engine's to show (`cites`).
+/// given "[page 114]", the small Mind named pages loosely, and for a topic the book never covers said "it's explained on
+/// page 114" (answers_from_the_document). Where an answer came from is the engine's to show (`cites`).
 pub fn document_note(title: &str, found: &[Found]) -> String {
     let parts: Vec<String> = found
         .iter()

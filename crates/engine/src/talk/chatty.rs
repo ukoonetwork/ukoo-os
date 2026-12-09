@@ -628,16 +628,16 @@ pub fn is_goodbye(text: &str) -> bool {
 
 /// The note that goes under their words, if any. Someone telling something at length who stopped part way is kept
 /// going, unless they asked anything in it or Fren's last two lines did only that: "Did you send it? Or you can…" got
-/// "Right.". A whole line told gets no note since v2.51: people answering one took a turn of their own almost every
-/// time, where Fren, told to, only reacted. Since v2.19,
-/// a few words right after a line of Fren's that asked nothing only kept it going, and get no note: friends asked back
-/// after 4 of 13 such lines in the Santa Barbara corpus, and Fren, told to, answered "Nice." with "Nice is a good
-/// start." and a question. Otherwise a reply ends on one specific question, the way the reference speaker keeps a call going: in
-/// chatty mode unless Fren's last two lines both did, since a question every time is an interview; outside it, only
-/// after a line of theirs that isn't a question, when Fren's last one wasn't either. A goodbye gets neither.
+/// "Right.". A whole line told gets no note: people answering one took a turn of their own almost every time, where
+/// Fren, told to, only reacted. A few words right after a line of Fren's that asked nothing only kept it going, and get
+/// no note: friends asked back after 4 of 13 such lines in the Santa Barbara corpus, and Fren, told to, answered "Nice."
+/// with "Nice is a good start." and a question. Otherwise a reply ends on one specific question, the way the reference
+/// speaker keeps a call going: in chatty mode unless Fren's last two lines both did, since a question every time is an
+/// interview; outside it, only after a line of theirs that isn't a question, when Fren's last one wasn't either. A
+/// goodbye gets neither.
 /// Whether they're laying out a plan, so Fren replies as usual rather than just reacting: a line placing items by day or
 /// time ("Tuesday: drills. Afternoon: tackling."), or any line soon after they asked for a plan. Told to just react,
-/// Fren met a coach's week with "Yeah." five times (holds_up_in_talk, 1 Dec).
+/// Fren met a coach's week with "Yeah." five times (holds_up_in_talk).
 pub fn planning(history: &[Message], said: &str) -> bool {
     let parts: Vec<&str> = said.split(':').collect();
     let placed = parts[..parts.len() - 1].iter().any(|before| {
@@ -666,7 +666,7 @@ pub fn hands_over(said: &str) -> bool {
 
 pub fn note(chatty: bool, history: &[Message], said: &str) -> Option<&'static str> {
     let question = said.trim_end().ends_with('?');
-    // A request gets the reply it asks for: told to just react unless they asked, the 4B answered one with "Yeah.".
+    // A request gets the reply it asks for: told to just react unless they asked, the small Mind answered one with "Yeah.".
     let telling = !said.contains('?') && said.split_whitespace().count() >= TELLING && !asks(said);
     let asked = asked_in_a_row(history);
     let kept_it_going = minimal(said) && asked == 0 && history.last().is_some_and(|m| m.role == "assistant");
@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_plan_laid_out_gets_a_reply_not_a_nod() {
-        // The coach of holds_up_in_talk, 1 Dec, met with "Yeah." five times.
+        // The coach of holds_up_in_talk, met with "Yeah." five times.
         let day = "Monday morning: film study. Afternoon: strength and conditioning. Evening: team meeting.";
         assert!(planning(&[], day));
         assert_eq!(note(false, &[], day), None);
@@ -1137,7 +1137,7 @@ mod tests {
         assert!(is_for_it(&piece(Whose::Unsure), &open), "too short to tell: as before the voice check");
         assert!(!is_for_it(&piece(Whose::Stranger), &open), "a voice it doesn't know, mid-conversation");
         assert!(is_for_it(&piece(Whose::Stranger), &Floor { everyone: true, ..open }), "after someone was introduced");
-        // 9 Nov: a YouTube video began 17 s after Fren's line and went on for 22 s.
+        // A YouTube video began 17 s after Fren's line and went on for 22 s.
         let video = Piece { began: secs(22.0), ..piece(Whose::Stranger) };
         assert!(!is_for_it(&video, &Floor { quiet: secs(39.0), ..open }));
         assert!(is_for_it(&Piece { calls_it: true, ..piece(Whose::Stranger) }, &open), "its name always counts");

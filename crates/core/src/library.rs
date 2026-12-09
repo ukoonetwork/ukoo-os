@@ -1,5 +1,5 @@
-//! The Library's decisions that need no file or model (LIBRARY.md): a Word file's XML read into its paragraphs, those cut
-//! into pages, and a page cut into the parts Fren reads or teaches in one go.
+//! The Library's decisions that need no file or model: a Word file's XML read into its paragraphs, those cut into pages,
+//! and a page cut into the parts Fren reads or teaches in one go.
 
 pub mod asks;
 pub mod pdf;

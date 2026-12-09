@@ -1,5 +1,5 @@
-//! A PDF page's runs of text, as its reader gives them with their places, turned into paragraphs, headings and pictures
-//! (LIBRARY.md, section 3). Places are in points, 72 to the inch, from the page's top left.
+//! A PDF page's runs of text, as its reader gives them with their places, turned into paragraphs, headings and
+//! pictures. Places are in points, 72 to the inch, from the page's top left.
 
 use std::collections::HashMap;
 
@@ -285,7 +285,7 @@ pub fn blocks(sheet: &Sheet, body: f32, running: &[String]) -> Vec<Block> {
     });
     let mut paragraphs: Vec<Paragraph> = Vec::new();
     for line in kept.cloned() {
-        // A box's label starts a paragraph of its own and the line after it joins it, wherever each sits: on 26 Nov a
+        // A box's label starts a paragraph of its own and the line after it joins it, wherever each sits: once, a
         // "NOTE" right under a paragraph was read as its last word.
         let labelled = label(&line, body);
         let after_label = paragraphs.last().is_some_and(|paragraph| paragraph.label.is_some() && paragraph.lines.len() == 1);
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn a_box_label_opens_the_paragraph_after_it_and_never_ends_the_one_before() {
-        // Page 36 of AI Engineering, 26 Nov: "NOTE" right under a paragraph was read as its last word.
+        // Page 36 of AI Engineering: "NOTE" right under a paragraph was read as its last word.
         let sheet = sheet(vec![
             line("The tokenization method and vocabulary size", 72.0, 100.0, BODY),
             line("are decided by model developers.", 72.0, 112.0, BODY),
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_foot_set_higher_up_and_a_page_number_by_a_title_are_left_out() {
-        // Designing Data-Intensive Applications, 30 Nov: its feet sit higher up than a head's band reaches, and a short
+        // Designing Data-Intensive Applications: its feet sit higher up than a head's band reaches, and a short
         // section's title doesn't repeat, so a lesson taught "2 | Chapter 1: Trade-Offs…" as a part of its own.
         let body = "A page says something of its own.";
         let page = |foot: &str| sheet(vec![line(body, 72.0, 100.0, BODY), line(foot, 72.0, 738.0, 8.0)]);

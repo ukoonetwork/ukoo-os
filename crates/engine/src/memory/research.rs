@@ -60,7 +60,7 @@ impl Store {
     fn research(&self) -> rusqlite::Result<&Connection> {
         let conn = self.conn();
         conn.execute_batch(TABLES)?;
-        // Until 14 Nov a dropped topic was only marked, and kept the words that asked for it.
+        // Older memories only marked a dropped topic, and kept the words that asked for it.
         conn.execute("DELETE FROM topics WHERE dropped_at IS NOT NULL", [])?;
         Ok(conn)
     }
@@ -539,7 +539,7 @@ mod tests {
             let opened = mind.after_quiet(&llama, &system, &[], hello).await.unwrap().unwrap_or_default();
             println!("  hello:  {opened}");
             let history = [Message::assistant(serde_json::json!({ "say": opened, "do": [] }).to_string())];
-            // As a turn now answers it (contract v2.29): the story's page read on, or what rides when it won't open.
+            // As a turn answers it: the story's page read on, or what rides when it won't open.
             let mut raised = Raised::new(&reading);
             let note = match article(&lookups, &reading.link).await.filter(|page| !page.trim().is_empty()) {
                 Some(page) => ukoo_core::lookup::read_on(&reading.topic, &page),

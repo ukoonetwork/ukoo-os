@@ -1,4 +1,4 @@
-//! The Library in memory (LIBRARY.md, section 11): three tables, made on first use so a memory without them opens in any
+//! The Library in memory: three tables, made on first use so a memory without them opens in any
 //! build, and encrypted, exported and wiped with the rest. Its copies of the files are beside the memory.
 
 use anyhow::Result;

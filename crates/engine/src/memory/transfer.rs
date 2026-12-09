@@ -1,4 +1,4 @@
-//! Moving a mind between Macs (MEMORY-PRIVACY.md, section 6): `export` writes the whole memory to one file, and `import`
+//! Moving a mind between Macs: `export` writes the whole memory to one file, and `import`
 //! fills an empty memory from one. Both run only while Fren is stopped.
 
 use std::fs;
@@ -213,7 +213,7 @@ fn build(staging: &Path, folder: &Path, from: &Path, passphrase: Option<&str>, k
         fs::create_dir_all(path.parent().context("a file outside a folder")?)?;
         vault::set_mode(&vault::beside(&folder.join(top), STAGING), 0o700)?;
         // Kept speech is always sealed. A keyword file is sealed again only if it was: the
-        // detector's loader reads the others straight from the disk (MEMORY-PRIVACY.md, section 3).
+        // detector's loader reads the others straight from the disk.
         if top == SPEECH || sealed {
             files.write_as(&path, &name, &bytes, true)?;
         } else {

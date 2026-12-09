@@ -1,5 +1,5 @@
-//! `ukoo setup`: gets this Mac what Fren needs, each download checked against its fingerprint (INSTALL.md). Run again,
-//! it gets only what's missing or changed, so it also repairs an install.
+//! `ukoo setup`: gets this Mac what Fren needs, each download checked against its fingerprint. Run again, it gets only
+//! what's missing or changed, so it also repairs an install.
 
 mod fetch;
 pub mod minds;

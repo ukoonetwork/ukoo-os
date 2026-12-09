@@ -78,7 +78,7 @@ fn to_v2(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Each turn's mood, and which embedder wrote the vectors.
 fn to_v3(conn: &Connection) -> rusqlite::Result<()> {
-    // A build from 10 Nov added it to files it left at version 2.
+    // An earlier build added it to files it left at version 2.
     if !has_column(conn, "turns", "mood")? {
         conn.execute_batch("ALTER TABLE turns ADD COLUMN mood TEXT")?;
     }
@@ -298,7 +298,7 @@ impl Store {
         self.dir.as_ref().map(|dir| dir.join("speech"))
     }
 
-    /// Where the Library keeps its copies of the files added to it, next to the memory file (LIBRARY.md, section 3).
+    /// Where the Library keeps its copies of the files added to it, next to the memory file.
     pub fn library(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|dir| dir.join("library"))
     }

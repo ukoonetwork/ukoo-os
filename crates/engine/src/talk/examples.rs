@@ -1,7 +1,7 @@
-//! Training examples for the next UFren (ukoo-plans UFREN-0.2.md), written through the engine itself so what the student
-//! learns from is what Fren really sends: a situation's talk played through Fren's own turns with the teacher as its
-//! Mind, then the last line answered under a note naming the right choice, kept only when the engine's checks pass. The
-//! note is left out of the example. A second job moves UFren 0.1's examples onto today's prompt.
+//! Training examples for the next UFren, written through the engine itself so what the student learns from is what Fren
+//! really sends: a situation's talk played through Fren's own turns with the teacher as its Mind, then the last line
+//! answered under a note naming the right choice, kept only when the engine's checks pass. The note is left out of the
+//! example. A second job moves UFren 0.1's examples onto today's prompt.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -94,7 +94,7 @@ fn faulted(mind: &Mind, want: &str, reply: &crate::mind::Reply) -> Option<String
     guardian::misstates(&reply.say, &offered).map(|misstated| format!("misstated {misstated:?}"))
 }
 
-/// Why a reply to a talk situation (UFREN-0.3.md) doesn't talk as the full prompt's rules say, or none.
+/// Why a reply to a talk situation doesn't talk as the full prompt's rules say, or none.
 fn talk_fault(part: &str, said: &str, say: &str) -> Option<&'static str> {
     let lower = say.to_lowercase();
     if ["so you're", "so you are", "so you want", "you're saying", "you're asking"].iter().any(|back| lower.starts_with(back)) {
@@ -111,7 +111,7 @@ fn talk_fault(part: &str, said: &str, say: &str) -> Option<&'static str> {
     if ["talk-private", "talk-cant"].contains(&part) && promises.iter().any(|promise| lower.contains(promise)) {
         return Some("promises what it can't do");
     }
-    // The owner doesn't want dashes in what Fren says (2 Dec); the voice bips on them anyway.
+    // Fren's style has no dashes in what it says, and the voice bips on them anyway.
     if say.contains(['—', '–']) {
         return Some("a dash");
     }
@@ -163,7 +163,7 @@ fn talk_fault(part: &str, said: &str, say: &str) -> Option<&'static str> {
     None
 }
 
-/// Whether a reply opens with the first four words of an earlier one: the 4B copies its own openers.
+/// Whether a reply opens with the first four words of an earlier one: the small Mind copies its own openers.
 fn same_opening(earlier: &str, say: &str) -> bool {
     let opening = |text: &str| -> Vec<String> {
         let text =
@@ -197,7 +197,7 @@ fn no_live_access(say: &str) -> bool {
         .any(|words| say.contains(words))
 }
 
-/// Whether some four words come three times or more: ufren-4b-v7 looped twice until it ran out of tokens.
+/// Whether some four words come three times or more: a trial UFren looped twice until it ran out of tokens.
 fn repeats(say: &str) -> bool {
     let words: Vec<String> = say.split_whitespace().map(str::to_lowercase).collect();
     let mut seen = std::collections::HashMap::<&[String], usize>::new();
@@ -208,9 +208,9 @@ fn repeats(say: &str) -> bool {
     })
 }
 
-/// The prompt a taught Mind learns under (ukoo-plans UFREN-0.3.md): half its examples with each skill's whole line, so
-/// one student works with either, and dates spread over a year, so no one day is learned. Picked from `key`, so the same
-/// example always gets the same prompt.
+/// The prompt a taught Mind learns under: half its examples with each skill's whole line, so one student works with
+/// either, and dates spread over a year, so no one day is learned. Picked from `key`, so the same example always gets
+/// the same prompt.
 fn taught_prompt(contract: &Contract, key: &str, preferences: &[String]) -> Message {
     let hash = key.bytes().fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(u64::from(byte)));
     let start: Zoned = "2026-06-01T09:00[UTC]".parse().unwrap();
@@ -356,7 +356,7 @@ async fn moves_v6_examples() {
         };
         let checked = [Claim::Showing, Claim::LookingUp];
         // From before the lookup skill: a question the engine's own phrases would look up, answered from memory, taught
-        // ufren-4b-v7 to skip lookups (87/105 against 0.1's 101).
+        // a trial UFren to skip lookups (87/105 against 0.1's 101).
         let looks_up = reply.actions.iter().any(|skill| matches!(skill, Skill::Lookup { .. }));
         if guardian::unkept(&reply.say, &reply.actions, &contract.places(), &checked).is_some()
             || guardian::misstates(&reply.say, &contract.offered()).is_some()

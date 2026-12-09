@@ -1,5 +1,5 @@
 //! A count they ask for ("Give me three ideas"), and the note that holds the reply to it. With "keep your answers short"
-//! kept, UFren 0.3 gave two dinner ideas of three, then one breakfast idea when the ask was redone (3 Dec).
+//! kept, UFren 0.3 gave two dinner ideas of three, then one breakfast idea when the ask was redone.
 
 use crate::library::asks::number;
 use crate::steps::NUMBERS;
@@ -87,7 +87,7 @@ pub fn kept_in(redone: &str, correction: &str) -> Option<usize> {
 }
 
 /// The note under an ask for `count` things, in place of a question back, so neither that nor a rule for short answers
-/// cuts the list. Contract v2.52.
+/// cuts the list.
 pub fn note(count: usize) -> String {
     match count {
         2 => "(They asked for two: give them both.)".to_string(),

@@ -1,4 +1,4 @@
-//! What someone's words ask of the Library (LIBRARY.md, section 12), caught by code: the Mind only words the replies.
+//! What someone's words ask of the Library, caught by code: the Mind only words the replies.
 
 use ukoo_protocol::Mode;
 

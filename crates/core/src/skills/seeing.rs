@@ -232,7 +232,7 @@ mod tests {
     fn an_answer_to_a_map_question_asks_for_the_map() {
         let map = Skill::Show { kind: ShowKind::Map, query: Some("Nairobi".into()) };
         // A failed map's line came after the question.
-        // holds_up_in_talk, 1 Dec: an ask for a diagram got "Want to see it?" twice.
+        // holds_up_in_talk: an ask for a diagram got "Want to see it?" twice.
         let heart = Skill::Show { kind: ShowKind::Image, query: Some("heart chambers".into()) };
         assert!(!unasked_show(&heart, "Can you share a diagram of the heart's chambers?", None));
         let asked = "Sure, let me show you a map of Kenya. What part of Kenya are you most interested in? I couldn't find a map of Kenya.";

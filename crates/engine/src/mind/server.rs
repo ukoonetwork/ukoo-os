@@ -20,7 +20,7 @@ const PROGRAM: &str = "llama-server";
 const PROGRAM: &str = "llama-server.exe";
 
 // A server still running is still loading: on an 8 GB PC, beside hearing and voice, the Mind took over 120 s and was
-// killed every time (3 Dec VM), so this only catches one that's stuck.
+// killed every time, so this only catches one that's stuck.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
 const STOPS_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(100);

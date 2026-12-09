@@ -22,8 +22,8 @@ use crate::memory::store::{Speaker, Store};
 use crate::memory::words as taught_words;
 use crate::talk::screen::Screen;
 
-// Long enough for Wikipedia and the web search, which answered within 2 s on 14 and 16 Nov; short enough not to
-// stall a reply.
+// Long enough for Wikipedia and the web search, which answered within 2 s when measured; short enough not to stall a
+// reply.
 const IN_TIME: Duration = Duration::from_secs(3);
 
 /// What a lookup puts under their words, and what rides with the next turns when it found something.

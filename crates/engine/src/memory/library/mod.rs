@@ -1,4 +1,4 @@
-//! The Library (LIBRARY.md): documents someone brings for Fren to read and teach. A file added is copied beside the
+//! The Library: documents someone brings for Fren to read and teach. A file added is copied beside the
 //! memory, read into pages and parts, and kept; its parts get vectors when Fren is quiet, and a scan's pages are read
 //! into words then too.
 

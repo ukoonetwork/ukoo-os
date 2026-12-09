@@ -1,4 +1,4 @@
-//! `ukoo setup --serve`: setup in the Ukoo app's window rather than a terminal (SHIP-MAC.md, section 4). The face page
+//! `ukoo setup --serve`: setup in the Ukoo app's window rather than a terminal. The face page
 //! shows what Fren needs and asks before anything downloads. While the parts come down, voice first, it keeps the name
 //! the person types, says a line in each voice once the voice is in, and checks the microphone, which macOS then asks
 //! about for Ukoo, since this runs as the app's own child. Setup ends, and the app starts Fren, once everything is in

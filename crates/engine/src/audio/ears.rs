@@ -26,7 +26,7 @@ use crate::talk::dropped::Dropped;
 pub(crate) use crate::audio::wav::{read_wav, wav};
 
 pub(crate) const RATE: i32 = 16_000;
-/// The silence that ends what someone is saying. The README has why 0.3 s.
+/// The silence that ends what someone is saying.
 pub const END_OF_SPEECH: Duration = Duration::from_millis(300);
 // Talked over, a piece of speech closes after the silence the pause and carry-on rules were tuned with.
 const OVERHEARD_SILENCE: Duration = Duration::from_millis(500);
@@ -862,7 +862,7 @@ pub(crate) fn finished(text: &str) -> Option<bool> {
 }
 
 /// What puts Fren to sleep at once, without the Mind: being told to, or told that what's said isn't for it. The Mind
-/// chose sleep for none of 24 such lines on 13 Nov (contract v2.15).
+/// chose sleep for none of 24 such lines when measured.
 const QUIET: [&str; 10] = [
     "go to sleep",
     "stop listening",

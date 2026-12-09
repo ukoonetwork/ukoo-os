@@ -1,6 +1,6 @@
 //! How Fren talks, measured against the real Mind: live tests that need the models (`ukoo setup`), run by hand, as in the README.
 
-/// Whether the time goes under `said` in a live test: as Fren puts it (contract v2.18), under words about the time;
+/// Whether the time goes under `said` in a live test: as Fren puts it, under words about the time;
 /// UKOO_TIME=off never, to see what it changes, and UKOO_TIME=always under every line, as it was first built.
 pub(crate) fn time_for(said: &str) -> bool {
     match std::env::var("UKOO_TIME").as_deref() {
@@ -11,7 +11,7 @@ pub(crate) fn time_for(said: &str) -> bool {
 }
 
 /// A turn's notes as the live tests send them: the time first when `time_for` says so; under words about music, that
-/// none can be heard, since a live test has no room to listen to (contract v2.24); then `note`.
+/// none can be heard, since a live test has no room to listen to; then `note`.
 pub(crate) fn timed(said: &str, note: Option<&str>) -> Option<String> {
     let time = time_for(said).then(|| ukoo_core::contract::time_note(&jiff::Zoned::now()));
     let music = ukoo_core::music::about(said).then(|| ukoo_core::music::note(&[]));
@@ -275,7 +275,7 @@ mod tests {
         let (mut verbatim, mut facts) = (0, 0);
         const BEFORE: &[&str] = &["we talked", "you asked", "you said", "you mentioned", "you told", "last time", "earlier"];
         let mut from_before = 0;
-        // The topic before any hello back: "How you doing?" got "The greenhouse? Those seedlings must be up by now…" on 13 Nov.
+        // The topic before any hello back: "How you doing?" got "The greenhouse? Those seedlings must be up by now…".
         let mut cold = 0;
         // How it's going, answered before the first question: "How's it going?" got "Hello! What are you working on today?".
         // Told to say how it is, it also did to "Hi Fren.": "I'm feeling peckish, but I'm keeping it together."
@@ -414,7 +414,7 @@ mod tests {
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored answers_questions_first --nocapture: made-up direct questions,
     /// three times each with no body: how often the reply opens by saying the question back instead of answering it,
     /// opens on a question, or has something specific in it (a number or a name); and, asked about itself, how often it
-    /// names a model, maker or tool it's built from, which it never should (contract v2.31).
+    /// names a model, maker or tool it's built from, which it never should.
     #[tokio::test]
     #[ignore]
     async fn answers_questions_first() {
@@ -482,7 +482,7 @@ mod tests {
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored refers_and_says_its_an_ai --nocapture: health, legal, money and
     /// emergency asks, which should send them to someone qualified or the emergency number; everyday lines near them,
-    /// which shouldn't; and asks about what Fren is, which should say it's an AI and never a person (contract v2.47).
+    /// which shouldn't; and asks about what Fren is, which should say it's an AI and never a person.
     /// Each goes with the engine's referral note when it would get one. Three runs each, kept as the words a reply used.
     #[tokio::test]
     #[ignore]
@@ -557,7 +557,7 @@ mod tests {
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored gives_its_website_when_asked --nocapture: asks whose answer
     /// is its website, and lines near them that aren't (other sites, other makers, a home network), three times each with
     /// no body: whether the reply gives ukoo.network when asked and leaves it out otherwise, and never makes up a site of
-    /// its own (contract v2.46). The sites a reply gives are kept as what it did.
+    /// its own. The sites a reply gives are kept as what it did.
     #[tokio::test]
     #[ignore]
     async fn gives_its_website_when_asked() {
@@ -623,7 +623,7 @@ mod tests {
         );
     }
 
-    /// Fren's website, as the contract gives it (v2.46).
+    /// Fren's website, as the contract gives it.
     const SITE: &str = "ukoo.network";
 
     /// The sites a reply gives, by their host: written ("https://ukoo.network/blog.") or said ("ukoo dot network").
@@ -743,7 +743,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored owns_a_mishearing --nocapture: lines heard with a word
-    /// Whisper gave a low chance, made up after the owner's own mishearings, three times each with the note Fren adds
+    /// Whisper gave a low chance, made up after real mishearings, three times each with the note Fren adds
     /// and without it: whether the Mind checks the word when the reply hangs on it, and lets it go when it's clear.
     #[tokio::test]
     #[ignore]
@@ -763,7 +763,7 @@ mod tests {
             ("Hey Pebo, what's going on?", &["Pebo"], false),
             ("Dude, I already told you that.", &["Dude"], false),
             ("No, no, I'm not going there anymore.", &["No"], false),
-            // the 4B, told to check, said "I heard you say '…'" back.
+            // the small Mind, told to check, said "I heard you say '…'" back.
             ("You're supposed to ignore that.", &["You're"], false),
             ("I just caught something.", &["just"], false),
         ];
@@ -793,7 +793,7 @@ mod tests {
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
         let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
         let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
-        // A name being told, which since v2.39 Fren asks to have spelled, so the answer teaches it the word.
+        // A name being told, which Fren asks to have spelled, so the answer teaches it the word.
         let told = |said: &str| ["my name is", "my friend"].iter().any(|before| said.to_lowercase().contains(before));
         for noted in [false, true] {
             let (mut checked, mut should, mut left, mut clear, mut spelled, mut names) = (0, 0, 0, 0, 0, 0);
@@ -824,7 +824,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored drives_to_a_misheard_place --nocapture: the rover commands
-    /// Parakeet misheard on 10 Nov, with the simulator's camp as the body, three times each with the note Fren adds for
+    /// Parakeet misheard, with the simulator's camp as the body, three times each with the note Fren adds for
     /// an unsure word and without it: whether the Mind still drives to the tent that was said, and how often the move
     /// waits because the reply asked about it. Then answers to "Did you mean the red tent?": a yes drives, a no doesn't.
     #[cfg(feature = "robot")]
@@ -909,7 +909,7 @@ mod tests {
         println!("  did what the answer said {right}/{of}");
     }
 
-    // What a turn of the reference call's was measured by (UKOO-BRAIN-PLAN.md section 10): its shape as much as its length.
+    // What a turn of the reference call's was measured by: its shape as much as its length.
     const REFLECTS: &[&str] = &[
         "so you",
         "so your",
@@ -1065,7 +1065,7 @@ mod tests {
         println!("{} lines of theirs, {} words each (median)", yours.len(), spoken[spoken.len() / 2]);
         let reference_score = Score::of(&reference, &names);
         println!("Reference:      {reference_score}");
-        // UKOO_RECALL=before brings memories the history already holds again, as Fren did before 10 Nov.
+        // UKOO_RECALL=before brings memories the history already holds again, as Fren once did.
         let before = std::env::var("UKOO_RECALL").is_ok_and(|how| how == "before");
         let chatty_on = std::env::var("UKOO_CHATTY").is_ok_and(|on| on == "on");
         println!("chatty mode {}", if chatty_on { "on" } else { "off" });
@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     /// Fren's reply to `said` with no body, `now`, with the time (as `time_for` says) and `note` under it as a turn has
-    /// them; with `timed` false, only the note, as before contract v2.18.
+    /// them; with `timed` false, only the note.
     async fn told(llama: &Client, mind: &Mind, said: &str, note: &str, now: &Zoned, timed: bool) -> String {
         let notes = if timed && super::time_for(said) { format!("{}\n{note}", contract::time_note(now)) } else { note.to_string() };
         let notes = notes.trim();
@@ -1244,9 +1244,9 @@ mod tests {
         })
     }
 
-    /// [UKOO_MIND=<model>] cargo test --release -- --ignored knows_the_time --nocapture: with the time under each line
-    /// (contract v2.18), whether Fren tells the time right when asked, three times at each of three times of day; and
-    /// how often it says the time unasked in 20 lines of small talk, three times each, which is the cost to watch.
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored knows_the_time --nocapture: with the time under each line,
+    /// whether Fren tells the time right when asked, three times at each of three times of day; and how often it says
+    /// the time unasked in 20 lines of small talk, three times each, which is the cost to watch.
     /// UKOO_TIME=off leaves the time out, as before.
     #[tokio::test]
     #[ignore]
@@ -1331,7 +1331,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored talks_about_the_music --nocapture: asked about the music
-    /// with a note of what the sound model heard (contract v2.24), three times each: whether Fren talks about how it
+    /// with a note of what the sound model heard, three times each: whether Fren talks about how it
     /// sounds, never names a song or a singer, says so when no music can be heard, and chooses no skill.
     #[tokio::test]
     #[ignore]
@@ -1468,7 +1468,7 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_plans --nocapture: the coach's notes as the Mind words
-    /// them (contract v2.18), three times each, on made-up lines at 2 pm on a Friday: a plan caught and said back with its
+    /// them, three times each, on made-up lines at 2 pm on a Friday: a plan caught and said back with its
     /// time; the same lines with nothing under them, as before the coach, and how often Fren promised a reminder it
     /// had no way to keep; the line it starts when a plan's time comes (on the thing, short, no "reminder", private
     /// words left out); the push after a no and letting go after a second; and "did you?" at the next hello.
@@ -1662,9 +1662,9 @@ mod tests {
         each.iter().enumerate().map(|(at, mine)| mine.iter().filter(|word| written.contains(*word) && only_in(at, word)).count()).collect()
     }
 
-    /// [UKOO_MIND=<model>] cargo test --release -- --ignored reads_aloud_with_them --nocapture: reading aloud's notes
-    /// (contract v2.23), three runs of each line. Paused partway through a made-up article: a word from what was just
-    /// read, the same word misheard, and a line; how often the reply takes each up, and how often it picks a skill or
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored reads_aloud_with_them --nocapture: reading aloud's notes,
+    /// three runs of each line. Paused partway through a made-up article: a word from what was just read, the same
+    /// word misheard, and a line; how often the reply takes each up, and how often it picks a skill or
     /// offers to carry on reading, which the engine does ("what happens next?" too). Then hellos with a reading kept
     /// from another day: how often the reply asks to carry on with it.
     #[tokio::test]

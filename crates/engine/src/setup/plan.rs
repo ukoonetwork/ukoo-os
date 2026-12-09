@@ -1,5 +1,5 @@
-//! What `ukoo setup` downloads and decides, with no I/O: the manifest (INSTALL.md), what's still to get, what it takes,
-//! and whether this Mac can run Fren.
+//! What `ukoo setup` downloads and decides, with no I/O: the manifest, what's still to get, what it takes, and whether
+//! this Mac can run Fren.
 
 use crate::body::eyes;
 use crate::mind::wire::Kind;
@@ -11,7 +11,7 @@ pub enum Part {
     Voice,
     /// Hearing, the end of a turn, voices apart and the sound of the room.
     Hearing,
-    /// The Library's PDFs and scanned pages: PDFium and the text recognition models (LIBRARY.md).
+    /// The Library's PDFs and scanned pages: PDFium and the text recognition models.
     Library,
     /// llama.cpp's server and the Mind: talking needs both.
     Mind,
@@ -50,7 +50,7 @@ impl Download {
     }
 }
 
-/// Everything setup can download, each checked against the copy Fren runs on the Mac it was built on (14 Nov).
+/// Everything setup can download, each checked against the copy Fren runs on the Mac it was built on.
 pub const DOWNLOADS: &[Download] = &[
     // Kokoro's files one by one, as sherpa-onnx packs them, without the archive's espeak-ng data (GPL), which nothing reads.
     Download {
@@ -289,8 +289,8 @@ mod system {
         to: "models/pdfium/chromium-8125-win-x64",
         inside: &[("bin/pdfium.dll", "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994")],
     };
-    // llama.cpp's Vulkan build: NVIDIA, AMD and Intel graphics, or the processor without them (LLAMA-CPP.md). Its
-    // server and the libraries it loads are checked; the processor's other builds load by what the PC has.
+    // llama.cpp's Vulkan build: NVIDIA, AMD and Intel graphics, or the processor without them. Its server and the
+    // libraries it loads are checked; the processor's other builds load by what the PC has.
     pub const LLAMA: Download = Download {
         what: "llama.cpp b12887, which runs the Minds",
         part: Part::Mind,
@@ -331,8 +331,8 @@ pub use system::FFMPEG_IN_ARCHIVE;
 use system::{FFMPEG, LLAMA, PDFIUM};
 
 /// UFren 0.3 at Q4_K_M, the file ollama.com serves as `ukoo/ufren:0.3-4b`: trained to read a prompt half the size, it
-/// matched UFren 0.2 on everything but rules (UFREN-0.3.md, 3 Dec). As GGUF, llama-server
-/// keeps its read-ahead, where Ollama's MLX build lost it under memory pressure (1 Dec).
+/// matched UFren 0.2 on everything but rules. As GGUF, llama-server keeps its read-ahead, where Ollama's MLX build lost
+/// it under memory pressure.
 const UFREN: Download = Download {
     what: "UFren 0.3, the Mind",
     part: Part::Mind,
@@ -348,7 +348,7 @@ const UFREN: Download = Download {
 pub const NEWEST_MIND: &Download = &UFREN;
 
 /// EmbeddingGemma as ggml-org converts it: Ollama's own copy is in a layout llama.cpp can't read. Its vectors match the
-/// ones memory already holds (LLAMA-CPP.md, 1 Dec).
+/// ones memory already holds.
 const EMBEDDINGGEMMA: Download = Download {
     what: "EmbeddingGemma 300M, memory search",
     part: Part::Memory,
@@ -549,7 +549,7 @@ pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
 const LEAST_PC_MEMORY: u64 = 15 << 29;
 
 /// Why this PC can't run Fren, from its processor and memory: none when it can. UFren runs on the processor at 8 GB,
-/// slower than on a Mac (SMALL-MIND-LORA.md).
+/// slower than on a Mac.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn check_windows(arch: &str, memory: u64) -> Vec<String> {
     let mut stops = Vec::new();

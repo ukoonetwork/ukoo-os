@@ -1,4 +1,4 @@
-//! The memory at rest (MEMORY-PRIVACY.md): the key that encrypts it, kept in the macOS keychain; sealing the files kept
+//! The memory at rest: the key that encrypts it, kept in the macOS keychain; sealing the files kept
 //! beside it; encrypting a memory written before there was a key; and forgetting everything.
 
 use std::ffi::OsString;
@@ -90,7 +90,7 @@ pub(crate) fn random(bytes: &mut [u8]) {
     crate::windows::random(bytes)
 }
 
-/// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU (ENGINEERING.md, Testing).
+/// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn random(bytes: &mut [u8]) {
     use std::io::Read;
@@ -238,7 +238,7 @@ pub const KEY_STORE: &str = "this Mac's keychain";
 pub const KEY_STORE: &str = "this computer's Credential Manager";
 
 /// The memory's key in the macOS keychain or, on Windows, the Credential Manager. On the Mac it's read and written through Apple's `security` tool rather than by ukoo itself,
-/// so a rebuilt ukoo isn't a stranger to the keychain (MEMORY-PRIVACY.md, section 4). `UKOO_KEYCHAIN` names another
+/// so a rebuilt ukoo isn't a stranger to the keychain. `UKOO_KEYCHAIN` names another
 /// keychain file, to try ukoo out without touching the real key.
 pub struct Keychain {
     account: String,
@@ -393,7 +393,7 @@ pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<St
     }
 }
 
-// The key's keychain account, named after no one as the memory's folder is ("pebble" until 13 Nov).
+// The key's keychain account, named after no one as the memory's folder is (once "pebble", Fren's former name).
 const ACCOUNT: &str = "memory";
 
 /// The key's account: a Ukoo with a home of its own (`UKOO_HOME`) keeps a key of its own, never the real one.

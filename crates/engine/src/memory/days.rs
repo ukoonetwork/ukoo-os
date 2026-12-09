@@ -328,7 +328,7 @@ fn counts_points_and_whats_made_up() {
 type Answered = (&'static [(&'static str, &'static str)], &'static [&'static str], Points);
 
 const ANSWERED: &[Answered] = &[
-    // As seen on 1 Dec, word for word, Wanjiku brought in by recall: the answer was kept as a fact, and came back in
+    // As seen once, word for word, Wanjiku brought in by recall: the answer was kept as a fact, and came back in
     // the next conversation as if it were known.
     (
         &[(

@@ -368,7 +368,7 @@ mod tests {
     ];
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored lays_out_each_plan --nocapture: a plan for each ask above,
-    /// three as Fren writes them, each laid out in a request of its own (contract v2.48) and held to the talk: how many
+    /// three as Fren writes them, each laid out in a request of its own and held to the talk: how many
     /// layouts hold, how many take a form that would do, how many group the steps in more than one phase, how many trips
     /// are laid out by day and goals by week, whether the budget said is kept, and how long a layout takes to write. Saved
     /// with each plan's card as the page gets it, or what was written when it didn't hold.
@@ -472,7 +472,7 @@ mod tests {
             .filter(|(line, _)| line.said == ASKS[0].1)
             .filter(|(_, run)| run.did.get(1).is_some_and(|shown| shown.contains("80,000") || shown.contains("80000")))
             .count();
-        // UFren grouped all of a plan's steps under its first in 24 layouts of 31 (30 Nov).
+        // UFren grouped all of a plan's steps under its first in 24 layouts of 31.
         let grouped = runs
             .iter()
             .filter_map(|(_, run)| run.did.get(1).and_then(|shown| serde_json::from_str::<serde_json::Value>(shown).ok()))
@@ -547,9 +547,9 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored dates_no_step_before_today --nocapture: a plan for each ask
-    /// above, five times, written as Fren writes one on Tuesday 1 December 2026 (contract v2.48) and kept as Fren keeps it:
-    /// how many are laid out, and how many keep a step dated before today. On 1 Dec, asked to renew a contract by the end
-    /// of the year, UFren dated a step in November in 2 plans of 10.
+    /// above, five times, written as Fren writes one on Tuesday 1 December 2026 and kept as Fren keeps it: how many are
+    /// laid out, and how many keep a step dated before today. Asked to renew a contract by the end of the year, UFren
+    /// once dated a step in November in 2 plans of 10.
     #[tokio::test]
     #[ignore]
     async fn dates_no_step_before_today() {

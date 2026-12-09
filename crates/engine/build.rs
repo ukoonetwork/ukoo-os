@@ -6,7 +6,7 @@ fn main() {
     if let Ok(dir) = std::env::var("SHERPA_ONNX_LIB_DIR") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     }
-    // Installed, the libraries sit beside the program: ~/.ukoo/bin/ukoo and ~/.ukoo/lib (INSTALL.md).
+    // Installed, the libraries sit beside the program: ~/.ukoo/bin/ukoo and ~/.ukoo/lib.
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/../lib");
     // In the Ukoo app, the program is Contents/MacOS/ukoo and the libraries are in Contents/Frameworks.
     println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks");

@@ -296,7 +296,7 @@ async fn a_reminder_with_no_time_asks_and_the_answer_sets_it() {
 async fn a_reminder_asked_for_again_is_said_to_be_set_and_the_ones_set_are_shown() {
     let mut room = Room::new("set-already", Abilities::default(), &[OK, OK, OK]).await;
     room.says("Can you remind me to call Tunde in 20 minutes?").await;
-    // As once, when this got "When would you like me to remind you to call Tunde?".
+    // Seen when this got "When would you like me to remind you to call Tunde?".
     room.says("Will you remember to to to remind me to call Tunde?").await;
     let asked = room.asked();
     let due = room.store.plans(5).unwrap().pop().expect("a plan").due_at;
@@ -315,7 +315,7 @@ async fn a_phone_number_nobody_gave_isnt_said() {
     let made_up = r#"{"say": "Tunde's number is 0712 345 678.", "do": []}"#;
     let given = r#"{"say": "It's 0712 345 678, you told me.", "do": []}"#;
     let mut room = Room::new("numbers", Abilities::default(), &[made_up, OK, given]).await;
-    // As once, when Fren made one up.
+    // Seen when Fren made one up.
     room.says("What's Tunde's number?").await;
     assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, numbers::NOT_GIVEN.to_string()));
     room.says("Tunde's number is 0712 345 678.").await;
@@ -325,7 +325,7 @@ async fn a_phone_number_nobody_gave_isnt_said() {
 
 #[tokio::test]
 async fn a_reminder_s_time_given_as_now_is_put_right() {
-    // As in the 8 GB VM (3 Dec), where "in 10 minutes, at 3:21 am" came back as "It's 3:21 am now.".
+    // Seen on an 8 GB machine, where "in 10 minutes, at 3:21 am" came back as "It's 3:21 am now.".
     let before = jiff::Zoned::now();
     let due = contract::clock(&before.checked_add(jiff::Span::new().minutes(10)).unwrap());
     let reply = format!(r#"{{"say": "I'll remind you to drink water in ten minutes. It's {due} now.", "do": []}}"#);
@@ -338,7 +338,7 @@ async fn a_reminder_s_time_given_as_now_is_put_right() {
 
 #[tokio::test]
 async fn a_count_asked_for_holds_the_reply_and_its_redo() {
-    // As in the 8 GB VM (3 Dec): under a question asked back, three dinner ideas came as two, and the redo got one. On the
+    // Seen on an 8 GB machine: under a question asked back, three dinner ideas came as two, and the redo got one. On the
     // Mac, said within two minutes of the reminder, "tonight" moved the reminder to 8 pm and kept the redo from happening.
     let mut room = Room::new("count", Abilities::default(), &[OK, OK, OK]).await;
     room.says("Remind me to drink water in ten minutes.").await;
@@ -356,7 +356,7 @@ async fn a_count_asked_for_holds_the_reply_and_its_redo() {
 
 #[tokio::test]
 async fn their_words_said_back_are_left_out() {
-    // As once, when UFren opened reply after reply with the line it was answering.
+    // Seen when UFren opened reply after reply with the line it was answering.
     let echoed = r#"{"say": "It's doing a lot of work. That's a good sign.", "do": []}"#;
     let line = "Kofi is the one who introduced us. Kofi, you still with us?";
     let all_theirs = format!(r#"{{"say": "{line}", "do": []}}"#);
@@ -371,7 +371,7 @@ async fn their_words_said_back_are_left_out() {
 
 #[tokio::test]
 async fn a_goodbye_said_back_gets_one_back() {
-    // As in the 8 GB VM (3 Dec): UFren's whole reply was the goodbye it was answering.
+    // Seen on an 8 GB machine: UFren's whole reply was the goodbye it was answering.
     let goodbye = "Thanks, that's all for now.";
     let echoed = format!(r#"{{"say": "{goodbye}", "do": []}}"#);
     let mut room = Room::new("goodbye", Abilities::default(), &[&echoed]).await;
@@ -688,7 +688,7 @@ async fn asked_to_draw_a_thing_it_puts_up_no_board_and_says_why() {
     let reply =
         r#"{"say": "Got it. Drawing a mango.", "do": [{"skill": "sketch", "topic": "Mango", "ideas": ["A ripe mango", "A green mango"]}]}"#;
     let mut room = Room::new("draw-a-thing", Abilities { show: true, ..Abilities::default() }, &[reply]).await;
-    // once the 4B put up a board of made-up words for each thing and person it was asked to draw. Offline, no drawing of
+    // Once the small Mind put up a board of made-up words for each thing and person it was asked to draw. Offline, no drawing of
     // one is found either.
     room.says("Draw me a mango.").await;
     assert_eq!(room.screen.shown.load(Ordering::SeqCst), 0, "no board");
@@ -796,7 +796,7 @@ async fn a_lookup_the_mind_chose_is_looked_up_and_answered_from() {
         r#"{"say": "I couldn't get through just now.", "do": []}"#,
     ];
     let mut room = Room::new("lookup-skill", Abilities::default(), &replies).await;
-    // Like what was said on 15 Nov: the engine's phrases miss it, so the Mind asks for the lookup, which goes out with
+    // Like a real ask: the engine's phrases miss it, so the Mind asks for the lookup, which goes out with
     // unasked lookups off, since they asked for research.
     room.says("Just do some research online and tell me what's going on with physical AI.").await;
     let asked = room.asked();
@@ -839,7 +839,7 @@ async fn looked_up_already_a_promise_to_look_again_is_answered_from_the_note() {
         r#"{"say": "I couldn't get through just now.", "do": []}"#,
     ];
     let mut room = Room::new("lookup-again", Abilities::default(), &replies).await;
-    // What it said with no connection, 3 times in 3, on 15 Nov.
+    // What it said with no connection, 3 times in 3.
     room.says("Look up the population of Lagos.").await;
     let last = room.asked().pop().unwrap();
     assert!(last.starts_with("(You've looked it up already") && last.contains("couldn't get through"), "{last}");
@@ -900,7 +900,7 @@ async fn read_me_that_opens_what_it_told_of() {
     room.seen.reading = Some(Raised::looked_up("the Mars missions", found, "(What you found…)".into()));
     let opens = |room: &Room| room.seen.reading.as_ref().unwrap().page(&said_last(&room.seen.messages)).to_string();
     assert_eq!(opens(&room), "https://example.org/missions", "nothing told of it yet: the web's first page");
-    // After lookups of what's new on 22 Nov, Fren told of another story or page than that one in 29 of 36 replies.
+    // After lookups of what's new, Fren once told of another story or page than that one in 29 of 36 replies.
     room.says("Okay, what else?").await;
     assert_eq!(opens(&room), "https://example.com/lander", "what \"read me that\" and \"tell me more\" open now");
 }
@@ -912,9 +912,9 @@ async fn a_reply_said_before_word_for_word_is_asked_for_again() {
     let new = r#"{"say": "Fine: a wooden box, a crank on the side and a cone you spoke into.", "do": []}"#;
     let mut room = Room::new("said-again", Abilities::default(), &[again, again, new]).await;
     room.says("Can you show me the first telephone?").await;
-    // As once, when the 4B said that line six times in a row.
+    // Seen when the small Mind said that line six times in a row.
     room.says("Try drawing it.").await;
-    // Their words go again with a note under them, and nothing of the reply said again, which the 4B would copy.
+    // Their words go again with a note under them, and nothing of the reply said again, which the small Mind would copy.
     let requests = room.requests();
     let (first, again) = (&requests[requests.len() - 2], &requests[requests.len() - 1]);
     assert_eq!(&first[..first.len() - 1], &again[..again.len() - 1]);
@@ -929,7 +929,7 @@ async fn a_reply_said_again_after_the_note_goes_out_again() {
     let again = format!(r#"{{"say": "{line}", "do": []}}"#);
     let mut room = Room::new("said-twice", Abilities::default(), &[&again, &again, &again]).await;
     room.says("My grandmother is getting weaker.").await;
-    // As once, when this got nothing at all.
+    // Seen when this got nothing at all.
     room.says("Hello, what are you saying?").await;
     assert!(room.asked().last().unwrap().contains(contract::SAID_IT_ALREADY));
     assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, line.to_string()));
@@ -1134,9 +1134,8 @@ async fn taught_how_a_word_is_said_it_says_it_back_to_check() {
 
 #[tokio::test]
 async fn with_no_document_open_and_none_on_the_shelf_the_library_adds_nothing() {
-    // Contract v2.44 is the Library's, and its notes and answers need a document open or a title on the shelf: these lines,
-    // which look like its asks, go to the Mind as they did under v2.43, so the skill-choice evals and the reference call read
-    // the same prompts.
+    // The Library's notes and answers need a document open or a title on the shelf: without one, these lines, which look
+    // like its asks, go to the Mind as any other line, so the skill-choice evals and the reference call read the same prompts.
     let lines = [
         "Read me the news.",
         "Open the window.",
@@ -1198,8 +1197,7 @@ async fn a_lesson_passes_over_a_part_that_is_only_the_pages_number() {
     use ukoo_core::library::teach::How;
     use ukoo_protocol::Mode;
 
-    // Designing Data-Intensive Applications, 30 Nov: read before then, its pages kept their feet as parts, and a lesson
-    // taught "2 | Chapter 1: Trade-Offs…" as one.
+    // From a real book: its page footers were once kept as parts, and a lesson taught "2 | Chapter 1: Trade-Offs…" as one.
     const FOOT: &str = "2 | Chapter 1: Trade-Offs in Data Systems Architecture";
     let explained = r#"{"say": "Each system keeps data so its users can find it again."}"#;
     let mut room = Room::new("library-folio", Abilities::default(), &[OK, explained]).await;
@@ -1291,7 +1289,7 @@ async fn a_document_opened_by_voice_takes_its_questions_and_moves_until_its_clos
 async fn a_document_opened_by_voice_shows_in_the_pages_reader_until_it_closes() {
     use crate::memory::library;
 
-    // Like the launch demo's take, 1 Dec: Fren said it was open, and the page stayed on the stage.
+    // Seen once: Fren said it was open, and the page stayed on the stage.
     let mut room = Room::new("library-reader", Abilities::default(), &[OK; 4]).await;
     let words = ["Either party may end this agreement with thirty days' notice in writing."];
     let file = library::word_file(&room.folder, "agreement.docx", "Supplier agreement", &words);
@@ -1385,7 +1383,7 @@ async fn a_voice_it_does_not_know_gets_no_private_memory_unless_the_guard_is_off
 
 #[tokio::test]
 async fn after_a_line_it_couldnt_place_the_owners_next_turn_starts_as_its_read_ahead() {
-    // 1 Dec: read ahead as company, the owner's next turn read the system prompt from the profile on, and the talk.
+    // Once, read ahead as company, the owner's next turn read the system prompt from the profile on, and the talk.
     let mut room = Room::new("ahead-owner", Abilities::default(), &[OK, OK, OK]).await;
     room.store.set_setting(PROFILE, r#"["Otieno takes two sugars."]"#).unwrap();
     room.store.set_setting(OWNER_NAME, "Otieno").unwrap();
@@ -1438,7 +1436,7 @@ async fn a_slip_put_right_is_counted_in_the_trace() {
 
 #[tokio::test]
 async fn left_to_pick_what_to_talk_about_it_brings_something_up() {
-    // Talk 16 of holds_up_in_talk, 1 Dec: asked back "What's on your mind?" five times running.
+    // As in a talk of holds_up_in_talk: asked back "What's on your mind?" five times running.
     let reply = r#"{"say": "Here's one: what's a skill you'd learn if time didn't matter?", "do": []}"#;
     let mut room = Room::new("handed", Abilities::default(), &[reply, reply]).await;
     room.says("What's on your mind?").await;

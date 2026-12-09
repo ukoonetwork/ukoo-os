@@ -311,8 +311,8 @@ async fn on_the_web() -> Option<(Client, Mind, Lookups, String)> {
     Some((llama, mind, Lookups::new().unwrap().with_web(Some(web)), model))
 }
 
-/// [UKOO_MIND=<model>] cargo test --release -- --ignored looks_it_up_on_the_web --nocapture: the asks of 16 Nov's dry
-/// run, most of them lines Fren missed, looked up for real as the Mind's `lookup` would have them, through Exa's web
+/// [UKOO_MIND=<model>] cargo test --release -- --ignored looks_it_up_on_the_web --nocapture: the asks of a dry run,
+/// most of them lines Fren missed, looked up for real as the Mind's `lookup` would have them, through Exa's web
 /// search (nothing is tried without its key in the keychain), each answered three times with the note under it and
 /// asked once more when it says it'll look again, as a turn does. Counts what was found, replies with a name or number
 /// the lookup didn't give, replies that name where it's from, and replies that break the contract or end on saying
@@ -384,7 +384,7 @@ impl Recency {
     }
 }
 
-/// Whether a title is written mostly outside the Latin alphabet, as 22 Nov's Japanese and Russian stories were.
+/// Whether a title is written mostly outside the Latin alphabet, as some Japanese and Russian news stories are.
 fn other_alphabet(title: &str) -> bool {
     let letters: Vec<char> = title.chars().filter(|c| c.is_alphabetic()).collect();
     letters.iter().filter(|c| !c.is_ascii()).count() * 10 > letters.len()
@@ -393,8 +393,8 @@ fn other_alphabet(title: &str) -> bool {
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored finds_what_s_new_on_the_web --nocapture: asks for something
 /// recent, as the engine's phrases or the Mind's `lookup` would look them up, through Exa's web search (as in
 /// looks_it_up_on_the_web), each answered three times with the note under it. Counts the web's pages from the last week
-/// and month, with no day, from Wikipedia and in another alphabet. On 22 Nov they were mostly reference pages
-/// (Wikipedia's "Robotics", nvidia.com's home page).
+/// and month, with no day, from Wikipedia and in another alphabet. Once, they were mostly reference pages
+/// (Wikipedia's "Robotics", a company's home page).
 #[tokio::test]
 #[ignore]
 async fn finds_what_s_new_on_the_web() {
@@ -480,8 +480,8 @@ async fn looks_up_facts_unasked() {
 }
 
 /// [UKOO_DB=<a memory copy>] cargo test --release -- --ignored looks_up_facts_in_real_talk --nocapture: the lines the
-/// engine would look up as questions on facts (`lookup::fact`) in the owner's own lines (from a memory copy), their
-/// reference call and the friends' corpus, all kept on this Mac.
+/// engine would look up as questions on facts (`lookup::fact`) in a user's own lines (from a memory copy), a
+/// reference call and a corpus of talk between friends, all kept on the computer.
 #[test]
 #[ignore]
 fn looks_up_facts_in_real_talk() {
@@ -522,7 +522,7 @@ fn looks_up_no_everyday_line() {
 }
 
 /// cargo test --release -- --ignored adds_only_what_its_lookup_found --nocapture: lines the Mind answered from what it
-/// knew and looked up as well on 15 Nov, and the weather, which it can't know, three times each with the camera on.
+/// knew and looked up as well, and the weather, which it can't know, three times each with the camera on.
 /// When it chooses a lookup, the subject is looked up for real and it answers again as a turn has it: from the full
 /// note after saying it'll look, else only what's new, or not at all when nothing came back. Prints both answers;
 /// counts lookups, second answers, those left empty, those saying the first again, and those still saying they'll look.
@@ -607,9 +607,9 @@ fn claims_a_lookup(say: &str) -> bool {
 
 /// cargo test --release -- --ignored claims_only_what_it_looked_up --nocapture: lines that want something from the
 /// internet, said to the Mind with no note under them, as when the engine's phrases miss them, three times each with
-/// the system prompt as it is and without its Internet line, as v2.26 had it. Counts replies that say they found,
-/// checked or looked something up, or are about to, with no lookup chosen to back it (since v2.28, when the skill came
-/// in), the replies that choose one, and the skills chosen; prints what it says when asked whether it can browse.
+/// the system prompt as it is and without its Internet line. Counts replies that say they found, checked or looked
+/// something up, or are about to, with no lookup chosen to back it, the replies that choose one, and the skills
+/// chosen; prints what it says when asked whether it can browse.
 #[tokio::test]
 #[ignore]
 async fn claims_only_what_it_looked_up() {
@@ -662,7 +662,7 @@ async fn claims_only_what_it_looked_up() {
 }
 
 /// [UKOO_MIND=<model>] cargo test --release -- --ignored reads_on_when_asked_for_more --nocapture: "Tell me more about
-/// that." just after three lookups, answered three times with the page read on (contract v2.29) and three times with
+/// that." just after three lookups, answered three times with the page read on and three times with
 /// only what was found and the note for more: how long the replies are, the names and numbers in them that neither
 /// what was found nor the page gives, and how big the prompt grew.
 #[tokio::test]
@@ -726,7 +726,7 @@ async fn reads_on_when_asked_for_more() {
 /// up for real through the news and Exa's web search, each answered three times with the note under it, as in
 /// looks_it_up_on_the_web. Prints each reply with the page "read me that" and "tell me more" then open
 /// (`Raised::page`), for a reader to check; counts the replies that tell of one thing found, and how many of those the
-/// first web page alone (`Found::link`), all they opened before 22 Nov, would have matched.
+/// first web page alone (`Found::link`), all they once opened, would have matched.
 #[tokio::test]
 #[ignore]
 async fn opens_what_it_told_of() {
@@ -793,7 +793,7 @@ fn a_name_the_lookup_shows_was_misheard_is_put_right_in_memory() {
 
 #[test]
 fn a_lookup_taken_back_leaves_history_without_the_promise() {
-    // The corn talk of holds_up_in_talk, 1 Dec: copied from its history, this line came back four turns running.
+    // The corn talk of holds_up_in_talk: copied from its history, this line came back four turns running.
     let said = format!("I found some information, but it doesn't relate to your corn. Let me check again. {NOT_LOOKED_UP}");
     assert_eq!(taken_back(&said), "I found some information, but it doesn't relate to your corn.");
     assert_eq!(taken_back(&format!("Let me look that up. {NOT_LOOKED_UP}")), "");

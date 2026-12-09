@@ -204,7 +204,7 @@ pub static RULE: Def = Def {
     args: |_, _| (json!({ "rule": { "type": "string" }, "lasts": { "enum": ["today", "always"] } }), &["rule", "lasts"]),
     target: Target::Fren,
     own: |_, can| can.hear,
-    // Contract v2.14: a rule is kept the moment it's told, with how long it lasts.
+    // A rule is kept the moment it's told, with how long it lasts.
     line: |_| Line {
         at: 110,
         text: r#"- {"skill": "rule", "rule": <what to keep to, in a few words>, "lasts": "always" | "today"}: remember how you're told to talk or behave, so you keep to it after this conversation too; saying yes isn't enough. Use it when you're told how to talk, what to avoid or what to call someone from now on: "today" if it's only for today, tonight or an occasion, otherwise "always". Not for what another skill does."#,
@@ -219,7 +219,7 @@ pub static LOOK: Def = Def {
         Camera::Fixed => (json!({}), &[]),
     },
     target: Target::Camera,
-    // With no body, a look through the computer's camera, which can't point (contract v2.7). Last in the list: before
+    // With no body, a look through the computer's camera, which can't point. Last in the list: before
     // sleep, pace and chatty, it cost them a few of their tests.
     own: |body, can| matches!(body, Body::Nothing) && can.see,
     line: |camera| match camera {
@@ -254,7 +254,7 @@ pub static SHOW: Def = Def {
     name: "show",
     args: |_, _| (json!({ "kind": { "enum": ["map", "camera", "image"] }, "query": { "type": "string" } }), &["kind"]),
     target: Target::Fren,
-    // With no body, the face page is its screen (contract v2.8): Fren once put a recipe "on the screen" with show.
+    // With no body, the face page is its screen: Fren once put a recipe "on the screen" with show.
     own: |_, can| can.show,
     line: |camera| match camera {
         Camera::Pointing => Line {
@@ -295,7 +295,7 @@ pub static SHOW: Def = Def {
     ..BASE
 };
 
-// Contract v2.22: the talk as a whiteboard sketch on the face page, only when asked; the page draws the words.
+// The talk as a whiteboard sketch on the face page, only when asked; the page draws the words.
 const SKETCH_LINE: &str = r#"- {"skill": "sketch", "topic": <what the talk is about, in a few words>, "ideas": [<3 to 8 ideas from the talk, a few words each>]}: draw the talk on the screen as a whiteboard sketch when they ask you to sketch it, draw it out or put it on the board. The ideas are what was said, not new ones; to add to a sketch, write it all again with the new idea. "say" stays short, like "Here's what we have.""#;
 
 pub static SKETCH: Def = Def {
@@ -322,8 +322,8 @@ pub static SKETCH: Def = Def {
     ..BASE
 };
 
-// Contract v2.28: asked in words the engine's phrases miss ("do some research on…"), the Mind promised a lookup that
-// never came, or put a question into show; now it asks for one, and answers again from what the engine found.
+// Asked in words the engine's phrases miss ("do some research on…"), the Mind once promised a lookup that never came,
+// or put a question into show; with this skill it asks for one, and answers again from what the engine found.
 const LOOKUP_LINE: &str = r#"- {"skill": "lookup", "query": <the subject, in a few words>}: look it up online, in Wikipedia and the news, when they ask you to find out, check, search or research something, or for news or anything recent. You know nothing of it until a note comes back, so "say" only something short like "Let me look that up." Not for what you already know, and nothing about them in "query"."#;
 
 pub static LOOKUP: Def = Def {

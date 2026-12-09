@@ -1,4 +1,4 @@
-//! What keeps live evals from filling the Mac (ENGINEERING.md, Testing). Before its first request, an eval's
+//! What keeps live evals from filling the Mac. Before its first request, an eval's
 //! client takes its turn in the line `heavy.sh` keeps and waits while another heavy job runs; before every request, it
 //! waits until a Mind it has to load fits with room to spare, and when memory runs low it unloads its Minds and pauses.
 //! The decisions are plain functions; `Guard` looks at the Mac, waits and unloads.
@@ -399,7 +399,7 @@ mod tests {
   731     1       00:05 /Users/me/ukoo-os/target/release/ukoo memory list
   740     1       10:00 /opt/homebrew/bin/python3 -m mlx_lm lora --model base
   741     1    04:48:26 /opt/homebrew/Frameworks/Python.app/Contents/MacOS/Python main.py --listen 127.0.0.1 --port 8188
-  750     1       00:40 ollama create pebble-4b-pilot150 -q int4
+  750     1       00:40 ollama create ufren-4b-pilot -q int4
   760     1       00:01 /Users/me/ukoo-os/target/release/deps/ukoo-9f402acfc52c2cfe a_rule_counts
   770   780       29:00 /Applications/Ollama.app/Contents/Resources/llama-server --model /Users/me/.ollama/models/blobs/sha256-0edc --port 50000
 ";
@@ -462,7 +462,8 @@ mod tests {
     #[test]
     fn waits_its_turn_behind_the_line_before_it_starts() {
         let ticket = |pid, what: &str| Ticket { at: 0, pid, what: what.to_string() };
-        let queued = Seen { ahead: vec![ticket(4013, "./check.sh"), ticket(4100, "eval --ignored talks_like_a_reference_call")], ..mac(90, &[]) };
+        let queued =
+            Seen { ahead: vec![ticket(4013, "./check.sh"), ticket(4100, "eval --ignored talks_like_a_reference_call")], ..mac(90, &[]) };
         let Step::Wait(why) = step(&queued, "qwen3:14b", 10 * GB, &[], false) else { panic!() };
         assert_eq!(why, "its turn: 3rd in line, behind ./check.sh (pid 4013) and 1 more");
         assert_eq!(step(&queued, "qwen3:14b", 10 * GB, &[], true), Step::Go, "started, it only watches memory");

@@ -1,5 +1,5 @@
 //! What the Mind reads: the reply contract with the skills on offer, and the notes the engine puts under people's
-//! words. Bench judges this same text, so a change here is a change to the contract.
+//! words. The benchmark judges this same text, so a change here is a change to the contract.
 
 use std::time::Duration;
 
@@ -10,8 +10,7 @@ use crate::Message;
 use crate::skills::{self, Camera, DEFS, Def};
 use crate::steps;
 
-/// The contract's version, as RELEASES.md lists it: a change to what the Mind reads gets a new one.
-// Numbers are given out as work starts, so they land out of order: v2.17 (research mode) came after v2.19.
+/// The contract's version: a change to what the Mind reads gets a new one.
 pub const VERSION: &str = "v2.52";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
@@ -23,7 +22,7 @@ pub const HISTORY_BLOCK: usize = 8;
 const HISTORY_CHARS: usize = 9_000;
 /// Preferences in the system prompt; the newest win once there are more.
 pub const MOST_PREFERENCES: usize = 10;
-/// Its own name, the voice of Ukoo OS (RELEASES.md).
+/// Its own name, the voice of Ukoo OS.
 pub const NAME: &str = "Fren";
 /// What people say to call it.
 pub const CALL: &str = "Hey Fren";
@@ -55,48 +54,10 @@ const UNGUARDED: [&str; 1] = [MODEL];
 // thinking, closed it, and wrote the reply again.
 const NO_THOUGHT: &str = "<think>\n\n</think>\n\n";
 
-// Contract v2.6: a friend with opinions instead of an assistant. Examples changed it more than rules did; they must not
-// share lines with the bench or the tests, or it copies them. Without the rule for playing a part and the mayor example,
-// Fren as an interviewer praised every answer; with only "most of your turns are statements", a quarter of its
-// replies still ended on a question. v2.9: something real gets a few sentences, as the reference speaker gave it: one or two for
-// everything had Fren answering a plan in a quip. v2.10: curious about them, as the reference speaker was: replayed a reference call,
-// Fren asked 4 times in 27, never used what it knew about them, and pressed one point turn after turn. v2.11: a laugh
-// or a sigh, rarely: in 324 replayed replies it never laughed or sighed, and the engine plays its own sound for one.
-// v2.12: answers first: in a live talk on 10 Nov, 8 of 14 replies opened by saying back what was said ("So you're
-// saying…"), questions got a comparison instead of an answer, and it didn't know its own parts. v2.13: asks back when
-// the engine's note says to, as the reference speaker did, since "not every turn" kept its questions to a few a call; the rule's
-// example questions went, as "what they'll do first" came back as "What's the first step…?" again and again. v2.15: a
-// few words while they tell something, when the engine's note says so: friends in the Santa Barbara corpus only kept the
-// other going in 45% of their turns, and Fren, asked back or not, never did in 120. v2.18: the time under every
-// message, and notes for the plans the engine's coach catches, says back and brings up; v2.20 is it with v2.17 and v2.19. v2.21: named Fren (13 Nov).
-// v2.23: reading aloud's notes, under what's said while a reading is paused and under a hello with one to go on with;
-// v2.26 is v2.25 with it. v2.27: what a lookup found, in a note under their words, and a line saying that's all it knows
-// of the internet: asked on 14 Nov why it couldn't browse, it had no way to, and believed it was offline. v2.28: the
-// lookup skill, for asks the engine's phrases miss, and the Internet line for its note too. v2.29: a note under asks for
-// more ("tell me more", "explain it in depth"), and more of the page after a lookup or a story Fren told: asked for more
-// details on 15 Nov, the 4B said its short answer again. v2.30: asked again when everything a reply said was said before.
-// v2.32 (v2.31 went to other work): that note goes under their words, and the reply said again isn't handed back.
-// v2.33: pages from the web in a lookup's note, with their site and day, when the Mac has a web search key.
-// v2.31, landing after v2.33: what it's built from stays unnamed, since Ukoo's users aren't developers and the names are
-// a clone's recipe, and it sees itself in the owner's words: made of electricity by its creator (16 Nov). A misheard
-// word's note blames its hearing, where it named Whisper: told "you weren't sure", it asked about clear words more.
-// v2.34: the reminders set, in a note under words about reminders, and one asked for again is said to be set.
-// v2.35: a reply that says it can't do what a skill on offer does, or promises what none does (a WhatsApp alert, guarding
-// the house), gets a note to correct itself after it, in one sentence.
-// v2.36: a note under an ask to lay out a plan, or a yes to Fren's offer of one: asked three times, the
-// 4B said it could, asked what they wanted, and never wrote it (steps.rs). v2.38 (v2.37 went to people by voice): a note
-// under an ask for smaller steps for a step of the plan on the page, written the same way (smaller.rs).
-// v2.37, landing after v2.38: v2.38 with, when anyone besides the owner is here, each line starting with who said it, by
-// voice, and memories left out (told a guest's name, Fren had called everyone by it and told the guest what the owner
-// had said of them).
-// v2.42: asked what to do, the Mind first writes a web search for the general question, in a request of its own, and
-// answers under a note of what was found (advice.rs): from memory, UFren and the 14b both said what anyone would.
-// v2.45: a plan laid out is titled by the Mind in a request of its own, from the talk it came from and the plan
-// (steps.rs): cut from the words before step 1, a talk's plan, opened "Here's a plan:", was titled "Plan" (26 Nov).
-// v2.46: anyone can get one of it at its maker's website, ukoo.network, given when someone asks about it, Ukoo or how to
-// get or buy it: on 30 Nov it didn't know there was one, and asked how to get one, it said it wasn't for sale.
-// v2.48: a plan kept is laid out by the Mind in a request of its own, in the next pause, as a trip, a goal or steps
-// (layout.rs), so its document shows days, weeks and lists, not only a checklist.
+// How it talks. Examples steer the Mind more than rules do, so they never share lines with the tests or the benchmark,
+// or it copies them. Each rule answers a failure that was measured: replies that said back what was said, a question
+// met with a comparison instead of an answer, every turn ending on a question, a plan met with a quip, and a friend's
+// opinion swapped for praise.
 const TALK: &str = r#"How you talk:
 - Like a friend across a table: spoken, no lists unless asked. Small talk gets a sentence or two.
 - When they tell you something real (a plan, a decision, a problem, an idea), give it two to four sentences: your take and the reason for it, with something specific in it: a fact, a number, a name or an example.
@@ -152,7 +113,6 @@ You: Why should anyone trust you with the city's money?
 They: Because I care about people.
 You: Everyone says that. Name one thing you'd change in your first month."#;
 
-// Skill contract v2.2: v2.1 from Day 0 with Fren's identity and a longer "say" when asked; skills only from a connected body.
 /// How it sees itself, in the owner's words: an AI on this computer, honest about what leaves it and about being one.
 const ITSELF: &str = "You're an AI that runs on Ukoo OS, right here on this computer: what people tell you stays on it, except \
                       the words you look up on the web. You see yourself \
@@ -166,8 +126,7 @@ const RULES: &str = r#"You talk with people, and you move the bodies connected t
 Reply with JSON: "say" is what you speak: short in chat, longer when asked for steps or a list; "do" lists 0–3 skills, empty when no action is needed.
 Only skills in "do" happen: if "say" says you're doing something, put that skill in "do".
 Each message ends with [reply in English] or [reply in Swahili]: write "say" in that language."#;
-// v2.50: a Mind trained on the replies these rules and examples drew (UFren 0.3, ukoo-plans UFREN-0.3.md) gets them as
-// one line, with what training can't carry kept in words: who it is, safety, and not making things up.
+// A Mind trained on the replies these rules and examples drew (UFren) gets them as one line, with what training can't carry kept in words: who it is, safety, and not making things up.
 const TALK_TAUGHT: &str = "How you talk: like a friend across a table, spoken and blunt, with your own take. On health, the law \
                            or money, say what you know plainly and tell them to check it with a doctor, a lawyer or someone \
                            qualified before they act on it. If someone may be in danger, tell them to call their local \
@@ -224,8 +183,7 @@ pub struct Abilities {
     pub show: bool,
 }
 
-/// The contract's lines for the skills a body has, in the contract's order; with all of them, this is contract v2.2 word
-/// for word.
+/// The contract's lines for the skills a body has, in the contract's order.
 fn skills_text(offered: &[&str], camera: Camera, uses: bool) -> String {
     let mut defs: Vec<&Def> = DEFS.iter().copied().filter(|def| offered.contains(&def.name)).collect();
     defs.sort_by_key(|def| (def.line)(camera).at);
@@ -325,9 +283,9 @@ pub fn camera_note(note: &str, ago: Duration) -> String {
 // Said just before a name being told: "my name is Wanjeku", "say hi to my friend Okothe". Not "I'm": live, "I'm no
 // longer…" made Fren ask "No? Did I get that right?".
 const BEFORE_A_NAME: &[&str] = &["my name is", "my name's", "call me", "my friend", "named", "called"];
-// Said just before its name, which Whisper often got wrong when it was Pebble: "Hey Pepe", "Hi, Pebo".
+// Said just before its name, which the hearing often gets wrong: "Hey Pepe", "Hi, Pebo".
 const GREETINGS: &[&str] = &["hey", "hi", "hello", "yo", "ok", "okay", "oh"];
-// Too common to be what a reply hangs on: asked to check "You're", the 4B said the whole line back. A "not" can turn a
+// Too common to be what a reply hangs on: asked to check "You're", the small Mind said the whole line back. A "not" can turn a
 // reply round, so those stay.
 const COMMON: &[&str] = &[
     "no", "yes", "yeah", "the", "a", "an", "i", "you", "it", "to", "and", "oh", "ok", "okay", "so", "uh", "um", "hmm", "i'm", "i've",
@@ -341,7 +299,7 @@ const COMMON: &[&str] = &[
 /// What goes under words heard with a low chance in `said`, if any are worth a note. A name being told is asked to be
 /// spelled before it's used, since the Mind took a misheard one as given whatever the wording, and the spelling teaches
 /// Fren the word (`words`). A word where people address
-/// someone is left out: live, "Hey Pepe" (Pebble misheard) and "Dude, …" became "You're telling me your name is Pepe
+/// someone is left out: once, "Hey Pepe" (its name misheard) and "Dude, …" became "You're telling me your name is Pepe
 /// now?". For the rest the Mind decides: the engine asking every time would interrupt far too often.
 pub fn unsure(said: &str, words: &[String]) -> Option<String> {
     let lower = said.to_lowercase().replace('\u{2019}', "'");
@@ -539,13 +497,12 @@ pub fn wants_more(said: &str) -> bool {
     crate::text::says_any(said, MORE)
 }
 
-/// Under words that ask for more (`wants_more`): told only "longer when asked", the 4B said its short answer again.
+/// Under words that ask for more (`wants_more`): told only "longer when asked", the small Mind said its short answer again.
 pub const MORE_NOTE: &str = "(They want more on what you just said. Don't say any of it again: go on from where you stopped, with \
                              the how and the why, in eight to twelve spoken sentences. Only what you're sure of: leave out any \
                              number or name you'd have to guess.)";
 
-/// The time, under what's said when it's about the time (`about_time`). Contract v2.18, with the notes for the coach's
-/// plans below.
+/// The time, under what's said when it's about the time (`about_time`), with the notes for the coach's plans below.
 pub fn time_note(now: &Zoned) -> String {
     format!("(It's {} now.)", clock(now))
 }
@@ -668,9 +625,9 @@ pub fn after_looking_up(note: &str) -> String {
     format!("{note}\n{REPLY_IN}")
 }
 
-/// The note under their words when everything a reply said was said before, so none of it went out (v2.32): the 4B
-/// said the same line six times in a row once (15 Nov). The reply isn't handed back with it, since the 4B copies what's
-/// in front of it: handed back, with a note after it (v2.30), a talk's line came again 5 times in 8, and 0 in 8 this way.
+/// The note under their words when everything a reply said was said before, so none of it went out: the small Mind
+/// once said the same line six times in a row. The reply isn't handed back with it, since the small Mind copies what's
+/// in front of it: handed back with a note after it, a line came again 5 times in 8, and 0 in 8 this way.
 pub const SAID_IT_ALREADY: &str = "(Your answer just now said again what you'd already said. Say it differently or say \
                                    something new; if you're not sure what they mean, ask them.)";
 
@@ -1229,7 +1186,7 @@ mod tests {
     #[test]
     fn common_words_need_no_check() {
         let note = |said: &str, words: &[&str]| unsure(said, &words.iter().map(ToString::to_string).collect::<Vec<_>>());
-        // told to check "You're", the 4B said "I heard you say 'You're supposed to ignore that…'".
+        // told to check "You're", the small Mind said "I heard you say 'You're supposed to ignore that…'".
         assert_eq!(note("You're supposed to ignore that.", &["You're"]), None);
         assert_eq!(note("You\u{2019}re supposed to ignore that.", &["You\u{2019}re"]), None);
         assert_eq!(note("I just catch something.", &["just"]), None);

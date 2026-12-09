@@ -512,7 +512,7 @@ mod tests {
     fn salvages_whole_skills_from_a_slip() {
         let read = |text: &str| salvage(text, PLACES).iter().map(ToString::to_string).collect::<Vec<_>>();
         let none: Vec<String> = Vec::new();
-        // As the Mind wrote it on 11 Nov to "Yeah, go.": a stray quote before the list closes.
+        // As the Mind once wrote it to "Yeah, go.": a stray quote before the list closes.
         let slip = r#"{"say": "Okay, I'm heading to the red tent now.","do": [{"skill": "drive_to", "target": "red_tent"}"]}"#;
         assert!(parse(slip, PLACES).is_err());
         assert_eq!(read(slip), ["drive_to red_tent"]);

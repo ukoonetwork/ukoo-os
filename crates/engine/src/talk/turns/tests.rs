@@ -601,7 +601,7 @@ fn with_other_voices_near_a_quick_short_line_needs_its_name() {
     turns.step(Event::Called, &after(start, 0, true));
     turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true));
     turns.step(heard_in("Secondary sources are where we start.", 30, &talk), &after(start, 20, true));
-    // 16 Nov: a talk playing on got its short lines answered this way, each begun soon after Fren's line.
+    // Once, a talk playing on got its short lines answered this way, each begun soon after Fren's line.
     assert!(!taken(&turns.step(heard("So I added four buckets.", 4), &after(start, 30, true))));
     assert!(taken(&turns.step(heard("Hey Fren, yeah.", 4), &after(start, 40, true))));
 }

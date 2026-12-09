@@ -7,7 +7,7 @@ use std::collections::HashSet;
 const FILLER: &[&str] = &[
     "person",
     "fren",
-    // Its name before 13 Nov, in older memories.
+    // Its former name, in older memories.
     "pebble",
     "they",
     "their",
@@ -55,7 +55,7 @@ pub fn same(a: &str, b: &str) -> bool {
 
 /// Whether every word that says what `piece` is about is already in `given`. A short fact and the summary sentence it
 /// came from ("The zip on the red tent is broken") share too few long words for `same`, and filled both of a message's
-/// places on 10 Nov.
+/// places.
 pub fn adds_nothing(piece: &str, given: &str) -> bool {
     let words = |text: &str| -> HashSet<String> {
         text.split(|c: char| !c.is_alphanumeric() && c != '\'')

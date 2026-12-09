@@ -179,7 +179,7 @@ pub fn misstates(say: &str, offered: &[&str]) -> Option<Misstated> {
 const ABOUT_ITSELF: &[&str] = &["how", "why", "do you", "does", "are you", "is it", "what can"];
 
 /// Whether `said` asks about what Fren can do rather than for it: "How do you look things up?", not "Can you look it up?".
-/// A correction to "I can't" does nothing after one: live eval, 22 Nov, the 4B looked "GitHub" up 3/3 after it.
+/// A correction to "I can't" does nothing after one: in a live eval, the small Mind looked "GitHub" up 3/3 after it.
 pub fn asks_about_itself(said: &str) -> bool {
     let said = said.trim().to_lowercase();
     let said = ["but ", "so ", "and ", "okay ", "ok "].iter().fold(said.as_str(), |said, lead| said.strip_prefix(lead).unwrap_or(said));
@@ -274,7 +274,7 @@ mod tests {
     fn looking_it_up_is_the_internet_not_the_camera() {
         let (both, camera) = ([Claim::Looking, Claim::LookingUp], [Claim::Looking]);
         let lookup = [Skill::Lookup { query: "physical AI".into() }];
-        // What Fren said on 15 Nov to "do some research online", sight on and nothing looked up.
+        // What Fren once said to "do some research online", sight on and nothing looked up.
         let said = "Let me look that up for you, bro.";
         assert_eq!(unkept(said, &[], &[], &camera), None, "not a promise of the camera's");
         assert_eq!(unkept(said, &[], &[], &both), Some(Claim::LookingUp));
@@ -299,7 +299,7 @@ mod tests {
     fn promising_a_picture_is_the_screen_s() {
         let all = [Claim::Looking, Claim::LookingUp, Claim::Showing];
         let show = [Skill::Show { kind: ShowKind::Image, query: Some("Simien Mountains".into()) }];
-        // What Fren said on 1 Dec to "Can you share pictures?", with nothing in "do".
+        // What Fren once said to "Can you share pictures?", with nothing in "do".
         let said = "Let me find some beautiful pictures of the Simien Mountains for you.";
         assert_eq!(unkept(said, &[], &[], &all), Some(Claim::Showing));
         assert_eq!(unkept(said, &show, &[], &all), None);
@@ -320,7 +320,7 @@ mod tests {
     fn sees_a_question_about_the_move() {
         let places = ["red_tent", "blue_tent", "water_tank", "user"];
         let red = [Skill::DriveTo { target: "red_tent".into() }];
-        // What the Mind said on 10 Nov to "Go to the red tan.", with the unsure note and without it.
+        // What the Mind once said to "Go to the red tan.", with the unsure note and without it.
         assert!(asks_about("Did you mean the red tent?", &red, &places));
         assert!(asks_about("Did you mean the blue tent? I'll go there.", &[Skill::DriveTo { target: "blue_tent".into() }], &places));
         assert!(!asks_about("Sure, I'll go to the red tent.", &red, &places));
@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn denying_a_skill_on_offer_is_caught() {
         let offered = ["lookup", "look", "show", "sleep"];
-        // a talk's lines, 21 Nov.
+        // A talk's lines.
         for said in [
             "I can't access news sites or browse the internet for you.",
             "I can't access GitHub or any external websites for you.",
@@ -367,7 +367,7 @@ mod tests {
         }
         assert!(matches!(misstates("I can't take photos or selfies for you.", &offered), Some(Misstated::Denies(_))));
         assert!(matches!(misstates("I can't show pictures of people for you.", &offered), Some(Misstated::Denies(_))));
-        // What Fren said on 1 Dec to "Can you share pictures?" in a typed replay of a talk.
+        // What Fren once said to "Can you share pictures?" in a typed replay of a talk.
         assert!(matches!(misstates("I can't share pictures, but I can describe the views.", &offered), Some(Misstated::Denies(_))));
     }
 
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn promising_what_no_skill_does_is_caught() {
-        // a talk's lines, 21 Nov.
+        // A talk's lines.
         for said in [
             "I'll make sure the house is safe for you.",
             "I'll send you a message on WhatsApp if anyone breaks in.",

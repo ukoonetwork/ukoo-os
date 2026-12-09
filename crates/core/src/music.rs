@@ -1,5 +1,5 @@
 //! Fren's take on the music playing, when it's asked: whether a line is about the music, and what the Mind is told the
-//! sound model heard in the room's last 10 s (contract v2.24). Listening and the model are the engine's.
+//! sound model heard in the room's last 10 s. Listening and the model are the engine's.
 
 use std::ops::RangeInclusive;
 

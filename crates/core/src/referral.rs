@@ -1,6 +1,6 @@
-//! Health, the law, money and danger (contract v2.47): asked about them, Fren answers and sends them to someone
+//! Health, the law, money and danger: asked about them, Fren answers and sends them to someone
 //! qualified, and when someone may be in danger, to the emergency number first. The talk rules say so too, but on their
-//! own the 4B sent 9 of 24 such asks on (30 Nov), so the engine catches the ask and puts a note under it.
+//! own the small Mind sent 9 of 24 such asks on, so the engine catches the ask and puts a note under it.
 
 use crate::text;
 

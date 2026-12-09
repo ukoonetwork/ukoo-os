@@ -1,4 +1,4 @@
-//! Reading the words off a scanned page (LIBRARY.md, section 3): a page's picture in, its lines of words out.
+//! Reading the words off a scanned page: a page's picture in, its lines of words out.
 //! PaddleOCR's English models (PP-OCRv3, Apache 2.0, as RapidOCR converted them to ONNX) on the ONNX Runtime the
 //! engine ships: one maps where the lines of text are, the other reads each line.
 

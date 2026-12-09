@@ -1,4 +1,4 @@
-//! Reports when asked (REPORTS.md): the ask caught under their words, and what they add to it; the pages read and the
+//! Reports when asked: the ask caught under their words, and what they add to it; the pages read and the
 //! report written in a pause in the talk, dropped when anyone speaks and taken up again at the next pause; then kept,
 //! put on the face page and told, or told once Fren wakes; and a report found again when asked. What asks, the writing
 //! call and its checks are `ukoo-core`'s (`report`).

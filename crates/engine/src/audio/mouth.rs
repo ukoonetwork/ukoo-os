@@ -22,7 +22,7 @@ use crate::audio::sounds;
 use crate::audio::voices::{Voice, starts_at, voiced};
 
 // Kokoro's pace at each step from normal, -3 to 3; normal, 0.9, is a little under Kokoro's own, which people found
-// fast. Measured on three lines (16 Nov), each step changes how long they take by about 10 to 20%, where Kokoro's own
+// fast. Measured on three lines, each step changes how long they take by about 10 to 20%, where Kokoro's own
 // 0.1 steps above 0.9 changed it by 4 to 7%: a step faster sounded like none.
 const PACES: [f32; 7] = [0.6, 0.7, 0.8, 0.9, 1.15, 1.3, 1.4];
 pub(crate) const STEPS: i8 = 3;

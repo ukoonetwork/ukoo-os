@@ -11,7 +11,7 @@ use crate::memory::store::{EMBEDDER, Memory, MemoryId, Store};
 use crate::memory::when::{self, Asked};
 use crate::mind::llama::Client;
 
-/// The most memories one message carries. remembers_broadly on UFren 0.3, 7 Dec: broad points 21 → 24 of 57 from 2 to 3,
+/// The most memories one message carries. remembers_broadly on UFren 0.3: broad points 21 → 24 of 57 from 2 to 3,
 /// none more at 5, as the score rules let few through; the prompt stayed at 1,194 tokens.
 pub const MOST: usize = 3;
 // Two pieces of one conversation can answer one question: Baraka's return and the pilau for him.
@@ -205,7 +205,7 @@ fn score(memories: Vec<Memory>, query: &[f32], window: Option<(i64, i64)>, now: 
 }
 
 /// Marks up to `most` best-first pieces worth the Mind's reading time, skipping repeats: a fact often says the same as
-/// the summary sentence it came from, and a line cost about 0.19 s of reading on 5 Nov. A piece already in the history
+/// the summary sentence it came from, and a line costs about 0.19 s of reading. A piece already in the history
 /// is skipped too, so a conversation that stays on one topic brings new memories instead of the same ones again. Pieces
 /// from a named time skip the closeness rule: the person asked about that time, whatever else matches better.
 fn pick(scored: &mut [Scored], most: usize, in_history: &[String], now: &Zoned) {

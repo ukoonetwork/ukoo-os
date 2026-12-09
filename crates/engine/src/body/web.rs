@@ -22,7 +22,7 @@ const FIRST: &str = "web_first";
 const EXA: &str = "https://api.exa.ai/search";
 const BRAVE: &str = "https://api.search.brave.com/res/v1/web/search";
 const BRAVE_NEWS: &str = "https://api.search.brave.com/res/v1/news/search";
-// Exa's cheaper search found the same pages as its default on 16 Nov, in less than half the time.
+// Exa's cheaper search found the same pages as its default, in less than half the time.
 const EXA_KIND: &str = "lite";
 // As many as the news gives: enough to answer from, in a few hundred of the Mind's tokens. A report asks for more.
 const MOST_PAGES: usize = 3;
@@ -80,8 +80,8 @@ pub fn forget_keys() -> Result<()> {
     Ok(())
 }
 
-/// Which service a lookup asks first: Exa, which answered in a third of Brave's time on 16 Nov, unless `ukoo web brave`
-/// switched it.
+/// Which service a lookup asks first: Exa, which answered in a third of Brave's time, unless `ukoo web brave` switched
+/// it.
 pub fn first(store: &Store) -> Result<Service> {
     Ok(if store.setting(FIRST)?.as_deref() == Some(Service::Brave.word()) { Service::Brave } else { Service::Exa })
 }
@@ -284,8 +284,8 @@ fn page(result: &Value, text: impl Fn(&str) -> String, excerpt: String, publishe
     Some(WebPage { title: text(result["title"].as_str().unwrap_or_default()), site: site(&link), day: day(published), excerpt, link })
 }
 
-// The searches' own sites go unnamed: Exa answered an exchange rate from its own page, and qwen3:14b said "according to
-// exa.ai" (16 Nov), where Fren names nothing it's built from.
+// The searches' own sites go unnamed: Exa answered an exchange rate from its own page, and a larger Mind said
+// "according to exa.ai", where Fren names nothing it's built from.
 const UNNAMED: &[&str] = &["exa.ai", "brave.com"];
 
 /// The site a page is on, as people say it: "example.org" for "https://www.example.org/honey".

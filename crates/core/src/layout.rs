@@ -49,7 +49,7 @@ pub fn to_write(history: &[Message], said: &str, plan: &str) -> String {
 }
 
 /// What the Mind may write: a trip of six steps came to about 400 tokens, and a goal laid out a week at a phase ran past
-/// 1,024 and broke off (30 Nov).
+/// 1,024 and broke off.
 pub const TOKENS: i32 = 1_536;
 
 // A goal of more weeks than this, or a trip of more days, isn't laid out in them; the schema offers a step a week up to
@@ -72,8 +72,8 @@ const MOST_SENTENCE: usize = 140;
 const MOST_CHECK_IN: usize = 120;
 
 /// The writing call's schema: one entry for each of the plan's `steps`, in order, which UFren couldn't leave out when it
-/// grouped them itself (it wrote one group of step 1 in 24 layouts of 31, 30 Nov); and a day or a week no later than the
-/// trip or the goal their words give (`theirs`, on `today`), as UFren gave a three-day trip five days.
+/// grouped them itself (it wrote one group of step 1 in 24 layouts of 31); and a day or a week no later than the trip or
+/// the goal their words give (`theirs`, on `today`), as UFren gave a three-day trip five days.
 pub fn schema(steps: usize, theirs: &str, today: Date) -> Value {
     let most_day = days_said(theirs).unwrap_or(MOST_DAYS).min(MOST_DAYS);
     let most_week = weeks_said(theirs, today).unwrap_or(MOST_WEEK_SAID).min(MOST_WEEK_SAID);
@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_step_a_week_is_a_phase_a_week() {
-        // UFren's eight weeks of running, each its own step (30 Nov).
+        // UFren's eight weeks of running, each its own step.
         let steps = (1..=8).map(|week| step("Build endurance", 1, week, "morning", "", "", &format!("Run {} km", week + 2))).collect();
         let layout = checked(&written("goal", steps), 8, RUN_THEIRS, RUN, made()).unwrap();
         assert_eq!(layout.phases.iter().map(|phase| phase.steps.clone()).collect::<Vec<_>>(), (1..=8).map(|n| vec![n]).collect::<Vec<_>>());

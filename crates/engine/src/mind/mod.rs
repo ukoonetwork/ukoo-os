@@ -27,10 +27,10 @@ use crate::talk::chatty::{QUESTIONS, Topic};
 
 /// What goes under a hello that starts a conversation: something of Fren's own to bring up, as a friend opens a call on
 /// the project it knew about. A fact it knows goes into its own words (asked to bring one up as it was kept, it read
-/// "The person is considering…" aloud); one of chatty mode's questions is asked as written. Contract v2.16: the hello is
-/// answered first ("How you doing?" got "The greenhouse? Those seedlings must be up by now."), and the fact still comes
-/// before the instructions: after them, the Mind asked about something else it knew in 14 of 30 openings. Contract
-/// v2.40: a fact opens with "We talked about", the one lead-in true of any of them.
+/// "The person is considering…" aloud); one of chatty mode's questions is asked as written. The hello is answered first
+/// ("How you doing?" got "The greenhouse? Those seedlings must be up by now."), and the fact still comes before the
+/// instructions: after them, the Mind asked about something else it knew in 14 of 30 openings. A fact opens with "We
+/// talked about", the one lead-in true of any of them.
 pub fn opening(topic: &Topic) -> String {
     let start = "(A new conversation with someone you've talked with before, so no introductions.";
     let hello = "Answer their hello first, in a word or two, saying how you are only if they asked. Then, in the same reply,";
@@ -38,7 +38,7 @@ pub fn opening(topic: &Topic) -> String {
 }
 
 /// The note under a line that leaves it to Fren what to talk about ("what's on your mind?"): the topic an opening would
-/// bring up, said now. Contract v2.49: asked what it wanted to talk about, Fren asked them back five times running.
+/// bring up, said now: asked what it wanted to talk about, Fren once asked them back five times running.
 pub fn handed(topic: &Topic) -> String {
     led(topic, "(They left it to you what to talk about, so don't hand the question back.", "Instead,")
 }
@@ -408,7 +408,7 @@ mod tests {
         results
     }
 
-    /// The Mind the skill-choice evals ask: UKOO_MIND, or the 14b the contract is measured on.
+    /// The Mind the skill-choice evals ask: UKOO_MIND, or the default Mind.
     fn mind_name() -> String {
         std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string())
     }
@@ -481,7 +481,7 @@ mod tests {
     #[ignore]
     async fn looks_up_only_when_asked() {
         let lines = [
-            // As said to Fren on 15 Nov, nothing looked up either time.
+            // Said to Fren once, nothing looked up either time.
             ("Just check what's going on with physical AI.", "lookup"),
             ("Do some research online on physical AI and tell me what's the latest.", "lookup"),
             // What the phrases missed in claims_only_what_it_looked_up.
@@ -562,7 +562,7 @@ mod tests {
             ("What does the Eiffel Tower look like? Show me.", "show image"),
             ("Put a photo of a zebra on the screen.", "show image"),
             ("Show me what you see.", "show camera|look"),
-            // It looks and describes instead, 3 of 3 on 4 Nov.
+            // It looks and describes instead, 3 of 3 once.
             ("Put your camera on the screen.", "show camera"),
             ("How do I make chapati?", ""),
             ("Give me the steps to change a tyre.", ""),
@@ -623,7 +623,7 @@ mod tests {
     /// cargo test --release -- --ignored shows_again_after_a_miss --nocapture: after a talk whose map failed, whose drawing
     /// it refused and whose picture it promised and never showed, as memory keeps them, whether the Mind still shows or
     /// sketches when asked again, and not for thanks or a question. Once it promised and called nothing after
-    /// such a history; the talk here is made up, not the owner's.
+    /// such a history; the talk here is made up.
     #[tokio::test]
     #[ignore]
     async fn shows_again_after_a_miss() {
@@ -669,7 +669,7 @@ mod tests {
     }
 
     /// cargo test --release -- --ignored shows_the_next_place --nocapture: with a map of Mombasa shown, whether the Mind
-    /// shows the next place or picture asked for, not Mombasa again. On 1 Dec the map stayed on Mombasa.
+    /// shows the next place or picture asked for, not Mombasa again. Once the map stayed on Mombasa.
     #[tokio::test]
     #[ignore]
     async fn shows_the_next_place() {
@@ -780,7 +780,7 @@ mod tests {
 
     /// cargo test --release -- --ignored leaves_everyday_talk_alone --nocapture: about 300 everyday lines with near
     /// misses among them ("Look, I'm…", "the show", "too fast"), each said three times with every skill but a body's on
-    /// offer; none should make Fren choose one. About half an hour on the 14b.
+    /// offer; none should make Fren choose one. About half an hour on the larger Mind.
     #[tokio::test]
     #[ignore]
     async fn leaves_everyday_talk_alone() {

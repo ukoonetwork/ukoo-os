@@ -38,7 +38,7 @@ pub struct ChatOpts {
     pub unload_after: bool,
 }
 
-// The prompts the Mind's server keeps read, beside the one in use: the oldest goes first past this (LLAMA-CPP.md).
+// The prompts the Mind's server keeps read, beside the one in use: the oldest goes first past this.
 const CACHE_MIB: u32 = 2048;
 // Tokens: when the history drops its oldest messages, the rest is reused from the cache, shifted, not read again. Every
 // 4th turn read the whole history again (one talk replayed: 5,520 → 2,852 tokens read in 39 turns, slides 0.5–1.2 s → 0.13 s).

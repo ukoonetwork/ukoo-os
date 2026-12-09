@@ -1,4 +1,4 @@
-//! Reports Fren writes on a topic it reads up on (REPORTS.md): what asks for one, adds to one or finds one again; the
+//! Reports Fren writes on a topic it reads up on: what asks for one, adds to one or finds one again; the
 //! notes under those words and the lines Fren says itself; the one call that writes it from the pages read, with its
 //! prompt, schema and checks; and the report as Markdown. Finding and reading the pages, and writing at a pause, are the
 //! engine's.
@@ -253,7 +253,7 @@ fn shows(words: &[Word], verb: usize, at: usize) -> bool {
         && (request(words, verb) || let_me)
 }
 
-/// The note under an ask for a report. Told to say it's on it in its own words, the 4B said "Let me look that up." to
+/// The note under an ask for a report. Told to say it's on it in its own words, the small Mind said "Let me look that up." to
 /// 9 of 12 asks; given the line's shape, it named the topic 12 of 12 times, so a misheard one can be put right.
 pub fn on_it(topic: &str) -> String {
     format!(
@@ -344,7 +344,7 @@ pub struct Read {
 }
 
 /// How much of each page the one call reads: six of them fill about 2,200 of the Mind's 4,096 tokens and leave room to
-/// write (22 Nov).
+/// write.
 pub const HEAD: usize = 1_800;
 /// How many pages it's written from.
 pub const MOST_PAGES: usize = 6;
@@ -352,9 +352,9 @@ pub const MOST_PAGES: usize = 6;
 pub const FEWEST_PAGES: usize = 2;
 /// A page with fewer characters than this has nothing to write from.
 pub const ENOUGH_TEXT: usize = 200;
-/// What the Mind may write: the 22 Nov reports took about 600 tokens.
+/// What the Mind may write: measured reports took about 600 tokens.
 pub const TOKENS: i32 = 1_024;
-/// As measured on 22 Nov.
+/// As measured.
 pub const TEMPERATURE: f32 = 0.4;
 // What each line of theirs may add to the prompt, so the pages still fit.
 const MOST_SAID: usize = 300;
@@ -658,7 +658,7 @@ fn unmark(text: &str) -> String {
     out
 }
 
-// Words that say nothing of what a sentence is about, as the 22 Nov checks left them out.
+// Words that say nothing of what a sentence is about, as the report checks leave them out.
 const STOP: &[&str] = &[
     "that", "this", "with", "from", "have", "they", "their", "than", "then", "also", "which", "when", "where", "what", "into", "about",
     "more", "most", "some", "such", "other", "these", "those", "there", "been", "being", "were", "will", "would", "could", "should",

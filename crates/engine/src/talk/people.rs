@@ -1,12 +1,12 @@
 //! Who's talking. The voices heard in a conversation, the names they gave or were given, and whether anyone besides the
-//! owner is here. Nothing is saved: a voice is forgotten a conversation gap after it was last heard (PEOPLE.md).
+//! owner is here. Nothing is saved: a voice is forgotten a conversation gap after it was last heard.
 
 use ukoo_core::contract;
 
 use crate::audio::speakers::likeness;
 use crate::memory::store::CONVERSATION_GAP;
 
-// Set by stage 0 (PEOPLE.md): the fewest guests taken for the owner, since that lets the owner's memories through.
+// Set by tells_people_apart: the fewest guests taken for the owner, since that lets the owner's memories through.
 const OWNERS: f32 = 0.28;
 // Two lines are one person's from here.
 const SAME: f32 = 0.35;
@@ -430,9 +430,9 @@ mod tests {
         Who::Named("Imani".into())
     }
 
-    /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_people_apart --nocapture: points from a real talk,
-    /// where Fren took the owner for a guest who'd given her name and repeated to her what had been said about her, 3 times
-    /// as it read them then and 3 times with each line tagged by voice and memories held back (v2.37).
+    /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_people_apart --nocapture: points from a real talk, where
+    /// Fren took the owner for a guest who'd given her name and repeated to her what had been said about her, 3 times as it
+    /// read them then and 3 times with each line tagged by voice and memories held back.
     #[tokio::test]
     #[ignore]
     async fn keeps_people_apart() {
@@ -634,9 +634,9 @@ mod tests {
 
     /// UKOO_DB=<a copy of a memory, its speech folder beside it> UKOO_CLIPS=<the owner's recordings, 16 kHz WAVs>
     /// UKOO_LIBRISPEECH=<folders of 16 kHz WAVs, one per reader> cargo test --release -- --ignored tells_people_apart
-    /// --nocapture: PEOPLE.md's stage 0. The owner's voice learned as at start, the owner's recordings as their lines,
-    /// LibriSpeech readers as guests in 2–4 s pieces: likeness within and between people, simulated conversations through
-    /// `People` over a sweep of its lines, and two people at once.
+    /// --nocapture: the owner's voice learned as at start, the owner's recordings as their lines, LibriSpeech readers as
+    /// guests in 2–4 s pieces: likeness within and between people, simulated conversations through `People` over a sweep
+    /// of its lines, and two people at once.
     #[test]
     #[ignore]
     fn tells_people_apart() {

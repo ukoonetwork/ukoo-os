@@ -141,7 +141,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     }
 }
 
-/// Where Ukoo OS lives on this computer: the program, its libraries, models, training tools and memory (INSTALL.md).
+/// Where Ukoo OS lives on this computer: the program, its libraries, models, training tools and memory.
 #[cfg(not(windows))]
 pub(crate) fn ukoo_folder() -> PathBuf {
     own_home().unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()).join(".ukoo")
@@ -159,7 +159,7 @@ pub(crate) fn own_home() -> Option<PathBuf> {
     std::env::var_os("UKOO_HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
-/// Named after no one, so neither an update of Ukoo OS nor a new name moves what it remembers (RELEASES.md).
+/// Named after no one, so neither an update of Ukoo OS nor a new name moves what it remembers.
 pub(crate) fn memory_folder() -> PathBuf {
     ukoo_folder().join("memory")
 }

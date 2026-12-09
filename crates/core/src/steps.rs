@@ -1,4 +1,4 @@
-//! A plan laid out when it's asked for. Left to the Mind, the 4B said it could make one, asked what they wanted, and
+//! A plan laid out when it's asked for. Left to itself, the small Mind said it could make one, asked what they wanted, and
 //! never wrote it: the engine catches the ask, and a note says to write it now.
 
 use std::ops::Range;
@@ -12,7 +12,7 @@ use crate::layout::{MONTHS, day_number};
 use crate::text::{self, Word};
 
 /// Under their words when they ask for a plan: written now, numbered so the engine can keep it in view, and in one
-/// paragraph, since a 4B that put the list on new lines ended its reply at "Here's a step-by-step guide:".
+/// paragraph, since a small Mind that put the list on new lines ended its reply at "Here's a step-by-step guide:".
 pub const NOTE: &str = "(They asked you to lay it out, so write it all now, in this reply, as one paragraph with no line breaks: \
                         what it's for in a few words, then four to six steps numbered 1., 2. and so on, each one short \
                         sentence saying what to do and by when. Build it from what they've told you, naming only tools you're \
@@ -110,7 +110,7 @@ pub fn asked(said: &str, last: &str) -> bool {
     asks || (goes_ahead(&words) && offered(last))
 }
 
-// Steps counted in words, by the 4B as often as in numbers: "First, … Second, …" and "Step one: … Step two: …".
+// Steps counted in words, by the small Mind as often as in numbers: "First, … Second, …" and "Step one: … Step two: …".
 pub const ORDINALS: &[&str] = &["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 pub(crate) const NUMBERS: &[&str] = &["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn a_week_or_a_day_before_a_number_stays_with_its_step_as_its_time() {
-        // UFren's eight weeks, cut down (30 Nov).
+        // UFren's eight weeks, cut down.
         let plan = laid_out(
             "Running 10 km in eight weeks is a solid goal. Week 1: Run 3 km, rest for 10 minutes, repeat 3 times. Week 2: Run 4 km. \
              Week 3: Run 5 km. I'm guessing you can run 2 km now.",
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_step_is_split_into_what_and_when() {
-        // Steps UFren 0.1 wrote under the note (24 Nov).
+        // Steps UFren 0.1 wrote under the note.
         for (step, what, time) in [
             ("Finalize your bakery concept and menu by the end of this week.", "Finalize your bakery concept and menu", "This week"),
             ("Secure a location and lease it by the end of next week.", "Secure a location and lease it", "Next week"),
@@ -862,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_day_of_a_month_is_a_steps_time() {
-        // UFren 0.1's, on 1 Dec 2026.
+        // UFren 0.1's.
         for (step, what, time) in [
             ("Promote your shop by the 10th of December.", "Promote your shop", "10th of December"),
             ("File your taxes by January 15th.", "File your taxes", "By January 15th"),
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn a_time_gone_is_left_out_of_a_step() {
-        // UFren 0.1 on 1 Dec 2026, asked for plans by the end of the year and before Christmas, or like them.
+        // UFren 0.1, as if on 1 December 2026, asked for plans by the end of the year and before Christmas, or like them.
         for (step, kept, gone) in [
             ("Review the current contract terms by the end of November.", "Review the current contract terms.", "by the end of November"),
             (

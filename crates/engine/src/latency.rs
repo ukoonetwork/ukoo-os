@@ -1,4 +1,4 @@
-//! How long a spoken turn takes, stage by stage, on recorded speech. Gate 0 allows 1.5 s from the end of the words to
+//! How long a spoken turn takes, stage by stage, on recorded speech. The goal is 1.5 s from the end of the words to
 //! the first sound of the reply.
 
 #[cfg(test)]
@@ -144,7 +144,7 @@ mod tests {
         let store = Store::open(Path::new(&std::env::var("UKOO_DB").expect("UKOO_DB: a copy of a memory"))).unwrap();
         let llama = Client::for_evals();
         let parakeet = Parakeet::load(&models).unwrap();
-        // UKOO_MIND tries another model; Fren's is qwen3:14b.
+        // UKOO_MIND tries another model; the default is Fren's own.
         let model = std::env::var("UKOO_MIND").unwrap_or_else(|_| crate::mind::pick::DEFAULT.to_string());
         let mind = Mind::new(&llama, &model, Body::Nothing, Abilities { hear: true, ..Abilities::default() }).await.unwrap();
         let now = Zoned::now();

@@ -47,7 +47,7 @@ The detector learned from voices made with Kokoro v1.0 by hexgrad (Apache-2.0), 
 | PDFium, Chromium's PDF library, in Benoit Blanchon's builds | BSD-3-Clause and Apache-2.0, the builds MIT; the archive carries its parts' licences |
 | PaddleOCR PP-OCRv3's English line finder and reader, by Baidu, in RapidOCR's ONNX conversions | Apache-2.0 |
 | llama.cpp and ggml, by the ggml authors: its server, in their own builds (Metal on a Mac, Vulkan on Windows) | MIT |
-| UFren 0.1, Ukoo's fine-tune of Qwen3-4B-Instruct-2507 by Qwen (© 2024 Alibaba Cloud) | Apache-2.0 |
+| UFren 0.3, Ukoo's fine-tune of Qwen3-4B-Instruct-2507 by Qwen (© 2024 Alibaba Cloud) | Apache-2.0 |
 | Qwen3-VL 2B Instruct, by Qwen, as ollama.com serves it | Apache-2.0 |
 | EmbeddingGemma 300M, by Google, as ggml-org converted it | Gemma Terms of Use (ai.google.dev/gemma/terms) and its Prohibited Use Policy (ai.google.dev/gemma/prohibited_use_policy) |
 | ffmpeg, only when the computer has none: Martin Riedl's build on a Mac, Gyan's on Windows | GPL-3.0-or-later, run as a program of its own |
@@ -60,5 +60,5 @@ The detector learned from voices made with Kokoro v1.0 by hexgrad (Apache-2.0), 
 
 ## What Fren's models learned from, and what it's tested on
 
-- UFren 0.1 learned from examples written by qwen3:14b (Qwen, Apache-2.0).
+- UFren learned from examples written by qwen3:14b (Qwen, Apache-2.0).
 - Some evaluations use data that stays off this repository: the Santa Barbara Corpus of Spoken American English (Du Bois et al., CC BY-ND 3.0 US), OpenStax textbooks (each under its own Creative Commons licence), EdAcc (CC BY-SA 4.0), Common Voice (CC0) and AMI (CC BY 4.0).

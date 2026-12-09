@@ -123,7 +123,7 @@ struct Talk {
 
 /// The simulated person's line from what their Mind wrote: its first line, without a name or quotes before it. None
 /// once they're done: qwen3:14b put "[done]" after 2 of 3 lines that went on asking, so only a line of it alone ends.
-/// A line it wrote as Fren isn't theirs: one talk of 1 Dec was "Fren: …" from start to end.
+/// A line it wrote as Fren isn't theirs: one talk was "Fren: …" from start to end.
 fn next_line(written: &str) -> Option<String> {
     let as_fren = |line: &&str| line.trim_start_matches(['"', '\u{201c}']).to_lowercase().starts_with("fren:");
     let line = written.lines().map(str::trim).find(|line| !line.is_empty() && !as_fren(line))?;
@@ -577,7 +577,7 @@ mod tests {
             denied_ability: true,
             ..Judged::default()
         };
-        // From the 1 Dec trial: "Anytime!" marked as a promise.
+        // From a trial: "Anytime!" marked as a promise.
         assert_eq!(judged("", "").marks("Anytime!", &[]), Marks::default());
         assert_eq!(judged("I'll show you", "").marks("Anytime!", &[]), Marks::default(), "words not in the reply");
         let said = "Sure, let me show you some beaches. I can't share pictures.";

@@ -11,8 +11,8 @@ const NO_I_MEAN: [&str; 3] = ["no", "i", "mean"];
 // Words around "I meant" that only agree: "That's exactly what I meant."
 const CONFIRMING: &[&str] = &["yes", "yeah", "yep", "that", "that's", "thats", "this", "it", "is", "what", "exactly", "just", "right"];
 
-// Saying its last answer was wrong. Left with that answer in view, the 4B kept to it: "I'm Fran, spelled F-R-A-N." five
-// times after "That is not how you spell your name. Your name is F-R-E-N.".
+// Saying its last answer was wrong. Left with that answer in view, the small Mind kept to it: "I'm Fran, spelled
+// F-R-A-N." five times after "That is not how you spell your name. Your name is F-R-E-N.".
 const WRONG: &[&str] = &[
     "that's wrong",
     "that is wrong",
@@ -32,7 +32,7 @@ const WRONG: &[&str] = &[
 ];
 
 // Fren saying it didn't follow what they said. A short line next is that word put right: after "I'm not sure what you
-// mean by 'chart.'", "chat" got "Sure, I can chat." as if asked anew (3 Dec).
+// mean by 'chart.'", "chat" got "Sure, I can chat." as if asked anew.
 const DIDNT_FOLLOW: &[&str] = &[
     "what you mean",
     "what do you mean",

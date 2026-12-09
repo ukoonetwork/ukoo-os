@@ -15,10 +15,10 @@ use ukoo_protocol::{Card, Shows};
 use crate::memory::store::Store;
 use crate::mind::llama::{ChatOpts, Client};
 
-/// Chosen 4 Nov: with Whisper loaded, the 4b pushed the Mind out of memory and a look took 20 s; this fits beside both.
+/// With Whisper loaded, a 4B sight model pushed the Mind out of memory and a look took 20 s; this fits beside both.
 pub const MODEL: &str = "qwen3-vl:2b-instruct";
 const SETTING: &str = "sight";
-// Greedy notes looped ("a black rock" fifteen times) up to the length cap; this stopped it in every bench photo.
+// Greedy notes looped ("a black rock" fifteen times) up to the length cap; this stopped it in every benchmark photo.
 const REPEAT_PENALTY: f32 = 1.15;
 const NOTE_TOKENS: i32 = 96;
 // The camera's first second comes out dark while its exposure settles.

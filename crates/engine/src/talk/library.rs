@@ -1,4 +1,4 @@
-//! The Library in a conversation (LIBRARY.md, sections 5 to 10): the document open, a page fetched to read or a part
+//! The Library in a conversation: the document open, a page fetched to read or a part
 //! explained, what the face page asks of it, a question answered from it, and a quiz or cards made from its pages.
 //! Whose turn it is stays with `Turns`; the words that ask are caught in `ukoo_core::library::asks`.
 
@@ -315,7 +315,7 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
 }
 
 /// The first page from `page` with something to read or teach, and its parts. A part that's only the page's number
-/// isn't one: a reader before 30 Nov kept some, and reading a document again leaves a page cut differently as it was.
+/// isn't one: an older reader kept some, and reading a document again leaves a page cut differently as it was.
 fn page_from(store: &Store, book: &Book, page: usize) -> Result<(usize, Vec<Kept>), Unread> {
     let readable = |page: usize| -> Result<Vec<Kept>, Unread> {
         let mut parts = store.book_page(book.id, page).map_err(|_| Unread::Failed(NO_BOOK))?;
@@ -990,7 +990,7 @@ async fn start_study(parts: Parts<'_>, seen: &mut Seen, asked: Asked) -> Result<
     if ready.is_empty() && long.is_empty() {
         return Ok(format!("Those pages haven't enough words for {}.", if drill == Drill::Quiz { "a quiz" } else { "cards" }));
     }
-    // Twice as many parts as it needs: the checks drop about a quarter of the questions (quizzes_from_the_page, 26 Nov).
+    // Twice as many parts as it needs: the checks drop about a quarter of the questions (quizzes_from_the_page).
     // Every other one first, so the questions spread over all the pages, and the rest after, in case some are dropped.
     let tried = (2 * most.saturating_sub(ready.len())).min(long.len());
     let spread: Vec<Kept> = (0..tried).map(|i| long[i * long.len() / tried].clone()).collect();
@@ -1212,8 +1212,8 @@ pub(super) async fn read_again_once(store: &Store) -> Result<Option<String>> {
     read_again(store).await
 }
 
-// The reader the shelf's PDFs were last read with. 3 since 30 Nov: a running foot set higher up the page, and a page's
-// number beside a running title, are left out. 2 since 29 Nov: a document takes the title it keeps for itself, not its
+// The reader the shelf's PDFs were last read with. In 3, a running foot set higher up the page, and a page's number
+// beside a running title, are left out. In 2, a document takes the title it keeps for itself, not its
 // first big heading ("MICHAEL LEWIS" for Flash Boys), and a box's label opens the paragraph after it ("Note: …") instead
 // of ending the one before.
 const READER_KEY: &str = "library.reader";

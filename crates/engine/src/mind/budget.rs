@@ -1,5 +1,5 @@
 //! What Fren gives up on a computer with little memory so it still fits beside the system: on an 8 GB PC the Mind,
-//! memory search, hearing and the voice come to about 5.5 GB, and Windows takes 3–4 GB (SMALL-MIND-LORA.md).
+//! memory search, hearing and the voice come to about 5.5 GB, and Windows takes 3–4 GB.
 
 use std::sync::OnceLock;
 
@@ -42,7 +42,7 @@ impl Budget {
     }
 
     /// Parakeet's threads: on a small processor two hear faster than four while the Mind is writing (0.54 s against
-    /// 0.81 s a turn on four cores, 25 Nov).
+    /// 0.81 s a turn on four cores).
     pub fn hearing_threads(self, roomy: i32) -> i32 {
         if self.lean { 2 } else { roomy }
     }

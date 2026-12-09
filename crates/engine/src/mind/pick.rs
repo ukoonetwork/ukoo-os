@@ -4,7 +4,7 @@
 use crate::mind::llama::same;
 
 /// The Mind Fren starts with unless told otherwise: the newest UFren the owner made the default, on ollama.com for setup
-/// to fetch. UFren 0.3 since 3 Dec, though it keeps 59 of 66 rules against 0.2's 65 (UFREN-0.3.md).
+/// to fetch. UFren 0.3, though it keeps 59 of 66 rules against 0.2's 65.
 pub const DEFAULT: &str = "ufren:0.3-4b";
 
 /// What `/mind` says: the Mind in charge, and the others it can switch to.

@@ -1,4 +1,4 @@
-//! The documents Fren makes and keeps: the plans it lays out and the reports it writes (REPORTS.md). One table, made on
+//! The documents Fren makes and keeps: the plans it lays out and the reports it writes. One table, made on
 //! first use, so a memory without it opens in any build. A document goes when its conversation is forgotten, and with the
 //! export.
 

@@ -151,10 +151,10 @@ async fn writing_mind() -> (Client, Mind, String) {
 }
 
 /// UKOO_PAGES=<pages.json> [UKOO_MIND=<model>] cargo test --release -- --ignored writes_reports_from_pages --nocapture: the
-/// quick writer on pages saved as the 22 Nov tests saved them ({topic: [{title, link, text}]}), three runs a topic: its
+/// quick writer on pages saved as the earlier tests saved them ({topic: [{title, link, text}]}), three runs a topic: its
 /// time, sections and points, and what the checks took out, made-up numbers among them. Every point kept names a page it
 /// was shown and holds only numbers that page has, by the checks. UKOO_LIVE=on reads off the web as Fren does instead, for
-/// a talk's ask and two more, and prints each report. Bars (REPORTS.md): under 30 s a report, at most 1 number in 100 not in
+/// a talk's ask and two more, and prints each report. Bars: under 30 s a report, at most 1 number in 100 not in
 /// its page before the checks.
 #[tokio::test]
 #[ignore]

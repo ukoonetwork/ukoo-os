@@ -1,7 +1,6 @@
 //! Reading a page aloud with someone, who can stop it anywhere to talk and have it go on: the page's words cut into the
 //! pieces Fren's voice says, where a stop leaves the reading, what's said about it that the engine catches, and the lines
-//! and notes around it (contract v2.23). Fetching, the voice and memory are the chat loop's; whose turn it is stays with
-//! `Turns`.
+//! and notes around it. Fetching, the voice and memory are the chat loop's; whose turn it is stays with `Turns`.
 
 use std::time::Duration;
 
@@ -457,7 +456,7 @@ pub fn offer(title: &str) -> String {
     if title.split_whitespace().count() <= TITLE_WORDS { format!("Back to \"{title}\"?") } else { "Back to the article?".to_string() }
 }
 
-/// The note under what they say while a reading is paused. Contract v2.23.
+/// The note under what they say while a reading is paused.
 fn paused(title: &str, site: &str, just_read: &str) -> String {
     format!(
         "(You're reading \"{title}\" ({site}) aloud to them, and they stopped you to talk. The last you read: \"{just_read}\" \
@@ -467,7 +466,7 @@ fn paused(title: &str, site: &str, just_read: &str) -> String {
 }
 
 /// What goes under a hello that starts a conversation, when there's a reading to go on with: `start` and `hello` are
-/// the opening's own words (`mind::opening`). Contract v2.23.
+/// the opening's own words (`mind::opening`).
 pub fn opening(saved: &Saved, start: &str, hello: &str) -> String {
     format!(
         "{start} Last time you were reading \"{}\" ({}) aloud to them, and they stopped partway. {hello} ask whether \
@@ -500,7 +499,7 @@ const PAGES: &[&str] = &["article", "story", "post", "blog", "piece", "page", "o
 // After the page, pointing back at it: "the article you just found", "the story you told me about".
 const FOUND: &[&str] = &["you", "just", "found", "mentioned", "got", "looked", "up", "told", "about"];
 // Each asks, all on its own, to go on with a reading that's paused. "What happens next?" means it too: asked it, the
-// Mind talked around the last line instead (reads_aloud_with_them, 14 Nov).
+// Mind talked around the last line instead (reads_aloud_with_them).
 const GO_ON: &[&str] = &[
     "go on",
     "carry on",
@@ -913,7 +912,7 @@ mod tests {
         for not in ["No.", "Not now.", "Yes, but first tell me what that word means.", "Sure it was?"] {
             assert!(!says_yes(not), "{not}");
         }
-        // A yes with a few words after it, as said once (30 Nov).
+        // A yes with a few words after it, as said once.
         for yes in ["Yep, I see him.", "Sure, sounds good.", "Okay, cool.", "Yes please!", "Mm-hmm, I see", "Sure."] {
             assert!(leads_with_yes(yes), "{yes}");
         }

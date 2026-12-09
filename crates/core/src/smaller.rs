@@ -7,8 +7,8 @@ use crate::text::{self, Word};
 /// How the note under an ask for smaller steps starts.
 pub const SMALLER: &str = "(They want smaller steps for";
 
-/// The note under their words when they want smaller steps for `step`: in one paragraph, as a plan's steps, so the 4B
-/// doesn't stop before the list.
+/// The note under their words when they want smaller steps for `step`: in one paragraph, as a plan's steps, so the small
+/// Mind doesn't stop before the list.
 pub fn note(step: &str) -> String {
     format!(
         "{SMALLER} \"{step}\". Write three to five now, in this reply, as one paragraph with no line breaks, numbered 1., 2. and \

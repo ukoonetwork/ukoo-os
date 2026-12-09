@@ -1,4 +1,4 @@
-//! Advice from what others found (contract v2.42): asked what to do about a problem, a small Mind says what anyone
+//! Advice from what others found: asked what to do about a problem, a small Mind says what anyone
 //! would, so the engine looks the general question up first and the Mind answers from that. The Mind writes the search
 //! in a call of its own, and the engine checks it: nothing about them goes online. Asking and fetching are the engine's.
 
@@ -51,7 +51,7 @@ pub fn asked(said: &str) -> bool {
 }
 
 /// What the Mind reads to write the search, with the talk so far after it. Asked for the lookup and the answer in one
-/// reply, the 4B left the search empty, and the engine looked up their own words.
+/// reply, the small Mind left the search empty, and the engine looked up their own words.
 pub const SEARCH: &str = "Someone is asking a friend for advice. Write the web search that would find what people who solved \
 this problem did: the general question behind what they ask now, in six to ten words. What was said earlier only tells \
 you what they mean; if they've moved on to something else, search for that. Leave out anything about the person: no \

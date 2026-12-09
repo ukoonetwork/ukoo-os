@@ -15,8 +15,7 @@ const LATE: Duration = Duration::from_secs(1);
 /// The terminal bar's width, in characters.
 const BAR: usize = 20;
 
-/// Milliseconds each step is expected to take before any start has been timed: what the starts on 14 and 15 Nov took
-/// (UKOO-BRAIN-PLAN.md, section 10).
+/// Milliseconds each step is expected to take before any start has been timed: what measured starts took.
 struct Guess {
     memory: u64,
     voice: u64,
@@ -281,7 +280,7 @@ mod tests {
 
     #[test]
     fn a_mind_in_memory_reads_only_whats_new() {
-        // The starts on 14 Nov: the first summarized, so its Mind read the whole prompt again; the next found it read.
+        // Two measured starts: the first summarized, so its Mind read the whole prompt again; the next found it read.
         let past = starts([
             Took { memory: 1_100, voice: Some(1_700), summary: Some(45_300), mind: 14_700, cold: true },
             Took { memory: 200, voice: Some(3_900), summary: None, mind: 3_200, cold: false },

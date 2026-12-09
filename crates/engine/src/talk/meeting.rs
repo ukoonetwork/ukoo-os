@@ -18,7 +18,7 @@ pub(super) const HOW: &str =
     "The first conversation: a few questions and a few lines in your voice. \"Skip\" moves on, \"not now\" leaves it for later.";
 
 /// The first conversation, asked for with "set me up": on from where it was left, or from the start. Being made to do
-/// it before asking felt forced (14 Nov), so it starts by itself only straight after the app's setup (`after_setup`).
+/// it before asking felt forced, so it starts by itself only straight after the app's setup (`after_setup`).
 pub(super) fn set_up(store: &Store, hears: bool) -> Result<FirstMeeting> {
     if let Some(steps) = after_setup(store, hears)? {
         return Ok(steps);
@@ -27,8 +27,8 @@ pub(super) fn set_up(store: &Store, hears: bool) -> Result<FirstMeeting> {
     Ok(progress.and_then(|progress| FirstMeeting::resume(&progress, hears)).unwrap_or_else(|| FirstMeeting::new(hears)))
 }
 
-/// The first conversation at Fren's first start after the app's setup, which the person went through to meet Fren
-/// (7 Dec): greeting them by the name they typed. None at any other start.
+/// The first conversation at Fren's first start after the app's setup, which the person went through to meet Fren:
+/// greeting them by the name they typed. None at any other start.
 pub(super) fn after_setup(store: &Store, hears: bool) -> Result<Option<FirstMeeting>> {
     if store.setting(onboarding::PROGRESS)?.as_deref() != Some(onboarding::AFTER_SETUP) {
         return Ok(None);

@@ -1,6 +1,6 @@
-//! Looking something up when asked: what the words ask to look up, and where it's read (contract v2.27). The Mind can't
-//! go online, so the engine looks during the turn and its note under their words says what it found (`found`). Fetching
-//! is the engine's.
+//! Looking something up when asked: what the words ask to look up, and where it's read. The Mind can't go online, so
+//! the engine looks during the turn and its note under their words says what it found (`found`). Fetching is the
+//! engine's.
 
 use crate::research::{self, Asked as Research};
 use crate::skills::Skill;
@@ -34,8 +34,8 @@ pub struct Reads {
 }
 
 /// Where a lookup is read, with or without a web search, whatever its kind: the kind only changes what the web is
-/// asked. With a web search, Wikipedia isn't asked: the web's results held its page whenever that was the best answer
-/// (16 Nov), and one source keeps the note short.
+/// asked. With a web search, Wikipedia isn't asked: the web's results held its page whenever that was the best answer,
+/// and one source keeps the note short.
 pub fn reads(web: bool) -> Reads {
     Reads { wikipedia: !web, web }
 }
@@ -364,13 +364,13 @@ fn unframed(sentence: &str) -> String {
 }
 
 // Beside RECENT, these ask for the news alone: "the latest on physical AI". Asked what's going on with physical AI,
-// Wikipedia's best page was a company's, Vention (15 Nov).
+// Wikipedia's best page was a company's, Vention.
 const NEWSY: &[&str] = &["news", "latest", "headlines", "update", "updates", "going on", "happening"];
 // Only a forecast for where they are answers these, and neither Wikipedia nor the news has one.
 const WEATHER: &[&str] = &["weather", "forecast", "forecasts"];
 
 /// Whether what's to be looked up is the weather: asked "What's the weather like today?", the news gave a forecast for
-/// Galeton, PA, and the Mind told it as theirs (15 Nov).
+/// Galeton, PA, and the Mind told it as theirs.
 pub fn forecast(query: &str) -> bool {
     text::holds_any(&text::words(query), WEATHER)
 }
@@ -458,7 +458,7 @@ pub enum Earlier<'a> {
 /// MOST_BACK turns, a line of theirs or a lookup, picture or sketch Fren chose. Lines about the talk itself ("Can you hear
 /// me?") and other "look it up"s are passed over.
 /// A line that itself points ("I need to know what's causing this") is passed over for what it points at, its question
-/// kept: "look it up" after it looked up those words three times and found "Know Nothing" (holds_up_in_talk, 1 Dec).
+/// kept: "look it up" after it looked up those words three times and found "Know Nothing" (holds_up_in_talk).
 pub fn pointed_back<'a>(earlier: impl IntoIterator<Item = Earlier<'a>>) -> Option<String> {
     let mut question: Option<String> = None;
     for turn in earlier.into_iter().take(MOST_BACK) {
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_question_that_points_asks_it_of_what_came_before() {
-        // The corn talk of holds_up_in_talk, 1 Dec.
+        // The corn talk of holds_up_in_talk.
         let holes = "It's got holes in the stalks and the leaves are turning yellow.";
         assert_eq!(points_back("what's causing that").as_deref(), Some("what's causing"));
         assert_eq!(points_back("I need to know what's causing this.").as_deref(), Some("what's causing"));

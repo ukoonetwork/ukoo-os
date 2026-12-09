@@ -1,6 +1,6 @@
 //! The messages as the Mind reads them. Every eval was accepted on Ollama, whose template joined the system messages
 //! at the top and joined neighbours of the same role; the model's own template, which llama.cpp's server uses, does
-//! neither. Laid out this way first, both write the same prompt, to the character (LLAMA-CPP.md).
+//! neither. Laid out this way first, both write the same prompt, to the character.
 
 use crate::Message;
 

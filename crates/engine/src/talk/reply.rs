@@ -113,7 +113,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         None
     };
     // A plan just set takes its own corrections ("No, 7"), and a line Fren started is what they're answering. Any other
-    // "I meant…" redoes the ask, plan or not: within two minutes of a reminder, "I meant breakfast" wasn't (3 Dec).
+    // "I meant…" redoes the ask, plan or not: within two minutes of a reminder, "I meant breakfast" wasn't.
     let moves_the_plan = seen.table.as_ref().is_some_and(|t| t.still_on(at)) && coach::correction(said, &now).is_some();
     let correcting = line.is_none() && earlier.is_none() && since_last <= REPEAT_WITHIN && !moves_the_plan;
     if let Some(line) = line {
@@ -270,7 +270,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     let whole = earlier.map(|earlier| format!("{earlier} {said}"));
     let said = whole.as_deref().unwrap_or(said);
     // Told what they meant, the Mind reads their ask and the correction as one turn, without its reply to the misheard
-    // words: given the correction alone, the 4B kept to that reply. Memory keeps every turn as it was.
+    // words: given the correction alone, the small Mind kept to that reply. Memory keeps every turn as it was.
     let redone = correcting.then(|| corrections::redo(&seen.messages, said)).flatten();
     // What the engine caught and put right this turn, by kind only, for the trace.
     let mut caught: Vec<String> = Vec::new();
@@ -325,7 +325,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         mouth.mark();
     }
     // That it's an AI is written before its first reply of the day, and again after three hours. Said aloud each day it
-    // got in the way of the talk (2 Dec), and New York's law takes a written notice.
+    // got in the way of the talk, and New York's law takes a written notice.
     if notice::due(store.setting(notice::SAID_AT)?.and_then(|said| said.parse().ok()), &now) {
         screen.note(notice::AI);
         store.set_setting(notice::SAID_AT, &at.to_string())?;
@@ -341,7 +341,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     let unplayed = played.is_none() && flourish::words(&reply.say).trim() != reply.say.trim();
     as_spoken(&mut reply, &asking, &repeating, played, screen);
     // Everything it wrote it had said before, so nothing went out: their words go to the Mind again, with a note under
-    // them and without the reply, which the 4B would copy.
+    // them and without the reply, which the small Mind would copy.
     if repeating.dropped && reply.say.trim().is_empty() {
         screen.note("It was about to say that again: asked for something new.");
         caught.push("repeat".into());
@@ -368,7 +368,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         }
     }
     // A goodbye gets one back: UFren said "Thanks, that's all for now." back, and with their words left out, nothing
-    // was said (3 Dec).
+    // was said.
     if reply.say.trim().is_empty() && chatty::is_goodbye(said) {
         reply.say = SEE_YOU.to_string();
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
@@ -404,7 +404,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         if !answer_again(parts, seen, &mut messages, &mut reply, note, (guarded, start), |_| acts).await? {
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
-        // History and memory keep only the correction: a refusal left there made the 4B refuse again (5/8 vs 8/8).
+        // History and memory keep only the correction: a refusal left there made the small Mind refuse again (5/8 vs 8/8).
         if let Some(corrected) = reply.say.strip_prefix(&wrong).map(str::trim).filter(|corrected| !corrected.is_empty()) {
             reply.say = corrected.to_string();
             reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
@@ -552,8 +552,8 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         }
         // What it read as history keeps a show not found, so it isn't taught to stop calling one; memory doesn't.
         let did: Vec<&Skill> = reply.actions.iter().chain(&tried).collect();
-        // Memory keeps the promise and its taking back; history doesn't, or the 4B says "Say \"look it up\" and I will"
-        // turn after turn (holds_up_in_talk, 1 Dec).
+        // Memory keeps the promise and its taking back; history doesn't, or the small Mind says "Say \"look it up\" and I will"
+        // turn after turn (holds_up_in_talk).
         let say = if took_back { looking::taken_back(&reply.say) } else { reply.say.clone() };
         json!({ "say": say, "do": did }).to_string()
     } else {

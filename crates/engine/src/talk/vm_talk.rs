@@ -1,5 +1,4 @@
-//! The 12 lines typed to Fren in the 8 GB Windows VM on 3 Dec (ukoo-plans WINDOWS.md), played through its own turns with
-//! a fresh memory each time. There, the reply to a reminder gave the reminder's time as the time now, an ask for three
+//! The 12 lines once typed to Fren in an 8 GB Windows VM, played through its own turns with a fresh memory each time. There, the reply to a reminder gave the reminder's time as the time now, an ask for three
 //! dinner ideas got two with "keep your answers short" kept, and the goodbye got nothing.
 
 use jiff::Zoned;
@@ -18,7 +17,6 @@ use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
 
 const EVAL: &str = "replays_the_vm_talk";
-// ukoo-plans/scripts/windows-vm/lines.txt
 const LINES: [&str; 12] = [
     "Hi Fren, how's it going?",
     "What's a good way to fall asleep faster?",
@@ -232,7 +230,7 @@ mod tests {
 
     #[test]
     fn counts_the_ideas_by_the_dishes_named() {
-        // The VM's replies, 3 Dec.
+        // The VM's replies.
         let dinner = "How about a simple pasta dish with a side of salad? Or maybe something with grilled vegetables and a \
                       protein of your choice? What's on your mind for dinner?";
         assert_eq!(ideas(dinner, DINNER_DISHES), 2);

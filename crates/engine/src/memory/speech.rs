@@ -219,7 +219,7 @@ pub fn tidy(store: &Store, now: i64, owners_lines: impl FnOnce(&[Kept]) -> Optio
     Ok(gone.len())
 }
 
-/// Where the keyword examples heard since are kept (ONBOARDING.md): people's voices too, so they go with the speech.
+/// Where the keyword examples heard since are kept: people's voices too, so they go with the speech.
 pub const HEARD: &str = "keywords/heard";
 
 /// Deletes all of it, and the keyword examples heard since.

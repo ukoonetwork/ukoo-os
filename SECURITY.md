@@ -19,7 +19,7 @@ Wrong or harmful answers from Fren are bugs: open an issue. A flaw in a model, O
 ## Known limits
 
 - The Mac app is signed ad hoc, not with a Developer ID, so macOS asks before opening it, and it loads libraries from `~/.ukoo` without checking who signed them. Another program running as you could put one there and use the microphone and camera permission you gave Ukoo. Signing and notarisation will close this.
-- The engine trusts whatever answers on this computer at Ollama's port (11434) and the rover link's (9090). On a computer shared with other accounts, another account could take those ports first.
+- The engine starts its own model server (llama.cpp's `llama-server`) on a free local port with a fresh key each time. The rover link's port (9090) has no key: on a computer shared with other accounts, another account could take that port first.
 - Documents for the Library are read by PDFium inside the engine itself.
 
 ## Supported versions

@@ -1,5 +1,5 @@
-//! How close a reader's words are to a document's own, in order (LIBRARY.md, section 1): words missing, added or
-//! changed, counted as the fewest edits that turn one into the other.
+//! How close a reader's words are to a document's own, in order: words missing, added or changed,
+//! counted as the fewest edits that turn one into the other.
 
 /// A text's words as they're compared: lower case, without the marks around them, curly apostrophes straight.
 pub fn words(text: &str) -> Vec<String> {

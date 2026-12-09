@@ -454,8 +454,8 @@ mod tests {
     #[test]
     #[ignore]
     fn kokoro_speed() {
-        // Core ML was tried on 28 Oct: 1.9 s for a 1.1 s clause, against 0.3 s on the CPU.
-        // The int8 model was tried on 3 Nov: about twice as slow on the CPU, 0.67 s against 0.31 s for a 1.1 s clause.
+        // Core ML was tried: 1.9 s for a 1.1 s clause, against 0.3 s on the CPU.
+        // The int8 model was tried: about twice as slow on the CPU, 0.67 s against 0.31 s for a 1.1 s clause.
         for threads in [4, 8] {
             let mut kokoro = Kokoro::load(&crate::models_folder(), "model.onnx", threads).expect("Kokoro");
             let mut took = Vec::new();

@@ -69,7 +69,7 @@
   body.muted .face { opacity: .35; }
 
   /* The stage: the face centred and large until something is said; then the talk fills it as messages and the face
-     becomes a row of dots over it (designs/stage, history round 3, C). */
+     becomes a row of dots over it. */
   .stage { position: absolute; left: 0; top: 0; bottom: 0; right: 0; display: flex; flex-direction: column; align-items: center;
     justify-content: center; padding: var(--top) var(--gutter) calc(118px + env(safe-area-inset-bottom));
     container-type: inline-size; container-name: stage; }
@@ -274,8 +274,8 @@
   .att .thumb.doc rect { fill: var(--bone); }
   .att .thumb.doc path { vector-effect: none; stroke: var(--onbone); stroke-width: 1.6px; stroke-linecap: round; }
 
-  /* Docs over the stage, like the Library: the step up next on top, then every plan and report (designs/stage, round 2,
-     screen 2). Its header, search and chips are Memory's. */
+  /* Docs over the stage, like the Library: the step up next on top, then every plan and report. Its
+     header, search and chips are Memory's. */
   .docs { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow-y: auto; scrollbar-width: thin; --blue: #8aa6e6;
     --green: #7fc8a9; background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
   body.docs-open .docs { display: block; }
@@ -396,7 +396,7 @@
     color: var(--text2); text-align: left; }
   .more:hover { color: var(--text); }
 
-  /* Settings as a view over the stage, like Memory (designs/thin, round 1, screen 8): its sections down the side, each with
+  /* Settings as a view over the stage, like Memory: its sections down the side, each with
      what it's set to, and Privacy's three facts on top of its switches. */
   .setv { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; grid-template-columns: 250px minmax(0, 1fr);
     background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
@@ -467,7 +467,7 @@
   .set .left { margin: 8px 0 0; padding-left: 18px; color: var(--text2); overflow-wrap: anywhere; }
   .setv button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
 
-  /* The Library over the stage: a list of the documents added, and a reader for one (LIBRARY.md, section 13; designs/library, round 2). */
+  /* The Library over the stage: a list of the documents added, and a reader for one. */
   .lib { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow: hidden;
     background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .06), transparent 70%), var(--bg);
     --paper: #efe7d6; --ink: #1b1813; --serif: "Iowan Old Style", Palatino, Georgia, serif; --hand: Kalam, cursive; --slide: .35s cubic-bezier(.2, .7, .2, 1); }
@@ -816,7 +816,7 @@
     .lib .lseg button { padding: 0 8px; }
   }
 
-  /* A plan opened as a document over the stage, as the Library's reader is (designs/plans, round 2, screen A). */
+  /* A plan opened as a document over the stage, as the Library's reader is. */
   .docview { position: absolute; inset: var(--top) 0 0 0; z-index: 2; display: none;
     background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
   body.doc-open .docview { display: block; }
@@ -928,7 +928,7 @@
     .ddesk { padding: 18px 16px 120px; }
   }
 
-  /* A report as a document over the stage, as a plan is (designs/thin, round 1, screen 6): its title and opening line,
+  /* A report as a document over the stage, as a plan is: its title and opening line,
      what's in it, its sections with each point's source numbered, and the sources beside them. */
   .rpage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 56px; width: min(1180px, 100%); margin: 0 auto; padding: 8px 24px 0; }
   .rmain h1 { margin: 12px 0 0; font: 600 42px/1.06 var(--disp); font-stretch: 114%; letter-spacing: -.035em; overflow-wrap: anywhere; }
@@ -961,7 +961,7 @@
     .rpage { grid-template-columns: minmax(0, 1fr); gap: 28px; padding: 0; }
     .rmain h1 { font-size: 32px; }
   }
-  /* Quizzes and cards: one sheet over whatever is shown, the card or the question large in it (designs/thin, round 1). */
+  /* Quizzes and cards: one sheet over whatever is shown, the card or the question large in it. */
   .study { position: absolute; inset: var(--top) 0 0 0; z-index: 6; overflow-y: auto; scrollbar-width: thin; background: rgba(11, 10, 9, .9);
     -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); --paper: #efe7d6; --ink: #1b1813; --serif: "Iowan Old Style", Palatino, Georgia, serif;
     --green: #7fc8a9; --forget: #ff7a6e; }
@@ -1060,7 +1060,7 @@
     .study .end { grid-template-columns: 1fr; justify-items: center; }
   }
 
-  /* Memory over the stage: what Fren remembers, where each came from, and forgetting it (designs/memory, round 2). */
+  /* Memory over the stage: what Fren remembers, where each came from, and forgetting it. */
   .mem { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow: clip; --side: 420px; --blue: #8aa6e6; --green: #7fc8a9;
     --forget: #ff7a6e; background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
   body.mem-open .mem { display: block; }
@@ -1330,8 +1330,8 @@
     #print ol.sources li { margin: 0 0 3pt; }
     #print footer { margin-top: 28pt; font: 500 7pt var(--mono); letter-spacing: .14em; color: #8a8275; }
   }
-  /* Setup in the app's window, before Fren is on this computer (SHIP-MAC.md, section 4; the design canvas "Ukoo first
-     run"): what Fren needs, then the name, a voice and the microphone while it downloads. The face wakes as it comes. */
+  /* Setup in the app's window, before Fren is on this computer: what Fren needs, then the name, a voice and the
+     microphone while it downloads. The face wakes as it comes. */
   body.setting-up .stage, body.setting-up .top .tgroup { display: none; }
   .setstatus { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .setbar { position: absolute; left: 0; right: 0; top: var(--top); height: 2px; background: var(--line); z-index: 7; }
@@ -3606,7 +3606,7 @@
     if (e.key === "`" && !typing) devPanel(!document.body.classList.contains("dev-open"));
   });
 
-  // The Library: the documents added, as a list, and a reader for one (LIBRARY.md, section 13; designs/library, round 2).
+  // The Library: the documents added, as a list, and a reader for one.
   // Everything shown comes from the engine; what's done here goes back to it as the Library's messages.
   const lib = {
     view: "shelf", books: [], folders: [], tags: [], filter: "all", found: null, adding: null, addError: null,
@@ -4678,7 +4678,7 @@
     lib.found = event;
     if (lib.view === "shelf" && libShown()) renderLib();
   }
-  // Quizzes and cards, on one sheet over whatever is shown (designs/thin, round 1). A card turns over on a click or
+  // Quizzes and cards, on one sheet over whatever is shown. A card turns over on a click or
   // Enter, then 1 or 2 answers it; a question takes A, B or C. Answers by voice go to the engine as before: this page
   // marks those done, not right or wrong, until `studied` says how it all went.
   const studyNow = { item: null, turned: false, chose: null, sent: null, tally: {}, ids: {}, end: null };
@@ -4845,7 +4845,7 @@
     if (lib.view === "reader" && libShown()) renderActs();
   }
 
-  // A plan opened from Docs or its chip, as a document over the stage (designs/plans, round 2, screen A).
+  // A plan opened from Docs or its chip, as a document over the stage.
   let opening = null, docShown = null;
   function openDoc(id) {
     opening = id;
@@ -4869,7 +4869,7 @@
     if (first) $("doc-desk").scrollTop = 0;
   }
 
-  // A report as a document over the stage, as a plan is (designs/thin, round 1, screen 6). Its first section's lead is
+  // A report as a document over the stage, as a plan is. Its first section's lead is
   // the line under the title, so that section starts with its points.
   function showReport(report) {
     if (libShown()) libOpen(false);
@@ -5054,7 +5054,7 @@
     else send({ type: "wake" });
   }
 
-  // Memory over the stage: what Fren remembers, where each came from, and forgetting it (designs/memory, round 2).
+  // Memory over the stage: what Fren remembers, where each came from, and forgetting it.
   // Everything shown comes from the engine; a search and each forget go back to it, and a forget brings the memory again.
   const mem = { data: null, chip: "you", sel: null, talk: null, sure: false, asked: "", found: null, forgot: false, typing: 0 };
   const MEM_CHIPS = [["you", "About you"], ["rules", "Rules"], ["reminders", "Reminders"], ["talks", "Conversations"]];
@@ -5313,7 +5313,7 @@
       make("span", { className: "mkick mono", textContent: rule(fact) ? `A rule · set ${memStamp(fact.at)}` : `About you · learned ${memStamp(fact.at)}` }),
       make("h2", { textContent: fact.text }),
       make("div", { className: "mlab mono", textContent: "Where it came from" }),
-      // Said, not "You": nothing kept says whose voice it was (PEOPLE.md).
+      // Said, not "You": nothing kept says whose voice it was.
       make("div", { className: "mquote" }, fact.evidence, make("small", { textContent: `Said · ${memStamp(fact.at)}` })),
     ];
     if (rule(fact) && fact.ends_at) kids.push(make("div", { className: "mlab mono", textContent: "For how long" }), make("p", { className: "mline", textContent: cap(memUntil(fact.ends_at)) }));
@@ -5392,7 +5392,7 @@
     renderMem();
   }
 
-  // Memory as a map (designs/memory, round 2, screen 5): each memory a point, lines between facts close in meaning and
+  // Memory as a map: each memory a point, lines between facts close in meaning and
   // to the talk each came from. Topics gather on their own and, zoomed far out, fold into one disc each. A point keeps
   // its place while the page is open, and starts each time from a spot drawn from its id, so the same memories settle
   // into the same map.
@@ -6072,7 +6072,7 @@
   connect();
 </script>
 
-<!-- Fren's face: Horizon, copied from ukoo-website/assets/face.js; keep the two the same. -->
+<!-- Fren's face: Horizon, the same face as the website's; keep the two the same. -->
 <script type="module">
 // The face of Ukoo OS: a field of warm dots, drawn for every .face from its data-state, lit as two soft eyes.
 // Idle, the eyes look around and blink. Listening opens them a little, thinking pulses them, speaking brightens

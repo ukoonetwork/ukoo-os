@@ -42,7 +42,7 @@ pub(super) struct Words<'a> {
     /// The plan Fren's line asked them about, when this answers it.
     pub(super) nudged: Option<i64>,
     pub(super) chatty: bool,
-    /// Someone besides the owner is here, so nothing from memory goes under their words (PEOPLE.md).
+    /// Someone besides the owner is here, so nothing from memory goes under their words.
     pub(super) in_company: bool,
 }
 
@@ -127,8 +127,8 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         Some((doc.id, step, steps::when(&doc.plan.steps[step - 1]).0))
     });
     // Asked for a report, or adding to one that waits, Fren says it's on it, and the engine reads up and writes it when
-    // the talk pauses: left to the Mind, the 4B said "Got it. I'll create a DIY report" and nothing came.
-    // Asked to see one again, it's shown.
+    // the talk pauses: left to the small Mind, it said "Got it. I'll create a DIY report" and nothing came. Asked to
+    // see one again, it's shown.
     let reported = if free && smaller.is_none() {
         match seen.reports.heard(said, conversation, || pointed_back(store, conversation).ok().flatten()) {
             Some(note) => Some(note),
@@ -138,10 +138,10 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         None
     };
     let report_riding = seen.reports.riding();
-    // Asked to lay out a plan, Fren writes it now: left to the Mind, the 4B said it could and asked what they wanted.
+    // Asked to lay out a plan, Fren writes it now: left to the small Mind, it said it could and asked what they wanted.
     let plan = free && smaller.is_none() && reported.is_none() && steps::asked(said, &said_last(&seen.messages));
-    // Asked for more, Fren says more: told only "longer when asked", the 4B said its short answer again. Just after a
-    // lookup or a story it told, it reads on in the page the lookup or story came from.
+    // Asked for more, Fren says more: told only "longer when asked", the small Mind said its short answer again. Just
+    // after a lookup or a story it told, it reads on in the page the lookup or story came from.
     let more = topic.is_none() && heard.is_none() && looked.is_none() && !plan && reported.is_none() && contract::wants_more(said);
     // Asked what to do, Fren looks up what others did first: from memory, a small Mind says what anyone would. A name
     // the pages spell another way isn't taken for a mishearing: the search was the Mind's words, not theirs.
@@ -162,7 +162,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     let more_note = (more && reading_on.is_none()).then(|| contract::MORE_NOTE.to_string());
     let plan_note = plan.then(|| steps::NOTE.to_string());
     // Asked for a number of things, they get that many: with "keep your answers short" kept and a question asked back,
-    // three dinner ideas came as two (3 Dec). A redone ask keeps its count: "Actually, I meant breakfast" got one.
+    // three dinner ideas came as two. A redone ask keeps its count: "Actually, I meant breakfast" got one.
     let counted = redone.map_or_else(|| count::asked_for(said), |redone| count::kept_in(redone, said));
     let smaller_note = smaller.as_ref().map(|(_, _, step)| smaller::note(step));
     // What was just read aloud stays with the next turns while the reading is paused, so "what does that word mean?"
@@ -392,9 +392,9 @@ mod tests {
     use crate::mind::llama::Client;
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored goes_deeper_when_asked --nocapture: asked for more just after
-    /// a short answer, each line three times without the note and three times with it, as Fren sends it now (contract
-    /// v2.29): how long the replies are, and how many say again a sentence of the answer before. Once, "I need
-    /// more details about that." got the 4B's short answer again.
+    /// a short answer, each line three times without the note and three times with it, as Fren sends it now: how long the
+    /// replies are, and how many say again a sentence of the answer before. Once, "I need more details about that." got
+    /// the small Mind's short answer again.
     #[tokio::test]
     #[ignore]
     async fn goes_deeper_when_asked() {
@@ -515,9 +515,9 @@ mod tests {
     }
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored makes_the_plan_when_asked --nocapture: asked to lay out a
-    /// plan, each ask three times without the note and three times with it, as Fren sends it now (contract v2.36): how
-    /// many replies lay out four steps or more, how many ask something instead, how many stop at "Here's the plan:", and
-    /// how long they are. Once, asked three times, the 4B said it could and never wrote one.
+    /// plan, each ask three times without the note and three times with it, as Fren sends it now: how many replies lay
+    /// out four steps or more, how many ask something instead, how many stop at "Here's the plan:", and how long they
+    /// are. Once, asked three times, the small Mind said it could and never wrote one.
     #[tokio::test]
     #[ignore]
     async fn makes_the_plan_when_asked() {
@@ -560,8 +560,8 @@ mod tests {
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored names_each_plan --nocapture: a plan laid out for each talk
     /// above, and for two whose subject came turns before the ask, three times each as Fren writes it, then titled in a
-    /// request of its own (contract v2.45): how many titles name what the plan is for, and how long titling takes. Cut
-    /// from the words before step 1, a talk's plan (26 Nov), opened "Here's a plan:", was titled "Plan".
+    /// request of its own: how many titles name what the plan is for, and how long titling takes. Cut from the words
+    /// before step 1, a talk's plan, opened "Here's a plan:", was titled "Plan".
     #[tokio::test]
     #[ignore]
     async fn names_each_plan() {
@@ -638,8 +638,8 @@ mod tests {
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored breaks_a_step_down_when_asked --nocapture: asked for smaller
     /// steps for a step of a plan it just laid out, by number, "stuck on", a tap's line and "the next one", each three
-    /// times without the note and three times with it (contract v2.38): how many replies lay out three smaller steps or
-    /// more, how many stop at a colon, and how long they are.
+    /// times without the note and three times with it: how many replies lay out three smaller steps or more, how many
+    /// stop at a colon, and how long they are.
     #[tokio::test]
     #[ignore]
     async fn breaks_a_step_down_when_asked() {
@@ -693,8 +693,8 @@ mod tests {
 
     /// [UKOO_MIND=<model>] cargo test --release -- --ignored keeps_its_list --nocapture: asked about a step of a plan Fren
     /// laid out nine turns before, each ask three times with the history cut as it was (the plan gone) and as
-    /// `contract::history` gives it now: how many replies name the right step. On 14 Nov, asked what was next on its own
-    /// list, Fren named a topic that wasn't on it.
+    /// `contract::history` gives it now: how many replies name the right step. Once, asked what was next on its own list,
+    /// Fren named a topic that wasn't on it.
     #[tokio::test]
     #[ignore]
     async fn keeps_its_list() {

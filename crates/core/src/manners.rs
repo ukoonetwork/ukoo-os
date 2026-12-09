@@ -67,7 +67,7 @@ const ASKING: &[&str] = &[
     "i want you to",
     "i need you to",
     "i'd like you to",
-    // As speech recognition writes it: on 25 Nov "I would like you to create a report…" was taken for telling, and got "Yeah.".
+    // As speech recognition writes it: once "I would like you to create a report…" was taken for telling, and got "Yeah.".
     "i would like you to",
     "please",
 ];
@@ -88,7 +88,7 @@ const AFTER_ASKING: &[&str] = &[
 const ASKING_FIRST: &[&str] = &["do", "does", "did", "is", "are", "was", "were", "should", "can", "could", "would", "will", "has", "have"];
 const ASKED_OF: &[&str] = &["i", "you", "we", "they", "he", "she", "it", "there", "this", "that", "anyone", "anybody", "someone"];
 
-// A need said anywhere in a line asks for an answer, with no question in it: on 25 Nov "I just need to know how to
+// A need said anywhere in a line asks for an answer, with no question in it: once "I just need to know how to
 // monetize it. You're not even helping." was taken for telling, and got "Yeah.".
 const NEEDS: &[&str] = &[
     "i need to know",
@@ -381,7 +381,7 @@ impl NoRepeat {
     }
 }
 
-// Its name before 13 Nov, which UFren 0.1 and 0.2 learned from 70 training replies and said to a hello.
+// Its former name, which UFren 0.1 and 0.2 learned from 70 training replies and said to a hello.
 const OLD_NAME: &str = "Pebble";
 // How Fren names itself; only there is the old name its own, since the rover keeps the word.
 const NAMES_ITSELF: &[&str] = &["i'm", "i am", "im", "name is", "name's", "call me", "this is", "it's me,", "it's me"];
@@ -441,7 +441,7 @@ fn own_name_after(before: &str, text: &str) -> String {
     out
 }
 
-/// Leaves out the start of a reply that only says their words back: Once, the 4B opened reply after reply
+/// Leaves out the start of a reply that only says their words back: once, the small Mind opened reply after reply
 /// with the line it was answering ("It's doing a lot of work. That's a good sign…"), once with nothing else, and each
 /// one in the history made the next likelier. An opening sentence of LIKE_BEFORE words or more that is one of theirs
 /// word for word goes, and the next one is checked the same way. A statement of theirs asked back stays ("Kiambu?
@@ -680,7 +680,7 @@ mod tests {
         assert!(asks("So can you walk me through how the inverter on a home solar system works"));
         assert!(!asks("So I went to the market this morning and the guy tried to charge me double for tomatoes"));
         assert!(!asks("My sister wants me to help her move this weekend but I already promised to go to the match"));
-        // Typed on 24 Nov with no "?": told to just react, the Mind answered "Yeah.".
+        // Typed with no "?": told to just react, the Mind answered "Yeah.".
         assert!(asks("what does it take for me to be a badass rust systems engineer"));
         assert!(asks("So how long would it take me to learn enough Rust to write a small operating system"));
         assert!(asks("what's the fastest way for someone like me to get good at systems programming"));
@@ -754,7 +754,7 @@ mod tests {
         ]);
         assert_eq!((out.concat(), dropped), ("Rocket science is about getting to space. ".to_string(), true));
         assert_eq!(out[0], "Rocket science is ", "a first sentence that starts like none said before goes out as it comes");
-        // A first sentence said again is left off too: the same one came back six times in a row once (15 Nov).
+        // A first sentence said again is left off too: the same one came back six times in a row once.
         let (out, dropped) =
             run(&["It's the kind of thing that makes me want ", "to build a drone that can fly to the moon. Wild, right?"]);
         assert_eq!((out.concat(), dropped), ("Wild, right?".to_string(), true));
@@ -787,7 +787,7 @@ mod tests {
             let out = guard.push(line) + &guard.finish().unwrap_or_default();
             (out, guard.dropped)
         };
-        // a talk's confirmations, each left out as said before until 16 Nov.
+        // a talk's confirmations, once each left out as said before.
         for line in ["You'll be reminded to call Esther at 12:16 pm.", "You'll be reminded to call Esther in five minutes."] {
             assert_eq!(run(line), (line.to_string(), false));
         }
@@ -843,7 +843,7 @@ mod tests {
 
     #[test]
     fn stays_quiet_only_after_a_line_that_asks_nothing() {
-        // a talk's "Yeah, sure." (29 Nov) and the like.
+        // a talk's "Yeah, sure." and the like.
         for line in ["Yeah, sure.", "Friend?", "Message.", "choose and But"] {
             assert!(quiet_after(line), "{line}");
         }

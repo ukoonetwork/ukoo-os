@@ -58,8 +58,8 @@ use crate::talk::topics::Kind;
 use crate::talk::trace::Trace;
 use crate::talk::turns::{Action, Event, Muted, OPEN_FOR, Turns, When, Words, keeps_live_words};
 
-// Where the memory keeps how fast Fren speaks, in steps from its normal pace; a speed kept before 16 Nov, as Kokoro's own
-// number, doesn't read as one, so Fren starts at normal.
+// Where the memory keeps how fast Fren speaks, in steps from its normal pace; a speed kept by an older version, as Kokoro's
+// own number, doesn't read as one, so Fren starts at normal.
 pub(super) const VOICE_SPEED: &str = "voice_speed";
 // Where the memory keeps how loud Fren speaks, 0 to 1 of its full volume.
 pub(super) const VOICE_VOLUME: &str = "voice_volume";
@@ -101,7 +101,7 @@ pub(super) struct Seen {
     pub(super) plan: Option<i64>,
     /// A plan kept and not laid out yet: the Mind lays it out in the next pause.
     pub(super) unlaid: Option<docs::Unlaid>,
-    /// Someone besides the owner was here at the last turn, so what Fren knows of the owner stays out (PEOPLE.md).
+    /// Someone besides the owner was here at the last turn, so what Fren knows of the owner stays out.
     pub(super) in_company: bool,
     /// The read-ahead reads company's prompt too (`people::reads_ahead_as_company`).
     pub(super) reads_ahead_as_company: bool,

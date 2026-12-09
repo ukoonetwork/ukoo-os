@@ -1,5 +1,5 @@
 //! What a lookup found, and what the Mind reads of it: the note under their words, what rides with the next turns, and
-//! more of the page when they ask for it (contract v2.27; pages from the web since v2.33).
+//! more of the page when they ask for it, web pages included.
 
 use std::collections::BTreeSet;
 
@@ -42,7 +42,7 @@ impl Found {
     }
 
     /// The link of the one thing found that `said` tells of: the one whose own words (that nothing else found has, nor
-    /// `query`) it uses most, at least two of them. After lookups of what's new on 22 Nov, the 4B told of something
+    /// `query`) it uses most, at least two of them. After lookups of what's new, the small Mind told of something
     /// other than `link`'s page in 29 of 36 replies.
     pub fn told(&self, query: &str, said: &str) -> Option<&str> {
         let each = self.each();
@@ -177,7 +177,7 @@ pub fn no_forecast() -> String {
 }
 
 /// What the Mind reads when it said it would look up what the engine had already looked up: the note again. With no
-/// connection it said "Let me try looking that up again." 3 times in 3 (15 Nov).
+/// connection it said "Let me try looking that up again." 3 times in 3.
 pub fn looked_already(note: &str) -> String {
     format!("(You've looked it up already, so don't say you'll look again.)\n{note}")
 }
@@ -186,7 +186,7 @@ pub fn looked_already(note: &str) -> String {
 const ANSWER_WORDS: usize = 8;
 
 /// Whether a reply that chose a lookup, and doesn't say it's about to look, has answered already from what the Mind knows:
-/// asked how far the moon is, it gave the distance and looked it up as well (15 Nov).
+/// asked how far the moon is, it gave the distance and looked it up as well.
 pub fn answers(say: &str) -> bool {
     say.split_whitespace().count() >= ANSWER_WORDS
 }
@@ -231,7 +231,7 @@ pub fn did_you_know(query: &str, found: &Found) -> String {
 // Enough of the page for a full answer, in about as much of the Mind's 4,096 tokens as a lookup's note.
 const READ_ON_CHARS: usize = 1_800;
 
-/// What goes under "tell me more" just after a lookup or a story Fren told (contract v2.29): more of the page it came
+/// What goes under "tell me more" just after a lookup or a story Fren told: more of the page it came
 /// from, in place of the note riding with the turn, which says there's no more to know.
 pub fn read_on(topic: &str, page: &str) -> String {
     let page = page.trim();
