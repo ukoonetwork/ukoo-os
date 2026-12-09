@@ -409,7 +409,7 @@ pub fn restart_to_update(app: AppHandle, webview: Webview) -> Result<(), String>
     Ok(())
 }
 
-/// Settings' Download updates by itself: on, a release already found starts downloading.
+/// Settings' Auto update: on, a release already found starts downloading.
 #[tauri::command]
 pub fn set_update_auto(app: AppHandle, webview: Webview, on: bool) -> Result<Value, String> {
     asked_by_page(&app, &webview)?;
