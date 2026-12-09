@@ -276,6 +276,12 @@ pub enum ToClient {
         microphone: String,
         silent: bool,
     },
+    /// How the first conversation stands, at connect and as it changes: `step` of `steps` are behind it.
+    FirstTalk {
+        state: FirstTalk,
+        step: u8,
+        steps: u8,
+    },
     /// Once, as the first conversation ends: what the page's welcome card says Fren remembers, the name left out when
     /// Fren doesn't know it.
     Welcome {
@@ -588,6 +594,10 @@ pub enum FromClient {
     Wake,
     Hush,
     Hide,
+    /// The first conversation started or carried on (`go`), or left for later.
+    FirstTalk {
+        go: bool,
+    },
     /// Another Mind picked, by name.
     Mind {
         name: String,
@@ -849,6 +859,16 @@ pub enum Setting {
 pub enum Forgets {
     /// The kept sound of what was said; the words stay.
     Speech,
+}
+
+/// Where the first conversation is: not started, under way, left for later, or through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstTalk {
+    Ready,
+    On,
+    Paused,
+    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1914,6 +1934,10 @@ mod tests {
                 r#"{"type":"welcome","name":"Amara","keeps_speech":true}"#,
             ),
             (ToClient::Welcome { name: None, keeps_speech: false }, r#"{"type":"welcome","keeps_speech":false}"#),
+            (
+                ToClient::FirstTalk { state: FirstTalk::Paused, step: 2, steps: 4 },
+                r#"{"type":"first_talk","state":"paused","step":2,"steps":4}"#,
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
@@ -1930,6 +1954,8 @@ mod tests {
             (r#"{"type":"wake"}"#, FromClient::Wake),
             (r#"{"type":"hush"}"#, FromClient::Hush),
             (r#"{"type":"hide"}"#, FromClient::Hide),
+            (r#"{"type":"first_talk","go":true}"#, FromClient::FirstTalk { go: true }),
+            (r#"{"type":"first_talk","go":false}"#, FromClient::FirstTalk { go: false }),
             (r#"{"type":"docs"}"#, FromClient::Docs),
             (r#"{"type":"open","doc":7}"#, FromClient::Open { doc: 7 }),
             (r#"{"type":"done","doc":7,"step":2}"#, FromClient::Done { doc: 7, step: 2, part: None }),

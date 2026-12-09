@@ -43,7 +43,7 @@ use crate::talk::docs;
 use crate::talk::dropped;
 use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
-use crate::talk::meeting::{HOW, after_setup, meet, offer_due, remember_answer, set_up, settle, welcome};
+use crate::talk::meeting::{HOW, after_setup, meet, offer_due, remember_answer, set_aside, set_up, settle, sign, takes, welcome};
 use crate::talk::memories;
 use crate::talk::onboarding::{self, Change, FirstMeeting};
 use crate::talk::people::{self, Who};
@@ -291,6 +291,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
         // Started by itself after setup once only: a restart before an answer leaves it to "set me up".
         store.set_setting(onboarding::PROGRESS, &steps.progress())?;
     }
+    sign(store, &screen, meeting.as_ref(), ears.is_some())?;
     let (mut dropped_shown, mut gaps_shown) = (0, (0, 0));
     // A Mind picked for good in Settings or the new Mind's offer, and the one to delete once it's in charge.
     let (mut for_good, mut then_delete) = (false, None::<String>);
@@ -380,7 +381,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 // Enter has left the prompt behind: nothing to wipe, and a new one to draw.
                 Some(text) => {
                     shown = true;
-                    let event = Event::Line { text: text.trim().to_string(), meeting: meeting.is_some() };
+                    let event = Event::Line { text: text.trim().to_string(), meeting: takes(meeting.as_ref(), &text) };
                     line = Some(Said::typed(text, true));
                     Some(event)
                 }
@@ -433,12 +434,31 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 FromPage::Said(text) => {
                     screen.clear_prompt();
                     shown = true;
-                    let event = Event::Line { text: text.trim().to_string(), meeting: meeting.is_some() };
+                    let event = Event::Line { text: text.trim().to_string(), meeting: takes(meeting.as_ref(), &text) };
                     line = Some(Said::typed(text, false));
                     Some(event)
                 }
                 FromPage::Typing => Some(Event::Typing),
                 FromPage::Wake => Some(Event::Called),
+                FromPage::FirstTalk(true) if meeting.is_none() => {
+                    offer = false;
+                    if turns.wake() {
+                        woke(&ears, &mouth, &screen);
+                    }
+                    screen.note(HOW);
+                    let steps = meeting.insert(set_up(store, ears.is_some())?);
+                    meet(parts, steps);
+                    store.set_setting(onboarding::PROGRESS, &steps.progress())?;
+                    sign(store, &screen, Some(steps), ears.is_some())?;
+                    None
+                }
+                FromPage::FirstTalk(false) => {
+                    if let Some(steps) = meeting.take() {
+                        set_aside(store, &screen, steps, ears.is_some())?;
+                    }
+                    None
+                }
+                FromPage::FirstTalk(true) => None,
                 FromPage::Hush { halted } => Some(Event::Hush { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()), halted }),
                 FromPage::Mind(name) => Some(Event::PickedMind(name)),
                 FromPage::Sleep => Some(Event::Sleep { talking: mouth.as_ref().is_some_and(|mouth| mouth.busy()) }),
@@ -590,7 +610,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         seen.plan = Some(id);
                         screen.clear_prompt();
                         shown = true;
-                        let event = Event::Line { text: text.clone(), meeting: meeting.is_some() };
+                        let event = Event::Line { text: text.clone(), meeting: takes(meeting.as_ref(), &text) };
                         line = Some(Said::typed(text, false));
                         Some(event)
                     }
@@ -633,7 +653,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         }
                         _ => None,
                     };
-                    let (trace, meeting, doubted) = (std::env::var_os("UKOO_TRACE").is_some(), meeting.is_some(), unsure.len());
+                    let (trace, meeting, doubted) = (std::env::var_os("UKOO_TRACE").is_some(), takes(meeting.as_ref(), &text), unsure.len());
                     let event = Event::Heard(Words { text: text.clone(), ago, lasted, took, over, quiet, own_voice, voice, doubted, trace, meeting });
                     line = Some(Said {
                         text,
@@ -775,6 +795,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                     Action::EndMeeting => {
                         if meeting.take().is_some() {
                             screen.note("The first conversation carries on the next time Fren starts.");
+                            sign(store, &screen, None, ears.is_some())?;
                         }
                     }
                     Action::Echo => {
@@ -834,6 +855,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         if done {
                             meeting = None;
                         }
+                        sign(store, &screen, meeting.as_ref(), ears.is_some())?;
                     }
                     Action::TakeTurn { started, chatty, by } => {
                         if let Some(mut said) = line.take() {
@@ -846,7 +868,12 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                                 screen.note(HOW);
                                 let steps = meeting.insert(set_up(store, ears.is_some())?);
                                 meet(parts, steps);
+                                sign(store, &screen, Some(steps), ears.is_some())?;
                             } else {
+                                // Off script, the first conversation waits and the person is followed.
+                                if let Some(steps) = meeting.take_if(|steps| steps.off_script(&said.text)) {
+                                    set_aside(store, &screen, steps, ears.is_some())?;
+                                }
                                 // Dropping them ends their requests, so the Mind answers now instead of finishing a summary,
                                 // a report or a plan's layout first.
                                 (upkeep, writing, laying) = (None, None, None);

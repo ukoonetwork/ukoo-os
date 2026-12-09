@@ -83,6 +83,8 @@ pub enum FromPage {
     Volume(f32),
     Voice(String),
     Sleep,
+    /// The first conversation started or carried on, or left for later.
+    FirstTalk(bool),
     /// `halted` if it stopped a body that was moving, as Stop does.
     Mute {
         halted: bool,
@@ -219,7 +221,12 @@ impl Replay {
             ToClient::Show(card) if matches!(card.shows, Shows::Camera { .. }) => {
                 self.latest.retain(|kept| !matches!(kept, ToClient::Show(_)))
             }
-            ToClient::State { .. } | ToClient::Status { .. } | ToClient::Timing { .. } | ToClient::Show(_) | ToClient::Starting { .. } => {
+            ToClient::State { .. }
+            | ToClient::Status { .. }
+            | ToClient::Timing { .. }
+            | ToClient::Show(_)
+            | ToClient::Starting { .. }
+            | ToClient::FirstTalk { .. } => {
                 self.latest.retain(|kept| discriminant(kept) != discriminant(event));
                 self.latest.push(event.clone());
             }
@@ -578,6 +585,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Say { text } => FromPage::Said(text),
                         FromClient::Typing => FromPage::Typing,
                         FromClient::Wake => FromPage::Wake,
+                        FromClient::FirstTalk { go } => FromPage::FirstTalk(go),
                         FromClient::Hush => FromPage::Hush { halted: page.brake.get().is_some_and(|brake| brake.stop(Instant::now())) },
                         FromClient::Mind { name } => FromPage::Mind(name),
                         FromClient::Speed { value } => FromPage::Speed(value),
@@ -648,7 +656,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ukoo_protocol::{Card, KeepFor, Need, Needed, Pose, Step};
+    use ukoo_protocol::{Card, FirstTalk, KeepFor, Need, Needed, Pose, Step};
 
     #[tokio::test]
     async fn a_browser_gets_the_whole_page_and_a_clean_close() {
@@ -795,6 +803,7 @@ mod tests {
             ToClient::SetupTrouble { .. } => "setup_trouble",
             ToClient::Heard { .. } => "heard",
             ToClient::Welcome { .. } => "welcome",
+            ToClient::FirstTalk { .. } => "first_talk",
             ToClient::MindNew { .. } => "mind_new",
             ToClient::MindDownload { .. } => "mind_download",
             ToClient::MindReady { .. } => "mind_ready",
@@ -892,6 +901,7 @@ mod tests {
             ToClient::SetupTrouble { text: String::new(), retry_ms: None },
             ToClient::Heard { level: 0.0, microphone: String::new(), silent: false },
             ToClient::Welcome { name: None, keeps_speech: false },
+            ToClient::FirstTalk { state: FirstTalk::Ready, step: 0, steps: 4 },
             ToClient::MindNew { name: String::new(), file: String::new(), bytes: 0, using: String::new() },
             ToClient::MindDownload { file: String::new(), percent: 0 },
             ToClient::MindReady { file: String::new() },

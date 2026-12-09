@@ -363,6 +363,8 @@
   .news[data-state="ready"] .dot { background: var(--bone); box-shadow: 0 0 0 3px rgba(230, 220, 200, .2); }
   @media (prefers-reduced-motion: reduce) { .news .dot { animation: none; } }
   @media (max-width: 760px) { .news .what small { display: none; } }
+  /* The first conversation's sign: start it, leave it for later, carry on. */
+  body.setting-up #first-talk { display: none; }
   #mind-switch { right: 14px; width: 300px; }
   #mind-switch h3 { margin: 0 2px 4px; font: 600 16px/1.2 var(--disp); font-stretch: 116%; letter-spacing: -.02em; }
   #mind-switch .choices { display: grid; gap: 6px; margin-top: 12px; }
@@ -1400,6 +1402,8 @@
     <span class="mono setstatus" id="set-status" role="status" hidden></span>
     <div class="news glass" id="upd" role="status" hidden><i class="dot" aria-hidden="true"></i><span class="what" id="upd-what"></span>
       <button class="go" id="upd-go" type="button"></button><button class="shut" id="upd-shut" type="button" aria-label="Hide" hidden>×</button><i class="bar" id="upd-bar"></i></div>
+    <div class="news glass" id="first-talk" role="status" hidden><i class="dot" aria-hidden="true"></i><span class="what" id="ft-what"></span>
+      <button class="go" id="ft-go" type="button"></button><button class="shut" id="ft-shut" type="button" aria-label="Hide until Fren next starts" hidden>×</button></div>
     <div class="news glass" id="mnew" role="status" hidden><i class="dot" aria-hidden="true"></i><span class="what" id="mnew-what"></span>
       <button class="go" id="mnew-go" type="button"></button><i class="bar" id="mnew-bar"></i></div>
     <div class="tgroup glass">
@@ -3305,6 +3309,26 @@
     else if (update?.state === "ready") shell.invoke("restart_to_update").catch(() => {});
   });
   $("upd-shut").addEventListener("click", () => { updateShut = update.state + update.version; showUpdate(update); });
+
+  // The first conversation's sign (`first_talk`): × hides it until Fren next starts, or until it moves on.
+  let firstTalk = null, firstTalkShut = null;
+  function showFirstTalk(event) {
+    firstTalk = event;
+    const box = $("first-talk");
+    box.hidden = !event || event.state === "done" || firstTalkShut === event.state + event.step;
+    if (box.hidden) return;
+    const about = (event.steps === 4 ? ["your name", "your voice", "keeping speech", "the camera"] : ["your name", "keeping speech", "the camera"])[event.step] ?? "";
+    const [what, go] = {
+      ready: ["<b>Set up Fren</b><small>your name and voice · 2 min</small>", "Start"],
+      on: [`<b>Setting up</b><small>${event.step + 1} of ${event.steps} · ${about}</small>`, "Finish later"],
+      paused: [`<b>Setup paused</b><small>${event.steps - event.step} of ${event.steps} left</small>`, "Continue"],
+    }[event.state];
+    $("ft-what").innerHTML = what;
+    $("ft-go").textContent = go;
+    $("ft-shut").hidden = event.state === "on";
+  }
+  $("ft-go").addEventListener("click", () => send({ type: "first_talk", go: firstTalk?.state !== "on" }));
+  $("ft-shut").addEventListener("click", () => { firstTalkShut = firstTalk.state + firstTalk.step; showFirstTalk(firstTalk); });
   $("update-auto").addEventListener("click", () => {
     const on = $("update-auto").getAttribute("aria-checked") !== "true";
     shell.invoke("set_update_auto", { on }).then(showUpdate).catch(() => {});
@@ -3390,7 +3414,7 @@
   function show(event) {
     if (event.type === "said") welcomeClose();
     switch (event.type) {
-      case "hello": if (event.protocol !== PROTOCOL) location.reload(); break;
+      case "hello": if (event.protocol !== PROTOCOL) location.reload(); firstTalkShut = null; break;
       case "state": setState(event.state); break;
       case "show":
         if (event.kind === "plan" && docs.ticked === event.doc) {
@@ -3486,6 +3510,7 @@
       case "setup_trouble": setup.trouble = event; drawSetup(); break;
       case "heard": heardSetup(event); break;
       case "welcome": showWelcome(event); break;
+      case "first_talk": showFirstTalk(event); break;
       case "mind_new": case "mind_download": case "mind_ready": showMindNew(event); break;
       case "status":
         showMinds(event.mind, event.mind_files ?? []);

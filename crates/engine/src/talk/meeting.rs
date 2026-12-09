@@ -47,6 +47,27 @@ pub(super) fn offer_due(store: &Store) -> Result<bool> {
     Ok(store.setting(onboarding::PROGRESS)?.is_none() && store.counts()?.0 == 0)
 }
 
+/// The page's sign for the first conversation, as it now stands.
+pub(super) fn sign(store: &Store, screen: &Screen, running: Option<&FirstMeeting>, hears: bool) -> Result<()> {
+    screen.to_page(onboarding::sign(store.setting(onboarding::PROGRESS)?.as_deref(), running, hears));
+    Ok(())
+}
+
+/// Whether the first conversation takes these words: off script, they go to the Mind instead.
+pub(super) fn takes(running: Option<&FirstMeeting>, said: &str) -> bool {
+    running.is_some_and(|steps| !steps.off_script(said))
+}
+
+/// Left for later, by words off script or the page's Finish later: its progress is already kept.
+pub(super) fn set_aside(store: &Store, screen: &Screen, mut steps: FirstMeeting, hears: bool) -> Result<()> {
+    steps.set_aside();
+    screen.note(PAUSED);
+    sign(store, screen, Some(&steps), hears)
+}
+
+/// Noted when the first conversation is left for later without a word from Fren.
+const PAUSED: &str = "Setup paused. \"Set me up\" or Continue at the top carries on.";
+
 /// Says the first conversation's next line.
 pub(super) fn meet(parts: Parts<'_>, steps: &FirstMeeting) {
     say_line(parts, &steps.line(), false);

@@ -3,6 +3,7 @@
 //! decides what Fren says next and what that changes.
 
 use ukoo_core::contract::{CALL, NAME};
+use ukoo_protocol::{FirstTalk, ToClient};
 
 use crate::talk::chatty;
 
@@ -77,6 +78,21 @@ const SET_UP: &[&[&str]] = &[
 ];
 // Leaving it for later at any step. Not "later" alone, which skips a word or says no, nor anything with "stop", a try.
 const NOT_NOW: &[&[&str]] = &[&["not", "now"], &["another", "time"], &["some", "other", "time"]];
+
+// Saying they'd rather just talk leaves it for later too.
+const JUST_TALK: &[&[&str]] = &[&["just", "chat"], &["just", "talk"], &["just", "want", "to", "chat"], &["just", "want", "to", "talk"]];
+// How a question or a request to Fren starts, after "hey Fren" and the like.
+const OPENERS: &[&str] = &[
+    "what", "what's", "whats", "why", "how", "who", "who's", "where", "where's", "when", "which", "can", "could", "would", "will",
+    "should", "do", "does", "did", "is", "are", "tell", "show", "help", "let's", "lets", "play", "set", "remind", "look", "search", "find",
+    "open", "give", "explain", "please",
+];
+// Words pointing back at the line just asked, in a short question about it: "Why do you need that?"
+const POINTERS: &[&str] = &["that", "this", "mean", "means"];
+// Longest question that can still be about the line, in words.
+const ABOUT_THE_LINE: usize = 8;
+// Longer than this, words that don't answer the line are something else.
+const MOST_UNCLEAR: usize = 3;
 
 // Lines in the owner's voice the first conversation asks for, to make the print Fren knows it by.
 const VOICE_LINES: usize = 3;
@@ -330,6 +346,69 @@ impl FirstMeeting {
         Some(changes)
     }
 
+    /// Whether words are for something else: neither an answer to the line nor about it, as "What's the weather like?"
+    /// is. They leave the first conversation for later and go to the Mind, so it follows the person, not its script.
+    pub fn off_script(&self, said: &str) -> bool {
+        let words = chatty::words(said);
+        if self.paused || self.step == Step::Done || words.is_empty() || says_any(&words, NOT_NOW) {
+            return false;
+        }
+        if says_any(&words, JUST_TALK) {
+            return true;
+        }
+        if self.about_the_line(said, &words) {
+            return false;
+        }
+        let asks = asks_something(said, &words);
+        let long = words.iter().filter(|word| !FILLERS.contains(&word.as_str())).count() > MOST_UNCLEAR;
+        match &self.step {
+            // Anything said about their day is a line in their voice; only a question or a request isn't.
+            Step::Voice { .. } => asks && !skips(said),
+            Step::AskName { .. } => name_in(said).is_none() && (asks || long),
+            // "Why not?" is a yes, but a long question with "not" in it is a question.
+            Step::CheckName { .. } | Step::KeepSpeech { .. } | Step::Sight { .. } => {
+                let named = matches!(self.step, Step::CheckName { .. }) && name_in(said).is_some();
+                let answers = (confirms(said).is_some() && !(asks && long)) || named;
+                !answers && (asks || long)
+            }
+            Step::Done => false,
+        }
+    }
+
+    /// Whether a question is about the line just asked: what it means, said again, or short and pointing back at it.
+    fn about_the_line(&self, said: &str, words: &[String]) -> bool {
+        if asked(said).is_none() {
+            return false;
+        }
+        let topic: &[&str] = match &self.step {
+            Step::AskName { .. } | Step::CheckName { .. } => &["name", "call", "called"],
+            Step::Voice { .. } => &["voice", "print", "day", "sentence"],
+            Step::KeepSpeech { .. } => &["keep", "sound", "record", "recording", "recordings", "month", "speech", "voice", "computer"],
+            Step::Sight { .. } => &["camera", "look", "see", "photo", "picture", "sight"],
+            Step::Done => &[],
+        };
+        let points = words.iter().any(|word| POINTERS.contains(&word.as_str()) || topic.contains(&word.as_str()));
+        says_any(words, MEANING) || chatty::asks_to_repeat(said) || words.len() <= MOST_UNCLEAR || (words.len() <= ABOUT_THE_LINE && points)
+    }
+
+    /// Left for later by something said off script, or Finish later on the page: no line said, progress kept.
+    pub fn set_aside(&mut self) {
+        self.paused = true;
+    }
+
+    /// How many steps are behind it, of how many there are: the voice lines need a microphone.
+    fn position(&self) -> (u8, u8) {
+        let voice = u8::from(self.hears);
+        let at = match &self.step {
+            Step::AskName { .. } | Step::CheckName { .. } => 0,
+            Step::Voice { .. } => 1,
+            Step::KeepSpeech { .. } => 1 + voice,
+            Step::Sight { .. } => 2 + voice,
+            Step::Done => 3 + voice,
+        };
+        (at, 3 + voice)
+    }
+
     fn missed_name(&mut self, misses: u8) -> Step {
         if misses + 1 < MOST_MISSES {
             return Step::AskName { misses: misses + 1 };
@@ -400,6 +479,26 @@ fn asked(said: &str) -> Option<Asked> {
     }
     let question = said.trim_end().ends_with('?') || words.first().is_some_and(|first| QUESTION_WORDS.contains(&first.as_str()));
     question.then_some(Asked::Why)
+}
+
+/// Whether words ask a question or ask Fren for something: a question mark, or a first word like "what" or "tell".
+fn asks_something(said: &str, words: &[String]) -> bool {
+    let robot = NAME.to_lowercase();
+    let first = words.iter().find(|word| !FILLERS.contains(&word.as_str()) && **word != robot);
+    said.trim_end().ends_with('?') || first.is_some_and(|first| OPENERS.contains(&first.as_str()))
+}
+
+/// The page's sign for the first conversation: what's left of it, from the progress kept and the one running, if any.
+pub fn sign(progress: Option<&str>, running: Option<&FirstMeeting>, hears: bool) -> ToClient {
+    let (state, (step, steps)) = match (running, progress) {
+        (Some(steps), _) if !steps.paused && !steps.done() => (FirstTalk::On, steps.position()),
+        (_, None | Some("offered" | AFTER_SETUP)) => (FirstTalk::Ready, FirstMeeting::new(hears).position()),
+        (_, Some(progress)) => match FirstMeeting::resume(progress, hears) {
+            Some(steps) => (FirstTalk::Paused, steps.position()),
+            None => (FirstTalk::Done, FirstMeeting { step: Step::Done, ..FirstMeeting::new(hears) }.position()),
+        },
+    };
+    ToClient::FirstTalk { state, step, steps }
 }
 
 /// Whether words said during the voice lines move on: "skip", "later".
@@ -634,5 +733,80 @@ mod tests {
             assert_eq!(steps.progress(), "name", "no name typed: it asks");
             assert!(steps.line().ends_with("What should I call you?"));
         }
+    }
+
+    #[test]
+    fn follows_the_person_off_script() {
+        let at = |progress: &str| FirstMeeting::resume(progress, true).unwrap();
+        // (step, words, off script)
+        let cases = [
+            ("name", "What's the weather like in Nairobi?", true),
+            ("name", "Can you tell me a joke", true),
+            ("name", "I just want to chat.", true),
+            ("name", "I'd rather keep that to myself", true),
+            ("name", "Amara", false),
+            ("name", "My name is Amara.", false),
+            ("name", "Hi Fren, I'm Sam and you?", false),
+            ("name", "Why?", false),
+            ("name", "Why do you need my name?", false),
+            ("name", "What?", false),
+            ("name", "Not now.", false),
+            ("voice", "I went to the market and bought some tomatoes.", false),
+            ("voice", "Honestly it was a long day at work.", false),
+            ("voice", "What's the capital of Kenya?", true),
+            ("voice", "Tell me about the moon landing.", true),
+            ("voice", "Hey Fren, play some music", true),
+            ("voice", "Why?", false),
+            ("voice", "What do you mean?", false),
+            ("voice", "Skip it.", false),
+            ("speech", "Yes.", false),
+            ("speech", "Sure, why not.", false),
+            ("speech", "No thanks.", false),
+            ("speech", "Hmm.", false),
+            ("speech", "Why do you want to keep the sound?", false),
+            ("speech", "How does that work?", false),
+            ("speech", "Who won the football last night?", true),
+            ("speech", "Can you tell me if it'll rain tomorrow or not?", true),
+            ("speech", "I'm cooking dinner for my sister tonight", true),
+            ("sight", "Okay.", false),
+            ("sight", "What would you see?", false),
+            ("sight", "How do I make chapati?", true),
+            ("sight", "Let's just talk about football.", true),
+        ];
+        for (progress, said, off) in cases {
+            assert_eq!(at(progress).off_script(said), off, "{progress}: {said:?}");
+        }
+        let mut checking = FirstMeeting::new(true);
+        checking.heard("Amara");
+        assert!(!checking.off_script("No, it's Wanjiku."), "a correction answers it");
+        assert!(checking.off_script("What time is it in Lagos right now?"));
+    }
+
+    #[test]
+    fn set_aside_it_says_nothing_and_keeps_its_place() {
+        let mut meeting = FirstMeeting::resume("speech", true).unwrap();
+        meeting.set_aside();
+        assert!(meeting.paused() && !meeting.done());
+        assert_eq!(meeting.progress(), "speech");
+        assert!(!meeting.off_script("What's the weather like?"), "already set aside");
+    }
+
+    #[test]
+    fn the_sign_says_what_is_left() {
+        let sign_of = |progress, running: Option<&FirstMeeting>, hears| match sign(progress, running, hears) {
+            ToClient::FirstTalk { state, step, steps } => (state, step, steps),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(sign_of(None, None, true), (FirstTalk::Ready, 0, 4));
+        assert_eq!(sign_of(Some("offered"), None, false), (FirstTalk::Ready, 0, 3), "typed: no voice lines");
+        assert_eq!(sign_of(Some(AFTER_SETUP), None, true), (FirstTalk::Ready, 0, 4));
+        let running = FirstMeeting::resume("voice", true).unwrap();
+        assert_eq!(sign_of(Some("voice"), Some(&running), true), (FirstTalk::On, 1, 4));
+        assert_eq!(sign_of(Some("voice"), None, true), (FirstTalk::Paused, 1, 4));
+        assert_eq!(sign_of(Some("sight"), None, false), (FirstTalk::Paused, 2, 3));
+        let mut aside = FirstMeeting::resume("speech", true).unwrap();
+        aside.set_aside();
+        assert_eq!(sign_of(Some("speech"), Some(&aside), true), (FirstTalk::Paused, 2, 4));
+        assert_eq!(sign_of(Some("done"), None, true), (FirstTalk::Done, 4, 4));
     }
 }
