@@ -1,11 +1,12 @@
 fn main() {
-    // The page's calls of the app's own (src/uninstall.rs, src/memory.rs, src/update.rs), which capabilities/main.json lets
+    // The page's calls of the app's own (src/uninstall.rs, src/memory.rs, src/logs.rs, src/update.rs), which capabilities/main.json lets
     // Fren's page make.
     let manifest = tauri_build::AppManifest::new().commands(&[
         "uninstall",
         "forget_everything",
         "export_memory",
         "memory_done",
+        "export_logs",
         "update",
         "download_update",
         "restart_to_update",

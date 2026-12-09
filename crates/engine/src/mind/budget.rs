@@ -48,6 +48,20 @@ impl Budget {
     }
 }
 
+/// The `computer:` line at each start, so a log says which build and computer it came from; nothing that names either.
+pub fn computer_line(version: &str, os: &str, arch: &str, threads: Option<usize>, total: Option<u64>) -> String {
+    let threads = threads.map_or("? threads".to_string(), |n| format!("{n} threads"));
+    let memory = total.map_or("? GB".to_string(), |bytes| format!("{} GB", (bytes + (1 << 29)) >> 30));
+    let lean = if total.is_some_and(|total| Budget::for_memory(total).lean) { "on" } else { "off" };
+    format!("computer: Ukoo {version} · {os} {arch} · {threads} · {memory} · lean {lean}")
+}
+
+/// This computer's `computer:` line.
+pub fn computer_here() -> String {
+    let threads = std::thread::available_parallelism().ok().map(usize::from);
+    computer_line(env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, threads, total_memory())
+}
+
 /// The share of memory free now, in percent, as the system counts it; for the log.
 pub fn free_percent() -> Option<u32> {
     #[cfg(target_os = "macos")]
@@ -99,6 +113,17 @@ mod tests {
         let mac = Budget::for_memory(16 << 30);
         assert_eq!((mac.sight_unloads_after_a_look(), mac.hearing_threads(4)), (false, 4));
         assert!(!mac.mind_steps_aside_for_sight() && !mac.mind_reads_weights_from_the_file());
+    }
+
+    #[test]
+    fn the_computer_line_names_the_build_and_machine_and_nothing_more() {
+        let pc = computer_line("0.0.5", "windows", "x86_64", Some(12), Some(16 * (1 << 30) - (300 << 20)));
+        assert_eq!(pc, "computer: Ukoo 0.0.5 · windows x86_64 · 12 threads · 16 GB · lean off");
+        assert_eq!(
+            computer_line("0.0.5", "linux", "aarch64", None, None),
+            "computer: Ukoo 0.0.5 · linux aarch64 · ? threads · ? GB · lean off"
+        );
+        assert!(computer_line("0.0.5", "windows", "x86_64", Some(4), Some(8 << 30)).ends_with("8 GB · lean on"));
     }
 
     #[test]

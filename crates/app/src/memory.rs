@@ -59,7 +59,8 @@ pub async fn export_memory(app: AppHandle, webview: Webview, passphrase: String)
         return Err(why.into());
     }
     let documents = app.path().document_dir().map_err(|e| format!("There's no Documents folder to export to: {e}"))?;
-    let file = new_file(&documents, &Zoned::now().strftime("%Y-%m-%d").to_string(), |file| file.exists());
+    // fren-<date>.ukoo, as `ukoo memory export` names it.
+    let file = new_file(&documents, &format!("fren-{}", Zoned::now().strftime("%Y-%m-%d")), "ukoo", |file| file.exists());
     let exported = engine
         .clone()
         .while_stopped(engine.export(&file, &passphrase))
@@ -97,14 +98,14 @@ fn refused(passphrase: &str) -> Option<&'static str> {
     passphrase.contains(['\n', '\r']).then_some("A passphrase can't have a line break in it.")
 }
 
-/// fren-<date>.ukoo in `folder`, as `ukoo memory export` names it, or with -2, -3 and on when that's `taken`.
-fn new_file(folder: &Path, date: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
-    let mut file = folder.join(format!("fren-{date}.ukoo"));
+/// <stem>.<extension> in `folder`, or with -2, -3 and on when that's `taken`.
+pub(crate) fn new_file(folder: &Path, stem: &str, extension: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let mut file = folder.join(format!("{stem}.{extension}"));
     for n in 2.. {
         if !taken(&file) {
             break;
         }
-        file = folder.join(format!("fren-{date}-{n}.ukoo"));
+        file = folder.join(format!("{stem}-{n}.{extension}"));
     }
     file
 }
@@ -117,8 +118,8 @@ mod tests {
     fn an_export_never_takes_the_name_of_a_file_already_there() {
         let documents = Path::new("/Users/a/Documents");
         let taken = ["fren-2026-11-30.ukoo", "fren-2026-11-30-2.ukoo"].map(|name| documents.join(name));
-        assert_eq!(new_file(documents, "2026-11-30", |_| false), documents.join("fren-2026-11-30.ukoo"));
-        let third = new_file(documents, "2026-11-30", |file| taken.iter().any(|kept| kept == file));
+        assert_eq!(new_file(documents, "fren-2026-11-30", "ukoo", |_| false), documents.join("fren-2026-11-30.ukoo"));
+        let third = new_file(documents, "fren-2026-11-30", "ukoo", |file| taken.iter().any(|kept| kept == file));
         assert_eq!(third, documents.join("fren-2026-11-30-3.ukoo"));
     }
 

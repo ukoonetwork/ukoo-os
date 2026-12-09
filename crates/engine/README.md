@@ -36,7 +36,7 @@ UKOO_HOME=~/ukoo-second ./target/release/ukoo talk          # a Ukoo with a fold
 UKOO_TRACE=1 ./target/release/ukoo talk                     # also show speech that never became a turn, and why, and write a line a turn to ~/.ukoo/memory/evals/sessions
 ```
 
-Speech Fren hears but doesn't take as a turn gets a line on standard error, which the Ukoo app keeps in `~/.ukoo/logs`: when, the rule that dropped it, how long it lasted, how like a voice it knows, and how long Fren had been quiet, never the words. Falling asleep, waking and the microphone losing sound get a line too.
+Speech Fren hears but doesn't take as a turn gets a line on standard error, which the Ukoo app keeps in `~/.ukoo/logs`: when, the rule that dropped it, how long it lasted, how like a voice it knows, and how long Fren had been quiet, never the words. Falling asleep, waking and the microphone losing sound get a line too. Each start writes a `computer:` line: Ukoo's version, the system, the processor's threads and the memory, nothing that names the person or the computer. Settings → Export logs zips the folder into Downloads for someone to send, with the home folder's path written as `~`.
 
 It needs Ollama with UFren (`ufren:0.3-4b`) and `embeddinggemma`, `qwen3-vl:2b-instruct` for sight, and the voice models; `ukoo setup` gets them all. From the repository, `cargo install --path crates/engine` puts `ukoo` on your PATH.
 

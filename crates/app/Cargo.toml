@@ -30,3 +30,5 @@ tauri-plugin-updater = "2.14.1"
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-tungstenite = "0.30"
 ukoo-protocol = { path = "../protocol" }
+# Settings' Export logs; the engine's own version, already built.
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }

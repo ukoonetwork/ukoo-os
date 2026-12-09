@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Ukoo for Mac: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them. Everything
 //! Fren does stays in the engine; the page calls the app only to print, which macOS leaves to it, to uninstall Ukoo,
-//! which takes the app too, and to forget or export the memory, which needs Fren stopped.
+//! which takes the app too, to forget or export the memory, which needs Fren stopped, and to export the logs.
 //!
 //! `--page <address>` shows a Fren that's already running, `ukoo talk`'s, instead of starting one. `--home <folder>`
 //! keeps everything in `<folder>/.ukoo`, so a second Ukoo starts as a new person's would:
@@ -11,6 +11,7 @@
 mod client;
 mod engine;
 mod home;
+mod logs;
 mod memory;
 #[cfg(target_os = "macos")]
 mod place;
@@ -114,6 +115,7 @@ fn main() {
             memory::forget_everything,
             memory::export_memory,
             memory::memory_done,
+            logs::export_logs,
             update::update,
             update::download_update,
             update::restart_to_update,

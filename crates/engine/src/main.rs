@@ -119,6 +119,7 @@ async fn run(cli: Cli, launch: Instant) -> Result<()> {
     }
     let store = vault::open(&db)?;
     if matches!(cli.command, Command::Chat(_) | Command::Talk(_) | Command::Serve { .. }) {
+        eprintln!("{}", mind::budget::computer_here());
         let unsearchable = recall::ready(&store, &llama, &cli.embedder).await?;
         if unsearchable > 0 {
             eprintln!(

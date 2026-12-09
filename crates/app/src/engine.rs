@@ -445,7 +445,7 @@ fn place(carried: &Path, to: &Path) -> Result<bool> {
 }
 
 /// Where the logs go: beside the rest of Ukoo.
-fn logs_folder() -> PathBuf {
+pub(crate) fn logs_folder() -> PathBuf {
     crate::home::ukoo_folder().join("logs")
 }
 

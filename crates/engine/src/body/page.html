@@ -466,6 +466,10 @@
   .setv button:disabled { opacity: .45; }
   #uninstall-keep { margin-top: 14px; }
   .set .said { color: var(--text); }
+  .logs { margin: 22px 2px 0; font-size: 12px; color: var(--text2); }
+  .logs p { margin: 6px 0 0; }
+  .logs .pill { margin-left: 4px; padding: 3px 10px; font-size: 12px; }
+  .logs .said { color: var(--text); }
   .set .left { margin: 8px 0 0; padding-left: 18px; color: var(--text2); overflow-wrap: anywhere; }
   .setv button:focus-visible { outline: 1.5px solid rgba(230, 220, 200, .55); outline-offset: 2px; }
 
@@ -1784,6 +1788,11 @@
           <ul class="left" id="uninstall-left" hidden></ul>
           <div class="set-row" id="uninstall-done" hidden><button class="pill" id="uninstall-close" type="button">Done</button></div>
         </section>
+        <section class="logs" id="logs-set" aria-label="Export logs" hidden>
+          <p>Something not working? <button class="pill" id="logs-go" type="button">Export logs</button></p>
+          <p>Makes one zip of Ukoo's logs from the last week, for Ukoo support at hello@ukoo.network: how long replies took, what Fren didn't answer and why, errors, and this computer's memory and cores. Nothing anyone said is in it, and nothing is sent by itself.</p>
+          <p class="said" id="logs-said" aria-live="polite" hidden></p>
+        </section>
       </section>
     </div>
     <footer class="sfoot"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>Nothing here leaves this Mac.</footer>
@@ -2022,6 +2031,23 @@
   });
   // Done closes the window, which quits Ukoo, and the app goes once it has.
   $("uninstall-close").addEventListener("click", () => window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" }));
+
+  // Export logs: the app zips the logs folder into Downloads and shows the zip in the file manager.
+  $("logs-set").hidden = app !== "serve";
+  $("logs-go").addEventListener("click", async () => {
+    const said = $("logs-said");
+    $("logs-go").disabled = true;
+    said.hidden = false;
+    said.textContent = "Making the zip…";
+    try {
+      const made = await window.__TAURI_INTERNALS__.invoke("export_logs");
+      const megabytes = made.bytes < 1e6 ? "under 1 MB" : `${(made.bytes / 1e6).toFixed(1)} MB`;
+      said.textContent = `Saved ${made.name} in ${made.folder}, ${megabytes}. Email it to hello@ukoo.network with a line on what happened.`;
+    } catch (e) {
+      said.textContent = `The logs couldn't be exported: ${e}`;
+    }
+    $("logs-go").disabled = false;
+  });
 
   // The developer drawer: what the System panel showed, for the owner. ⌥-click "Ukoo", or press `.
   const devPanel = (open) => document.body.classList.toggle("dev-open", open);

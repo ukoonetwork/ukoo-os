@@ -5319,6 +5319,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "ukoo-protocol",
+ "zip 2.6.1",
 ]
 
 [[package]]
