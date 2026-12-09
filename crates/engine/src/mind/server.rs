@@ -131,6 +131,9 @@ impl Servers {
         }
         std::fs::create_dir_all(&self.run)?;
         std::fs::create_dir_all(&self.logs)?;
+        if cfg!(windows) {
+            runtime_beside(&self.program);
+        }
         let log_path = self.logs.join(format!("llama-{}.log", file_safe(name)));
         // A port is free when it's chosen, but another program can take it before the server does: once more then.
         let mut tries = 2;
@@ -193,6 +196,34 @@ async fn up(http: &reqwest::Client, base: &str, child: &mut Child) -> Result<()>
 
 fn free_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+}
+
+/// Microsoft's C++ runtime, which llama.cpp's Windows build loads but doesn't carry, copied from beside ukoo.exe (where
+/// the installer puts it) to beside the server: Windows looks there before System32, whose copy may be missing or old.
+fn runtime_beside(program: &Path) {
+    let engine = std::env::current_exe().ok();
+    let (Some(from), Some(to)) = (engine.as_deref().and_then(Path::parent), program.parent()) else { return };
+    if let Err(e) = copy_runtime(from, to) {
+        eprintln!("Couldn't put Microsoft's C++ runtime beside llama.cpp's server: {e:#}");
+    }
+}
+
+/// Copies the C++ runtime libraries in `from` to `to`, leaving those already the same: Windows won't let a library a
+/// running server loaded be overwritten.
+fn copy_runtime(from: &Path, to: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let source = entry?.path();
+        let Some(name) = source.file_name() else { continue };
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if !(lower.starts_with("msvcp140") || lower.starts_with("vcruntime140")) || !lower.ends_with(".dll") {
+            continue;
+        }
+        let target = to.join(name);
+        if std::fs::read(&target).ok() != Some(std::fs::read(&source)?) {
+            std::fs::copy(&source, &target).with_context(|| format!("copying {}", source.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// A name as part of a file name: Minds are named like "ufren:0.1-4b", and Windows takes no colon.
@@ -274,6 +305,32 @@ mod tests {
     fn names_make_file_names_anywhere() {
         assert_eq!(file_safe("ufren:0.1-4b"), "ufren-0.1-4b");
         assert_eq!(file_safe("ukoo/ufren:0.1-4b"), "ukoo-ufren-0.1-4b");
+    }
+
+    #[test]
+    fn only_the_cpp_runtime_goes_beside_the_server_and_a_same_copy_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("ukoo-runtime-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let (from, to) = (root.join("Ukoo"), root.join("llama"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        for name in ["msvcp140.dll", "VCRUNTIME140_1.dll", "vcruntime140.dll", "onnxruntime.dll", "ukoo.exe"] {
+            std::fs::write(from.join(name), "new").unwrap();
+        }
+        // A copy already the same, whose time shows whether it was written again, and an old one.
+        std::fs::write(to.join("msvcp140.dll"), "new").unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(to.join("msvcp140.dll")).unwrap().set_modified(then).unwrap();
+        std::fs::write(to.join("vcruntime140.dll"), "old").unwrap();
+
+        copy_runtime(&from, &to).unwrap();
+
+        let read = |name: &str| std::fs::read_to_string(to.join(name)).ok();
+        assert_eq!(read("VCRUNTIME140_1.dll").as_deref(), Some("new"));
+        assert_eq!(read("vcruntime140.dll").as_deref(), Some("new"), "an old copy is replaced");
+        assert_eq!(std::fs::metadata(to.join("msvcp140.dll")).unwrap().modified().unwrap(), then, "the same copy isn't written");
+        assert_eq!((read("onnxruntime.dll"), read("ukoo.exe")), (None, None), "nothing but the runtime goes");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

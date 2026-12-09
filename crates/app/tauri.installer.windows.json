@@ -9,7 +9,8 @@
       "../../NOTICES.md": "NOTICES.md",
       "../../windows-parts/vcruntime140.dll": "vcruntime140.dll",
       "../../windows-parts/vcruntime140_1.dll": "vcruntime140_1.dll",
-      "../../windows-parts/msvcp140.dll": "msvcp140.dll"
+      "../../windows-parts/msvcp140.dll": "msvcp140.dll",
+      "../../windows-parts/msvcp140_1.dll": "msvcp140_1.dll"
     }
   }
 }

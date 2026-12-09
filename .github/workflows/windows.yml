@@ -101,7 +101,12 @@ jobs:
           cp "$RUNNER_TEMP"/sherpa/lib/{sherpa-onnx-c-api,onnxruntime,onnxruntime_providers_shared}.dll windows-parts/
           gh release download windows-parts --pattern any-voice.onnx --dir windows-parts
           echo "d8cb31d07a96c64b2caf65fb516ff0be220bf8d633d2fb6ceb60c50f8a0db212  windows-parts/any-voice.onnx" | sha256sum -c
-          for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll; do cp "/c/Windows/System32/$dll" windows-parts/; done
+          # The C++ runtime Visual Studio ships for apps to carry, as new as the compiler that built the engine.
+          vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' \
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')
+          crt=$(ls -d "$(cygpath -u "$vs")"/VC/Redist/MSVC/14.*/x64/Microsoft.VC*.CRT | sort -V | tail -1)
+          echo "Microsoft's C++ runtime from $crt"
+          for dll in vcruntime140 vcruntime140_1 msvcp140 msvcp140_1; do cp "$crt/$dll.dll" windows-parts/; done
           ls -la windows-parts
 
       - name: The engine
@@ -120,6 +125,23 @@ jobs:
           release=()
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then release=(--config tauri.release.json); fi
           cargo tauri build --bundles nsis --config tauri.installer.windows.json "${release[@]}"
+
+      # GitHub's machines have Microsoft's C++ runtime, a fresh PC doesn't: only this notices a runtime library left out.
+      - name: Every runtime library a packed program loads is packed
+        run: |
+          $installer = Get-Content crates/app/tauri.installer.windows.json -Raw | ConvertFrom-Json
+          $resources = $installer.bundle.resources.PSObject.Properties
+          $packed = @($resources.Value) + 'ukoo-app.exe'
+          $programs = @($resources.Name | ForEach-Object { Join-Path crates/app $_ }) + 'target/release/ukoo-app.exe' |
+            Where-Object { $_ -match '\.(exe|dll)$' }
+          $missing = foreach ($program in $programs) {
+            $loads = llvm-objdump -p $program | Select-String -CaseSensitive '^\s*DLL Name: (\S+)' |
+              ForEach-Object { $_.Matches[0].Groups[1].Value }
+            if ($LASTEXITCODE -or -not $loads) { throw "couldn't read which libraries $program loads" }
+            $loads | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vccorlib|vcomp)\d' -and $packed -notcontains $_ } |
+              ForEach-Object { "$program loads $_, which the installer doesn't pack" }
+          }
+          if ($missing) { $missing | ForEach-Object { "::error::$_" }; exit 1 }
 
       - uses: actions/cache/save@v4
         if: always()
