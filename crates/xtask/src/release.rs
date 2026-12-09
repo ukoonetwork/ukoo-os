@@ -22,8 +22,6 @@ const MAC_DISK: &str = "Ukoo-mac.dmg";
 const MAC_UPDATE: &str = "Ukoo-mac.app.tar.gz";
 const WINDOWS: &str = "Ukoo-windows-setup.exe";
 const LATEST: &str = "latest.json";
-/// Where installs from before v0.0.4 look for updates: each release puts its latest.json there too, pointing here.
-const FORWARD: &str = "ukoonetwork/ukoo-releases";
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 pub fn release(tag: Option<String>) -> Result<(), String> {
@@ -68,14 +66,9 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
         draft.arg(out.join(name));
     }
     run(&mut draft)?;
-    let forward_notes = format!("Ukoo {tag} is released on https://github.com/{repo}/releases/tag/{tag}.");
-    run(Command::new("gh")
-        .args(["release", "create", &tag, "--repo", FORWARD, "--draft", "--title", &tag, "--notes", &forward_notes])
-        .arg(out.join(LATEST)))?;
     println!("\nA draft of {tag} is on https://github.com/{repo}/releases, its files in {}.", out.display());
-    println!("Install {MAC_DISK} on a new macOS account and {WINDOWS} on Windows, then publish it, and its forward for older installs:");
+    println!("Install {MAC_DISK} on a new macOS account and {WINDOWS} on Windows, then publish it:");
     println!("  gh release edit {tag} --repo {repo} --draft=false");
-    println!("  gh release edit {tag} --repo {FORWARD} --draft=false");
     Ok(())
 }
 
