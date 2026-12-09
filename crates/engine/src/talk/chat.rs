@@ -40,6 +40,7 @@ use crate::talk::aloud::{self, Opened, Reader, Riding, Source, Unread};
 use crate::talk::chatty;
 use crate::talk::coach::{Room, Table};
 use crate::talk::docs;
+use crate::talk::dropped;
 use crate::talk::library::{self, Choosing, Desk};
 use crate::talk::lookup;
 use crate::talk::meeting::{HOW, after_setup, meet, offer_due, remember_answer, set_up, settle, welcome};
@@ -608,10 +609,11 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                     screen.clear_prompt();
                     shown = true;
                     if let Some(ears) = &ears {
-                        let dropped = ears.dropped.load(Ordering::SeqCst);
-                        if dropped > dropped_shown {
-                            screen.note(&format!("The microphone lost sound {} times: the Mac is too busy, so words can go missing.", dropped - dropped_shown));
-                            dropped_shown = dropped;
+                        let lost = ears.dropped.load(Ordering::SeqCst);
+                        if lost > dropped_shown {
+                            eprintln!("{}", dropped::lost_sound(&Zoned::now(), lost - dropped_shown));
+                            screen.note(&format!("The microphone lost sound {} times: the Mac is too busy, so words can go missing.", lost - dropped_shown));
+                            dropped_shown = lost;
                         }
                     }
                     if let Some(mouth) = &mouth {
@@ -739,6 +741,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         }
                     }
                     Action::Note(text) => screen.note(&text),
+                    Action::Log(line) => eprintln!("{line}"),
                     Action::Woke => {
                         woke(&ears, &mouth, &screen);
                         if std::mem::take(&mut offer) {
@@ -1043,6 +1046,7 @@ fn woke(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen) {
     if let Some(mouth) = mouth {
         mouth.beep();
     }
+    eprintln!("{}", dropped::awake(&Zoned::now()));
     screen.note("Listening. Say \"go to sleep\" when you're done.");
 }
 
@@ -1069,13 +1073,14 @@ fn unheard(ears: &Option<Ears>) -> &'static str {
 }
 
 /// The ears close, with a soft tone: from here nothing said is transcribed or kept.
-fn slept(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: &str) {
+fn slept(ears: &Option<Ears>, mouth: &Option<Arc<Mouth>>, screen: &Screen, why: &'static str) {
     if let Some(ears) = ears {
         ears.awake.store(false, Ordering::SeqCst);
     }
     if let Some(mouth) = mouth {
         mouth.soft_tone();
     }
+    eprintln!("{}", dropped::asleep(&Zoned::now(), why));
     screen.note(&format!("{why} {}", unheard(ears)));
 }
 

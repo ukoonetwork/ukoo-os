@@ -21,6 +21,11 @@ fn note(text: &str) -> Action {
     Action::Note(text.to_string())
 }
 
+/// The log's line for words `spoken` by day, in a voice this like one it knows, dropped for `why`.
+fn logged(why: &'static str, voice: Option<f32>, quiet: u64) -> Action {
+    Action::Log(Dropped { why, lasted: secs(2), voice, quiet: Some(secs(quiet)) }.line(&after(Instant::now(), 0, true).wall))
+}
+
 #[test]
 fn its_name_wakes_it_and_opens_the_window() {
     let start = Instant::now();
@@ -434,9 +439,9 @@ fn uh_or_hmm_alone_is_no_turn_and_the_next_line_is() {
     let start = Instant::now();
     let mut turns = awake(start);
     // a lone "Uh" got a ramble made of old memories, three times in four minutes.
-    let thinking = [note("Only a thinking sound: still listening.")];
-    assert_eq!(turns.step(heard("Uh", 5), &after(start, 10, true)), thinking);
-    assert_eq!(turns.step(heard("Hmm.", 7), &after(start, 12, true)), thinking);
+    let thinking = |quiet| [note("Only a thinking sound: still listening."), logged("only a thinking sound", None, quiet)];
+    assert_eq!(turns.step(heard("Uh", 5), &after(start, 10, true)), thinking(5));
+    assert_eq!(turns.step(heard("Hmm.", 7), &after(start, 12, true)), thinking(7));
     assert!(taken(&turns.step(heard("What's a good name for a goat?", 9), &after(start, 14, true))));
     assert!(taken(&turns.step(heard("Uh, Fren?", 3), &after(start, 20, true))), "with its name");
 }
@@ -448,7 +453,11 @@ fn after_a_quiet_spell_only_its_name_or_a_reply_is_a_turn() {
     turns.addressed_only = true;
     turns.beat = Some(Beat::after(start, false, None, 0));
     let dropped = turns.step(heard("Did you see the match last night?", 40), &after(start, 40, true));
-    assert!(matches!(&dropped[..], [Action::Note(text)] if text.starts_with("Heard someone") && text.contains("dropped")), "{dropped:?}");
+    assert!(
+        matches!(&dropped[..], [Action::Note(text), _] if text.starts_with("Heard someone") && text.contains("dropped")),
+        "{dropped:?}"
+    );
+    assert_eq!(dropped.last(), Some(&logged("not a reply or its name, after a quiet spell", None, 40)));
     assert!(turns.beat.is_none(), "talk in the room isn't a quiet spell to fill");
     let its_turn = Some(Action::TakeTurn { started: None, chatty: false, by: None });
     let named = turns.step(heard("Hey Fren, did you see the match?", 40), &after(start, 45, true));
@@ -459,7 +468,8 @@ fn after_a_quiet_spell_only_its_name_or_a_reply_is_a_turn() {
     assert_eq!(reply.last(), its_turn.as_ref(), "begun as Fren finished: a reply to it");
     turns.addressed_only = true;
     let own = heard_as("So that's the plan.", 40, true);
-    assert_eq!(turns.step(own, &after(start, 55, true)), [], "its own voice, heard back, is nobody's turn");
+    let own = turns.step(own, &after(start, 55, true));
+    assert_eq!(own, [logged("its own words, heard back", None, 40)], "its own voice, heard back, is nobody's turn");
 }
 
 #[test]
@@ -471,7 +481,8 @@ fn someone_who_called_it_is_heard_for_thirty_seconds() {
     let guest = turns.step(heard("Can you hear me?", 60), &after(start, 120, true));
     assert_eq!(guest.last(), Some(&Action::TakeTurn { started: None, chatty: true, by: None }), "the first voice after its name");
     let later = turns.step(heard("Can you hear me?", 60), &after(start, 140, true));
-    assert!(matches!(&later[..], [Action::Note(_)]), "40 s after the call: {later:?}");
+    assert!(matches!(&later[..], [Action::Note(_), _]), "40 s after the call: {later:?}");
+    assert_eq!(later.last(), Some(&logged("not a reply or its name, in chatty mode", None, 60)));
 }
 
 #[test]
@@ -505,9 +516,11 @@ fn words_it_could_not_make_out_need_its_name_and_so_do_short_lines_after_them() 
     let lyrics = "I'm on a kunkunchi nakoho tunchi. I got some fine riches I can";
     let rapped = Words { voice: Some(owner.clone()), doubted: 6, ..spoken(lyrics, 133) };
     let dropped = turns.step(Event::Heard(rapped), &after(start, 140, true));
-    assert_eq!(dropped, [note("Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.")]);
+    let unclear = note("Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.");
+    assert_eq!(dropped, [unclear, logged("couldn't make out most of it", Some(1.0), 133)]);
     let next = turns.step(heard("I don't know what I would do.", 135), &after(start, 142, true));
-    assert!(matches!(&next[..], [Action::Note(text)] if text.contains("with other voices near")), "too short to tell whose: {next:?}");
+    assert!(matches!(&next[..], [Action::Note(text), _] if text.contains("with other voices near")), "too short to tell whose: {next:?}");
+    assert_eq!(next.last(), Some(&logged("too short to tell whose, with other voices near", None, 135)));
     assert!(taken(&turns.step(heard_in("You're supposed to ignore that.", 137, &owner), &after(start, 144, true))), "a line it made out");
     let answer = Words { voice: Some(owner.clone()), doubted: 3, ..spoken("For Ukuneto Pasha one.", 4) };
     assert!(taken(&turns.step(Event::Heard(answer), &after(start, 150, true))), "an answer to its line, names and all");
@@ -546,13 +559,16 @@ fn answering_only_its_owner_drops_every_other_voice_it_can_tell() {
     turns.step(Event::Called, &after(start, 0, true));
     assert!(taken(&turns.step(heard_in("What's a good name for a goat?", 40, &owner), &after(start, 5, true))), "its owner");
     let dropped = turns.step(heard_in("Hey Fren, what's the time?", 3, &guest), &after(start, 10, true));
-    assert_eq!(dropped, [note("Only answering you: dropped a voice that isn't yours.")], "its name in another voice");
+    let not_yours =
+        [note("Only answering you: dropped a voice that isn't yours."), logged("only answering you: not your voice", Some(0.0), 3)];
+    assert_eq!(dropped, not_yours, "its name in another voice");
     assert!(!taken(&turns.step(heard_in("Fren, meet my friend Sam.", 3, &guest), &after(start, 20, true))));
     let met = turns.step(heard_in("Fren, meet my friend Sam.", 3, &owner), &after(start, 30, true));
     assert!(taken(&met) && !met.iter().any(|action| matches!(action, Action::Note(text) if text.starts_with("Listening to every voice"))));
     assert!(!taken(&turns.step(heard_in("Hi, I'm Sam.", 3, &guest), &after(start, 35, true))), "an introduction lets nobody in");
     let short = turns.step(heard("How are you?", 10), &after(start, 40, true));
-    assert_eq!(short, [note("Only answering you: too short to tell it was you, dropped. Say a little more, or type.")]);
+    let too_short = note("Only answering you: too short to tell it was you, dropped. Say a little more, or type.");
+    assert_eq!(short, [too_short, logged("only answering you: too short to tell it was you", None, 10)]);
     turns.answer_only_me(false);
     assert!(taken(&turns.step(heard_in("Hey Fren, what's the time?", 3, &guest), &after(start, 50, true))), "switched off");
     let mut unknown = Turns::new(true, None, Voices::default(), 0, start);
@@ -742,7 +758,8 @@ fn talk_that_asks_nothing_during_a_reading_gets_no_reply_and_the_reading_goes_on
     let mut turns = reading(start);
     // said to someone in the room during a lesson, and answered "I'm here, and I'm listening."
     let aside = turns.step(heard("They are your drivers.", 0), &after(start, 30, true));
-    assert_eq!(aside, [Action::PauseReading, note("Not asked of Fren during the reading, so no reply: \"They are your drivers.\"")]);
+    let room = note("Not asked of Fren during the reading, so no reply: \"They are your drivers.\"");
+    assert_eq!(aside, [Action::PauseReading, room, logged("during the reading, not asked of Fren", None, 0)]);
     assert!(!turns.reading_aloud());
     let more = turns.step(heard("So by dragging it it's not breaking.", 0), &after(start, 33, true));
     assert!(!more.iter().any(|action| matches!(action, Action::TakeTurn { .. })), "more of the same, no reply: {more:?}");
@@ -925,10 +942,36 @@ fn sleep_and_a_new_conversation_end_being_talked_over() {
 }
 
 #[test]
+fn the_log_says_why_words_were_dropped_and_never_the_words() {
+    let start = Instant::now();
+    let said = "The blue kettle sits by the window.";
+    let (owner, guest) = (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]);
+    let mut turns = Turns::new(true, None, Voices::new(Some(owner.clone())), 0, start);
+    turns.step(Event::Called, &after(start, 0, true));
+    turns.chatty = Some(Chatty::new(None));
+    let mut logs = Vec::new();
+    let mut log = |actions: Vec<Action>| logs.extend(actions.into_iter().filter(|action| matches!(action, Action::Log(_))));
+    log(turns.step(heard_in(said, 60, &owner), &after(start, 100, true)));
+    log(turns.step(heard_in(said, 60, &guest), &after(start, 110, true)));
+    log(turns.step(heard_as(said, 60, true), &after(start, 120, true)));
+    turns.answer_only_me(true);
+    log(turns.step(heard_in(said, 3, &guest), &after(start, 130, true)));
+    log(Turns::new(true, None, Voices::default(), 0, start).step(heard(said, 5), &after(start, 1, true)));
+    let lines = [
+        "dropped: 12:00:00 · not a reply or its name, in chatty mode · 2.0 s · voice 1.00 · Fren quiet 60 s",
+        "dropped: 12:00:00 · a voice it doesn't know · 2.0 s · voice 0.00 · Fren quiet 60 s",
+        "dropped: 12:00:00 · its own words, heard back · 2.0 s · Fren quiet 60 s",
+        "dropped: 12:00:00 · only answering you: not your voice · 2.0 s · voice 0.00 · Fren quiet 3 s",
+        "dropped: 12:00:00 · asleep · 2.0 s · Fren quiet 5 s",
+    ];
+    assert_eq!(logs, lines.map(|line| Action::Log(line.to_string())));
+}
+
+#[test]
 fn words_on_their_way_as_it_falls_asleep_are_no_turn() {
     let start = Instant::now();
     let asleep = Turns::new(true, None, Voices::default(), 0, start).step(heard("What's the time?", 5), &after(start, 1, true));
-    assert_eq!(asleep, [note("Asleep, so not a turn: \"What's the time?\"")]);
+    assert_eq!(asleep, [note("Asleep, so not a turn: \"What's the time?\""), logged("asleep", None, 5)]);
 }
 
 #[test]
@@ -1076,7 +1119,8 @@ fn at_a_pages_end_talk_that_answers_neither_way_gets_no_reply_and_the_question_w
     let mut turns = at_a_pages_end(start);
     // "So" got "I'm not sure what you mean by 'so'", and the "Sure." after it was no answer any more.
     let so = turns.step(heard("So", 0), &after(start, 44, true));
-    assert_eq!(so, [Action::GiveWay, note("No answer to going on, so no reply: \"So\"")]);
+    let no_answer = logged("a few words at a page's end, no answer to going on", None, 0);
+    assert_eq!(so, [Action::GiveWay, note("No answer to going on, so no reply: \"So\""), no_answer]);
     let sure = turns.step(heard("Sure.", 2), &after(start, 47, true));
     assert!(sure.ends_with(&[Action::Echo, Action::Fetch(Source::Book(leaf(26, Some(1), Mode::Teach)))]), "{sure:?}");
 }
@@ -1103,16 +1147,19 @@ fn at_a_pages_end_a_no_or_a_question_still_gets_its_turn() {
 fn partway_through_a_page_a_yes_said_in_a_lesson_gets_no_reply() {
     // said after part 3 of page 25's 6, and answered "I remember that…".
     let yep = "Yep, I see him.";
-    let aside = [Action::PauseReading, note("Not asked of Fren during the reading, so no reply: \"Yep, I see him.\"")];
+    let aside = |quiet| {
+        let room = note("Not asked of Fren during the reading, so no reply: \"Yep, I see him.\"");
+        [Action::PauseReading, room, logged("during the reading, not asked of Fren", None, quiet)]
+    };
     let start = Instant::now();
     let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6, false);
-    assert_eq!(turns.step(heard(yep, 0), &after(start, 20, true)), aside, "while it's said");
+    assert_eq!(turns.step(heard(yep, 0), &after(start, 20, true)), aside(0), "while it's said");
     let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6, false);
     let over = Event::Heard(Words { over: true, ..spoken(yep, 0) });
-    assert_eq!(turns.step(over, &after(start, 20, true)), aside, "said over it");
+    assert_eq!(turns.step(over, &after(start, 20, true)), aside(0), "said over it");
     let mut turns = in_a_book(start, leaf(25, Some(3), Mode::Teach), 6, false);
     assert_eq!(turns.step(Event::ReadDone, &after(start, 20, true)), [Action::Fetch(Source::Book(leaf(25, Some(4), Mode::Teach)))]);
-    assert_eq!(turns.step(heard(yep, 1), &after(start, 21, true)), aside, "while the next part is fetched");
+    assert_eq!(turns.step(heard(yep, 1), &after(start, 21, true)), aside(1), "while the next part is fetched");
 }
 
 #[test]
@@ -1215,7 +1262,8 @@ fn with_no_answer_the_reading_waits_at_the_next_page_and_fren_sleeps() {
     assert!(!turns.awake() && turns.awaiting().is_none() && !turns.reading_aloud());
     assert_eq!(turns.step(check(60), &after(start, late + 61, false)), [], "said once");
     let night = turns.step(heard("Yeah.", 3), &after(start, late + 600, false));
-    assert_eq!(night, [note("Asleep, so not a turn: \"Yeah.\"")], "a sound in the night can't answer for them");
+    let asleep = Action::Log("dropped: 02:00:00 · asleep · 2.0 s · Fren quiet 3 s".into());
+    assert_eq!(night, [note("Asleep, so not a turn: \"Yeah.\""), asleep], "a sound in the night can't answer for them");
     // In the morning, its name, then going on.
     assert_eq!(turns.step(Event::Called, &after(start, 30_000, true)), [Action::Woke]);
     let on = turns.step(line("Carry on."), &after(start, 30_005, true));

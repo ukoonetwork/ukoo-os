@@ -12,6 +12,7 @@ mod company;
 #[cfg(test)]
 mod corrected;
 mod docs;
+pub(crate) mod dropped;
 #[cfg(test)]
 mod examples;
 #[cfg(test)]

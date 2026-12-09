@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, mpsc as sync_mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use jiff::Zoned;
 use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 use tokio::sync::{mpsc, oneshot};
 
@@ -19,6 +20,7 @@ use crate::audio::room::RoomSound;
 use crate::audio::turn::Turn;
 use crate::body::rover::Brake;
 use crate::talk::chatty;
+use crate::talk::dropped::Dropped;
 // The WAV format lives in wav.rs; the code that hears still names it from here.
 #[cfg(test)]
 pub(crate) use crate::audio::wav::{read_wav, wav};
@@ -464,10 +466,12 @@ impl Ears {
                     }
                 };
                 let seconds = samples.len() as f64 / f64::from(RATE);
+                let logged = |why, lasted| eprintln!("{}", Dropped { why, lasted, voice: None, quiet: None }.line(&Zoned::now()));
                 if echo_only(over) {
                     not_a_turn();
                     unshown();
                     trace(format!("{seconds:.1} s over Fren, too little of it loud: ignored"));
+                    logged("said over Fren, too briefly loud: taken for its echo", Duration::from_secs_f64(seconds));
                     continue;
                 }
                 let (over, start) = (over.is_some(), Instant::now());
@@ -484,6 +488,7 @@ impl Ears {
                         not_a_turn();
                         unshown();
                         trace(format!("{seconds:.1} s of sound, no words from Parakeet: ignored"));
+                        logged("sound with no words", Duration::from_secs_f64(seconds));
                     }
                     Ok(Transcript { text, unsure }) => {
                         let began = ended.checked_sub(Duration::from_secs_f64(seconds)).unwrap_or(ended);
@@ -498,12 +503,13 @@ impl Ears {
                             None => (text, over, began, samples, unsure),
                         };
                         let strict = strict.load(Ordering::SeqCst);
-                        if over && !takes_the_turn(&text, &mouth.saying(), mouth.busy(), strict) {
+                        if let Some(why) = over.then(|| not_the_turn(&text, &mouth.saying(), mouth.busy(), strict)).flatten() {
                             not_a_turn();
                             if live.lock().unwrap().ended() {
                                 heard_in.send(Heard::Hearing(String::new())).ok();
                             }
                             trace(format!("over Fren, not a turn (strict {strict}): \"{text}\""));
+                            logged(why, ended - began);
                             // What's left of Fren's own voice isn't someone talking over it.
                             if strict && wants_the_turn(&text, &mouth.saying()) {
                                 heard_in.send(Heard::Over).ok();
@@ -543,6 +549,11 @@ impl Ears {
                     Err(e) => {
                         not_a_turn();
                         unshown();
+                        let why = "couldn't make words of the sound";
+                        eprintln!(
+                            "{} · {e:#}",
+                            Dropped { why, lasted: Duration::from_secs_f64(seconds), voice: None, quiet: None }.line(&Zoned::now())
+                        );
                         heard_in.send(Heard::Failed(format!("{e:#}"))).ok();
                     }
                 }
@@ -792,16 +803,16 @@ fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(String::from).collect()
 }
 
-/// Whether words heard over Fren stop it. In strict mode a TV shouldn't, so they have to be meant for it. Once it
-/// has finished there's nothing to stop, and they're judged like anything else it hears.
-fn takes_the_turn(text: &str, saying: &str, busy: bool, strict: bool) -> bool {
+/// Why words heard over Fren don't stop it, if they don't. In strict mode a TV shouldn't, so they have to be meant for
+/// it. Once it has finished there's nothing to stop, and they're judged like anything else it hears.
+fn not_the_turn(text: &str, saying: &str, busy: bool, strict: bool) -> Option<&'static str> {
     if !busy {
-        return true;
+        return None;
     }
     if strict && !(chatty::calls_it(text) || chatty::says_stop(text) || asks_for_quiet(text)) {
-        return false;
+        return Some("said over Fren in chatty mode, without its name");
     }
-    wants_the_turn(text, saying)
+    (!wants_the_turn(text, saying)).then_some("said over Fren: only listening sounds or its own words")
 }
 
 /// Whether words heard over Fren want the turn: not just listening, and not what's left of Fren's own voice
@@ -987,13 +998,14 @@ mod tests {
     #[test]
     fn with_open_ears_only_words_for_it_stop_it() {
         let saying = "The red tent is on your left.";
-        assert!(takes_the_turn("Pass me the salt please.", saying, true, false));
-        assert!(!takes_the_turn("Pass me the salt please.", saying, true, true));
-        assert!(takes_the_turn("Pass me the salt please.", saying, false, true));
-        assert!(takes_the_turn("Fren, what time is it?", saying, true, true));
-        assert!(takes_the_turn("Stop!", saying, true, true));
-        assert!(takes_the_turn("Go to sleep.", saying, true, true));
-        assert!(!takes_the_turn("Mind your business.", saying, true, true));
+        assert_eq!(not_the_turn("Pass me the salt please.", saying, true, false), None);
+        let without_its_name = Some("said over Fren in chatty mode, without its name");
+        assert_eq!(not_the_turn("Pass me the salt please.", saying, true, true), without_its_name);
+        assert_eq!(not_the_turn("Pass me the salt please.", saying, false, true), None);
+        assert_eq!(not_the_turn("Fren, what time is it?", saying, true, true), None);
+        assert_eq!(not_the_turn("Stop!", saying, true, true), None);
+        assert_eq!(not_the_turn("Go to sleep.", saying, true, true), None);
+        assert_eq!(not_the_turn("Mind your business.", saying, true, true), without_its_name);
     }
 
     #[test]
@@ -1287,7 +1299,8 @@ mod tests {
         assert!(echo_only(Some(Duration::from_millis(120))), "talking, Fren takes a stop this brief for its own voice");
         assert!(!echo_only(Some(ENOUGH)));
         assert!(!echo_only(None), "not said over Fren");
-        assert!(!takes_the_turn("Stop, five.", "four, five, six", true, false), "half of it is Fren's own words");
+        let own = not_the_turn("Stop, five.", "four, five, six", true, false);
+        assert_eq!(own, Some("said over Fren: only listening sounds or its own words"), "half of it is Fren's own words");
     }
 
     #[test]

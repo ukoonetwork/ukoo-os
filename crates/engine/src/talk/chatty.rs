@@ -511,34 +511,50 @@ pub struct Floor {
     pub everyone: bool,
 }
 
-/// Whether Fren takes `piece` as a turn. Only thinking sounds never do, even straight after a call, which then waits for
-/// the line after them. Otherwise its name always counts, and a piece it couldn't make out counts only as an answer to it
-/// or said over it. Unless every voice counts, a voice it doesn't know never does otherwise, and while one is near, a
-/// piece too short to tell whose it is counts only if said over Fren.
-pub fn is_for_it(piece: &Piece, floor: &Floor) -> bool {
+/// Why a piece of speech isn't for Fren.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NotForIt {
+    /// Only sounds made while thinking.
+    Thinking,
+    /// Words it couldn't make out, neither an answer to it nor said over it.
+    Unclear,
+    /// A voice it doesn't know.
+    Stranger,
+    /// Too short to tell whose, with a voice it doesn't know near, and not said over Fren.
+    ShortNearOthers,
+    /// Neither a reply to Fren nor said over it, while only those and its name count.
+    NotAReply,
+}
+
+/// Why Fren doesn't take `piece` as a turn, if it doesn't. Only thinking sounds never count, even straight after a call,
+/// which then waits for the line after them. Otherwise its name always counts, and a piece it couldn't make out counts
+/// only as an answer to it or said over it. Unless every voice counts, a voice it doesn't know never does otherwise, and
+/// while one is near, a piece too short to tell whose it is counts only if said over Fren.
+pub fn not_for_it(piece: &Piece, floor: &Floor) -> Option<NotForIt> {
     // Answered, a lone "Uh" got a ramble made of old memories and made-up plans. Words with its name in
     // them are more than thinking, so here only a call before them is passed over.
     if piece.thinking {
-        return false;
+        return Some(NotForIt::Thinking);
     }
     if !piece.own_voice && piece.calls_it {
-        return true;
+        return None;
     }
     let reply = !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet);
     // Out of the blue, words it can't make out are likelier a song or talk to someone else than words for Fren.
     if piece.unclear && !(reply || piece.over || floor.awaited) {
-        return false;
+        return Some(NotForIt::Unclear);
     }
     if !floor.everyone {
         if piece.whose == Whose::Stranger {
-            return false;
+            return Some(NotForIt::Stranger);
         }
         // A talk playing on starts its short pieces soon after Fren's line too, so answering quickly proves nothing.
         if floor.strangers && piece.whose == Whose::Unsure {
-            return !piece.own_voice && piece.over;
+            return (piece.own_voice || !piece.over).then_some(NotForIt::ShortNearOthers);
         }
     }
-    floor.open || (!piece.own_voice && (floor.awaited || piece.over || reply))
+    let taken = floor.open || (!piece.own_voice && (floor.awaited || piece.over || reply));
+    (!taken).then_some(NotForIt::NotAReply)
 }
 
 /// Whether `piece` answered Fren's line quickly, as most of its owner's replies do.
@@ -546,16 +562,13 @@ pub fn answers_quickly(piece: &Piece, floor: &Floor) -> bool {
     !floor.talked_over && is_a_reply(piece.began, piece.ended, floor.quiet) && floor.quiet.saturating_sub(piece.began) <= QUICK_REPLY
 }
 
-/// What the screen says about a piece that wasn't for Fren, heard where `floor` says.
-pub fn dropped(floor: &Floor, piece: &Piece) -> String {
-    if piece.thinking {
-        return "Only a thinking sound: still listening.".to_string();
-    }
-    if piece.whose == Whose::Stranger && !floor.everyone {
-        return format!("Heard a voice it doesn't know: dropped. Say \"{}\" to talk to it.", contract::CALL);
-    }
-    if piece.unclear {
-        return format!("Couldn't make out most of that: dropped. Say \"{}\" to talk to it.", contract::CALL);
+/// What the screen says about a piece that wasn't for Fren, `why`, heard where `floor` says.
+pub fn dropped(floor: &Floor, why: NotForIt) -> String {
+    match why {
+        NotForIt::Thinking => return "Only a thinking sound: still listening.".to_string(),
+        NotForIt::Stranger => return format!("Heard a voice it doesn't know: dropped. Say \"{}\" to talk to it.", contract::CALL),
+        NotForIt::Unclear => return format!("Couldn't make out most of that: dropped. Say \"{}\" to talk to it.", contract::CALL),
+        NotForIt::ShortNearOthers | NotForIt::NotAReply => {}
     }
     let when = if floor.talked_over {
         "after someone talked over Fren".to_string()
@@ -693,6 +706,10 @@ mod tests {
 
     use jiff::civil::date;
     use jiff::tz::TimeZone;
+
+    fn is_for_it(piece: &Piece, floor: &Floor) -> bool {
+        not_for_it(piece, floor).is_none()
+    }
 
     // A Monday.
     fn at(day: i8, hour: i8, minute: i8) -> Zoned {
@@ -984,6 +1001,32 @@ mod tests {
     }
 
     #[test]
+    fn names_the_rule_that_drops_a_piece() {
+        let closed =
+            Floor { open: false, awaited: false, talked_over: false, quiet: Duration::from_secs(133), strangers: false, everyone: false };
+        let piece = Piece {
+            began: Duration::from_secs(2),
+            ended: Duration::ZERO,
+            over: false,
+            calls_it: false,
+            own_voice: false,
+            whose: Whose::Known,
+            unclear: false,
+            thinking: false,
+        };
+        assert_eq!(not_for_it(&piece, &closed), Some(NotForIt::NotAReply), "long after Fren's line");
+        assert_eq!(not_for_it(&piece, &Floor { open: true, ..closed }), None);
+        assert_eq!(not_for_it(&Piece { thinking: true, ..piece }, &closed), Some(NotForIt::Thinking));
+        assert_eq!(not_for_it(&Piece { whose: Whose::Stranger, ..piece }, &closed), Some(NotForIt::Stranger));
+        let unclear = Piece { unclear: true, whose: Whose::Stranger, ..piece };
+        assert_eq!(not_for_it(&unclear, &closed), Some(NotForIt::Unclear), "the first rule that drops it");
+        let near = Floor { open: true, strangers: true, ..closed };
+        assert_eq!(not_for_it(&Piece { whose: Whose::Unsure, ..piece }, &near), Some(NotForIt::ShortNearOthers));
+        assert_eq!(not_for_it(&Piece { whose: Whose::Unsure, over: true, ..piece }, &near), None, "said over Fren");
+        assert_eq!(not_for_it(&Piece { calls_it: true, whose: Whose::Stranger, ..piece }, &closed), None, "its name always counts");
+    }
+
+    #[test]
     fn says_why_it_dropped_something() {
         let quiet = |secs| Floor {
             open: false,
@@ -993,32 +1036,18 @@ mod tests {
             strangers: false,
             everyone: false,
         };
-        let piece = |whose| Piece {
-            began: Duration::ZERO,
-            ended: Duration::ZERO,
-            over: false,
-            calls_it: false,
-            own_voice: false,
-            whose,
-            unclear: false,
-            thinking: false,
-        };
-        assert!(dropped(&quiet(33), &piece(Whose::Unsure)).contains("33 s after Fren last spoke"));
-        assert!(dropped(&quiet(0), &piece(Whose::Known)).contains("while Fren was talking"));
-        assert!(dropped(&quiet(900), &piece(Whose::Known)).contains("long after"));
-        assert!(dropped(&Floor { talked_over: true, ..quiet(5) }, &piece(Whose::Unsure)).contains("talked over"));
-        assert!(dropped(&quiet(5), &piece(Whose::Stranger)).contains("a voice it doesn't know"));
+        assert!(dropped(&quiet(33), NotForIt::NotAReply).contains("33 s after Fren last spoke"));
+        assert!(dropped(&quiet(0), NotForIt::NotAReply).contains("while Fren was talking"));
+        assert!(dropped(&quiet(900), NotForIt::NotAReply).contains("long after"));
+        assert!(dropped(&Floor { talked_over: true, ..quiet(5) }, NotForIt::NotAReply).contains("talked over"));
+        assert!(dropped(&quiet(5), NotForIt::Stranger).contains("a voice it doesn't know"));
         assert!(
-            dropped(&Floor { strangers: true, ..quiet(12) }, &piece(Whose::Unsure))
+            dropped(&Floor { strangers: true, ..quiet(12) }, NotForIt::ShortNearOthers)
                 .contains("12 s after Fren last spoke, with other voices near")
         );
-        assert!(dropped(&quiet(33), &piece(Whose::Unsure)).ends_with("Say \"Hey Fren\" to talk to it."));
-        let unclear = Piece { unclear: true, ..piece(Whose::Known) };
-        assert_eq!(dropped(&quiet(133), &unclear), "Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.");
-        let everyone = Floor { everyone: true, ..quiet(133) };
-        assert!(dropped(&everyone, &Piece { whose: Whose::Stranger, ..unclear }).starts_with("Couldn't make out"), "every voice counts");
-        let thinking = Piece { thinking: true, ..piece(Whose::Stranger) };
-        assert_eq!(dropped(&quiet(5), &thinking), "Only a thinking sound: still listening.");
+        assert!(dropped(&quiet(33), NotForIt::NotAReply).ends_with("Say \"Hey Fren\" to talk to it."));
+        assert_eq!(dropped(&quiet(133), NotForIt::Unclear), "Couldn't make out most of that: dropped. Say \"Hey Fren\" to talk to it.");
+        assert_eq!(dropped(&quiet(5), NotForIt::Thinking), "Only a thinking sound: still listening.");
     }
 
     #[test]

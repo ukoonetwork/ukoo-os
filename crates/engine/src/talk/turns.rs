@@ -12,8 +12,9 @@ use crate::audio::speakers::Voices;
 use crate::talk::aloud::{self, Aloud, Leaf, Opened, Source, Unread};
 use crate::talk::beat::{Beat, Step};
 use crate::talk::chat::{Chose, Started};
-use crate::talk::chatty::{self, Chatty};
+use crate::talk::chatty::{self, Chatty, NotForIt};
 use crate::talk::company::{self, Company};
+use crate::talk::dropped::Dropped;
 use crate::talk::people::{People, Who};
 use crate::talk::quiet::Going;
 use crate::talk::still::{self, Listener};
@@ -153,6 +154,8 @@ pub(super) enum Action {
     /// Halt the body at once, as of the line just said: a reply to words said before it won't start.
     Brake,
     Note(String),
+    /// A line for the log, which never holds what was said.
+    Log(String),
     /// Awake now: the ears open, with the beep.
     Woke,
     /// Asleep now: the ears close, with the soft tone and why.
@@ -222,6 +225,24 @@ pub(super) enum Action {
 
 fn note(actions: &mut Vec<Action>, text: &str) {
     actions.push(Action::Note(text.to_string()));
+}
+
+/// What `UKOO_TRACE` shows of words heard: when they came, whose they sounded, and where the floor stood.
+fn traced(text: &str, piece: &chatty::Piece, floor: &chatty::Floor, like: Option<f32>, doubted: usize) -> Action {
+    let like = like.map_or("-".to_string(), |like| format!("{like:.2}"));
+    Action::Note(format!(
+        "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {}, talked over {}, own voice {}, voice {like} ({:?}), {doubted} words doubted (unclear {}), other voices near {}, every voice counts {}",
+        piece.began.as_secs_f64(),
+        piece.ended.as_secs_f64(),
+        floor.quiet.as_secs_f64(),
+        piece.over,
+        floor.talked_over,
+        piece.own_voice,
+        piece.whose,
+        piece.unclear,
+        floor.strangers,
+        floor.everyone,
+    ))
 }
 
 /// Whether the page's live words for a line just heard stay: only when the line is shown as said, which takes their
@@ -1020,9 +1041,13 @@ impl Turns {
         if !own_voice {
             brake_on_stop(&text, actions);
         }
+        let at = now.secs();
+        let like = voice.as_deref().and_then(|voice| self.voices.likeness(voice, at));
+        let log = |why| Action::Log(Dropped { why, lasted, voice: like, quiet: Some(quiet) }.line(&now.wall));
         // The ears stop listening as Fren falls asleep, but words already on their way still come: they're no turn.
         if !self.awake {
-            return note(actions, &format!("Asleep, so not a turn: \"{text}\""));
+            note(actions, &format!("Asleep, so not a turn: \"{text}\""));
+            return actions.push(log("asleep"));
         }
         // The line that lets everyone in, or sends them out, is heard as if everyone counted.
         let everyone = self.company.everyone();
@@ -1035,7 +1060,6 @@ impl Turns {
         if !own_voice && !self.only_me {
             self.choose_company(&text, actions);
         }
-        let at = now.secs();
         let named = chatty::calls_it(&text);
         let piece = chatty::Piece {
             began: ago + lasted,
@@ -1056,9 +1080,10 @@ impl Turns {
             everyone: everyone || self.company.everyone(),
         };
         if trace {
-            actions.push(self.traced(&text, &piece, &floor, voice.as_deref(), doubted, at));
+            actions.push(traced(&text, &piece, &floor, like, doubted));
         }
-        let for_it = !not_owners && chatty::is_for_it(&piece, &floor);
+        let not_for_it = chatty::not_for_it(&piece, &floor);
+        let for_it = !not_owners && not_for_it.is_none();
         // A call stays open until a voice long enough to learn is heard. While every voice counts nobody is learned, or
         // a TV's would still count after "only listen to me".
         if let Some(voice) = voice.as_deref().filter(|_| for_it && (!floor.everyone || piece.calls_it)) {
@@ -1078,50 +1103,67 @@ impl Turns {
             let way = self.give_way();
             actions.push(way);
         }
-        let rooms = for_it && !wants_quiet && !named && !own_voice && self.rooms_talk(was, &text, now, actions);
+        let rooms = if for_it && !wants_quiet && !named && !own_voice { self.rooms_talk(was, &text, now, actions) } else { None };
         if wants_quiet {
             actions.push(Action::Note(format!("Heard \"{text}\"")));
             actions.push(Action::EndMeeting);
             (self.chatty, self.started) = (None, None);
             self.fall_asleep("Asleep.", actions);
-        } else if for_it && !rooms {
+        } else if let Some(why) = rooms {
+            actions.push(log(why));
+        } else if for_it {
             actions.push(Action::Note(format!("Heard in {:.2} s", took.as_secs_f64())));
             let who = self.people.heard(&text, voice.as_deref(), self.voices.owner(), at);
             self.owners = self.voices.owner().is_some() && who == Who::Owner;
             self.by = self.people.in_company(at).then_some(who);
             self.line(text.trim(), over, meeting, now, actions);
-        } else if !for_it && !own_voice {
+        } else if own_voice {
+            actions.push(log("its own words, heard back"));
+        } else {
             self.hold_up(now);
             // As after a voice it doesn't know, the short lines that follow need its name: they're likelier more of the same.
             if piece.unclear {
                 self.voices.unclear_heard(at);
             }
-            if not_owners && voice.is_none() {
-                note(actions, "Only answering you: too short to tell it was you, dropped. Say a little more, or type.");
-            } else if not_owners {
-                note(actions, "Only answering you: dropped a voice that isn't yours.");
-            } else {
-                actions.push(Action::Note(chatty::dropped(&floor, &piece)));
-            }
+            let (said, why) = match not_for_it {
+                Some(why) if !not_owners => (chatty::dropped(&floor, why), self.why_dropped(why)),
+                _ if voice.is_none() => (
+                    "Only answering you: too short to tell it was you, dropped. Say a little more, or type.".to_string(),
+                    "only answering you: too short to tell it was you",
+                ),
+                _ => ("Only answering you: dropped a voice that isn't yours.".to_string(), "only answering you: not your voice"),
+            };
+            actions.extend([Action::Note(said), log(why)]);
             if !self.reading_aloud() && !self.only_me {
                 actions.extend(self.company.ask_in(&piece, &floor, now.roll).map(Action::Say));
             }
         }
     }
 
+    /// The log's words for why a piece wasn't for Fren; with the floor closed, whether chatty mode or a quiet spell closed it.
+    fn why_dropped(&self, why: NotForIt) -> &'static str {
+        match why {
+            NotForIt::Thinking => "only a thinking sound",
+            NotForIt::Unclear => "couldn't make out most of it",
+            NotForIt::Stranger => "a voice it doesn't know",
+            NotForIt::ShortNearOthers => "too short to tell whose, with other voices near",
+            NotForIt::NotAReply if self.chatty.is_some() => "not a reply or its name, in chatty mode",
+            NotForIt::NotAReply => "not a reply or its name, after a quiet spell",
+        }
+    }
+
     /// Talk during a reading or a lesson that asks nothing of Fren and doesn't name it is the room's, so it gets no reply:
     /// a reading goes on once it's quiet, and at a page's end a few words that answer neither way leave the question
-    /// waiting. `was` is where the reading stood as the words came; whether they were taken so.
-    fn rooms_talk(&mut self, was: Option<aloud::Step>, text: &str, now: &When, actions: &mut Vec<Action>) -> bool {
-        let Some(aloud) = self.aloud.as_mut().filter(|_| aside(text)) else {
-            return false;
-        };
+    /// waiting. `was` is where the reading stood as the words came; the log's words for why, when they were taken so.
+    fn rooms_talk(&mut self, was: Option<aloud::Step>, text: &str, now: &When, actions: &mut Vec<Action>) -> Option<&'static str> {
+        let aloud = self.aloud.as_mut().filter(|_| aside(text))?;
         match was {
             // 26 and 29 Nov: "They are your drivers." got "I'm here, and I'm listening".
             Some(aloud::Step::Reading | aloud::Step::Aside) => {
                 aloud.step = aloud::Step::Aside;
                 self.beat = Some(Beat::after_others(now.at));
                 note(actions, &format!("Not asked of Fren during the reading, so no reply: \"{text}\""));
+                Some("during the reading, not asked of Fren")
             }
             // "So" used the question up. Only a few words (`aside` misses later asks), and not under "Still listening?".
             Some(aloud::Step::Asked)
@@ -1133,28 +1175,10 @@ impl Turns {
             {
                 self.listen_until = now.at + LISTEN_FOR;
                 note(actions, &format!("No answer to going on, so no reply: \"{text}\""));
+                Some("a few words at a page's end, no answer to going on")
             }
-            _ => return false,
+            _ => None,
         }
-        true
-    }
-
-    /// What `UKOO_TRACE` shows of words heard: when they came, whose they sounded, and where the floor stood.
-    fn traced(&self, text: &str, piece: &chatty::Piece, floor: &chatty::Floor, voice: Option<&[f32]>, doubted: usize, at: i64) -> Action {
-        let like = voice.and_then(|voice| self.voices.likeness(voice, at)).map_or("-".to_string(), |like| format!("{like:.2}"));
-        Action::Note(format!(
-            "trace: \"{text}\": began {:.1} s ago, ended {:.1} s ago, Fren quiet {:.1} s, over {}, talked over {}, own voice {}, voice {like} ({:?}), {doubted} words doubted (unclear {}), other voices near {}, every voice counts {}",
-            piece.began.as_secs_f64(),
-            piece.ended.as_secs_f64(),
-            floor.quiet.as_secs_f64(),
-            piece.over,
-            floor.talked_over,
-            piece.own_voice,
-            piece.whose,
-            piece.unclear,
-            floor.strangers,
-            floor.everyone,
-        ))
     }
 
     /// The beat's moment has come.
