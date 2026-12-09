@@ -6,7 +6,7 @@ A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren 
 
 ## What Fren does
 
-- **Talks by voice**, or by typing on its face page, and keeps a conversation going the way a friend would.
+- **Talks by voice**, a robot's, a woman's or a man's, with its questions going up at the end, or by typing on its face page, and keeps a conversation going the way a friend would.
 - **Remembers** what you tell it, and who's talking when others join in.
 - **Keeps reminders and plans**, and writes short reports.
 - **Looks things up**: Wikipedia, or with a key of your own, Exa's or Brave's web search and their news, which research mode needs to follow topics.

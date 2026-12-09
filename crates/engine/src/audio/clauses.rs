@@ -142,9 +142,13 @@ fn clause_end(text: &str, first: bool) -> Option<usize> {
             return Some(i + 1);
         }
         if c.is_whitespace() {
+            // A question ends its own clause however short, so the voice can lift its end: "Really? | That's wild."
+            if text[..i].rsplit(char::is_alphanumeric).next().is_some_and(|marks| marks.contains('?')) {
+                return Some(i);
+            }
             let words = text[..i].split_whitespace().count();
             match previous {
-                Some('!' | '?') if words >= if first { 1 } else { 2 } => return Some(i),
+                Some('!') if words >= if first { 1 } else { 2 } => return Some(i),
                 Some('.' | ';' | ':') if words >= 2 => return Some(i),
                 Some(',') if words >= if first { 1 } else { 6 } => return Some(i),
                 _ => {}
@@ -182,6 +186,15 @@ mod tests {
         );
         assert_eq!(clauses.push(" the egusi. "), ["1. Wash the egusi."]);
         assert_eq!(clauses.finish(), None);
+    }
+
+    #[test]
+    fn a_question_is_its_own_clause_however_short() {
+        let mut clauses = Clauses::default();
+        assert_eq!(
+            clauses.push("That's wild. Really? I thought you hated it. Huh?! No way. "),
+            ["That's wild.", "Really?", "I thought you hated it.", "Huh?!", "No way."]
+        );
     }
 
     #[test]

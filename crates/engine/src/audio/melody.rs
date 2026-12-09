@@ -2,7 +2,8 @@
 //! part of its rise and fall, held steady. Only the melody changes and nothing is added, so it sounds calm and like
 //! neither a man nor a woman without grating: ring modulation, a vocoder's buzz and metal echoes all hurt the ear.
 //! Each clause ends the way its punctuation says, since flattening Kokoro's melody flattened that too, and Kokoro
-//! ends even its questions with a fall.
+//! ends even its questions with a fall. A natural voice keeps Kokoro's sound, but for a question's end, sung again
+//! the same way so it rises.
 
 use std::f32::consts::{FRAC_1_SQRT_2, LN_2, PI, TAU};
 
@@ -14,19 +15,28 @@ pub(crate) struct Melody {
     shift: f32,
     /// Milliseconds the pitch is smoothed over, which steadies it.
     smooth: f32,
-    /// Milliseconds before a clause's last voiced sound that its ending eases in over.
+    /// Milliseconds before a clause's last clear voice that its ending eases in over.
     ramp: f32,
+    /// How much of the voice's own rise and fall gives way to the ending by its end.
+    fade: f32,
 }
 
 /// Fren's voice, picked by ear: four rounds of samples for the voice, one for its endings.
-pub(crate) const CALM: Melody = Melody { keep: 0.35, shift: -4.0, smooth: 60.0, ramp: 550.0 };
+pub(crate) const CALM: Melody = Melody { keep: 0.35, shift: -4.0, smooth: 60.0, ramp: 550.0, fade: 0.7 };
+/// A natural voice's own melody, for bending only its ending (`Melody::bent`): its own fall gives way entirely.
+pub(crate) const NATURAL: Melody = Melody { keep: 1.0, shift: 0.0, smooth: 10.0, ramp: 400.0, fade: 1.0 };
 
 // The autocorrelation peaks at least this high in voiced speech.
 const PERIODIC: f32 = 0.6;
-// Toward the end the voice's own movement gives way to the ending by this much, and the pitch follows over this many
-// ms, so the ending isn't late.
-const END_FADE: f32 = 0.7;
+// Toward the end the pitch follows over this many ms, so the ending isn't late.
 const END_SMOOTH: f32 = 20.0;
+// Kokoro's voice stays within this many semitones of a clause's middle; a reading further off is a lag two or three
+// periods long, which the creak of a last syllable can make the strongest.
+const RANGE: f32 = 10.0;
+// Voice quieter than this share of the clause's loudest is the hum after its last word.
+const FAINT: f32 = 0.25;
+// Voice this periodic for 20 ms is clear: Kokoro breathes a question's last syllable out, and a rise there goes unheard.
+const CLEAR: f32 = 0.8;
 
 /// How a clause ends, from its punctuation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,12 +49,17 @@ pub(crate) enum Ending {
 }
 
 impl Ending {
+    /// From the marks after the clause's last word: one "?" among them makes a question, so "Really?!" rises too.
     pub(crate) fn of(clause: &str) -> Ending {
-        match clause.trim_end().trim_end_matches(['"', '\'', ')', ']', '\u{201D}', '\u{2019}']).chars().last() {
-            Some('?') => Ending::Question,
-            Some('.' | '!' | '\u{2026}') => Ending::Statement,
-            Some(',' | ';' | ':') => Ending::Pause,
-            _ => Ending::Open,
+        let marks = clause.rsplit(char::is_alphanumeric).next().unwrap_or_default();
+        if marks.contains('?') {
+            Ending::Question
+        } else if marks.contains(['.', '!', '\u{2026}']) {
+            Ending::Statement
+        } else if marks.contains([',', ';', ':']) {
+            Ending::Pause
+        } else {
+            Ending::Open
         }
     }
 
@@ -67,30 +82,44 @@ impl Melody {
         // A pitch reading every 5 ms.
         let hop = (rate / 200.0) as usize;
         let track = steady(&track(samples, rate, hop));
-        let sung = repitch(samples, rate, hop, &track, &self.contour(&track, ending));
-        soften(&sung, rate)
+        let target = self.contour(&track, ending, end_of_voice(samples, hop, &track));
+        soften(&repitch(samples, rate, hop, &track, &target), rate)
+    }
+
+    /// `samples` as they were, but for their last `ramp` ms of voice, sung again to end as `ending` says: a natural
+    /// voice keeps its own sound.
+    pub(crate) fn bent(&self, samples: &[f32], rate: u32, ending: Ending) -> Vec<f32> {
+        let rate = rate as f32;
+        let hop = (rate / 200.0) as usize;
+        let mut track = steady(&track(samples, rate, hop));
+        let last = end_of_voice(samples, hop, &track);
+        let target = self.contour(&track, ending, last);
+        // With no voiced readings before the ending, no vibration there is laid down again.
+        for reading in &mut track[..last.saturating_sub((self.ramp / 5.0) as usize)] {
+            reading.1 = 0.0;
+        }
+        repitch(samples, rate, hop, &track, &target)
     }
 
     /// The pitch to sing at, per reading: the voice's own around its middle, scaled, moved and smoothed, giving way to
-    /// the ending over the last `ramp` ms of voice.
-    fn contour(&self, track: &[(f32, f32)], ending: Ending) -> Vec<f32> {
+    /// the ending over the `ramp` ms of voice up to reading `last`.
+    fn contour(&self, track: &[(f32, f32)], ending: Ending, last: usize) -> Vec<f32> {
         let mut voiced: Vec<f32> = track.iter().filter(|t| t.1 > PERIODIC).map(|t| t.0.ln()).collect();
         voiced.sort_by(f32::total_cmp);
         let Some(&centre) = voiced.get(voiced.len() / 2) else {
             return Vec::new();
         };
-        let last = track.iter().rposition(|t| t.1 > PERIODIC).unwrap_or(0);
         let (mut wanted, mut now) = (0.0f32, None);
         track
             .iter()
             .enumerate()
             .map(|(i, &(hz, periodic))| {
-                // 0 in the body, easing to 1 at the last voiced reading.
+                // 0 in the body, easing to 1 at the end of the voice.
                 let x = (1.0 - last.saturating_sub(i) as f32 * 5.0 / self.ramp).clamp(0.0, 1.0);
                 let end = x * x * (3.0 - 2.0 * x);
                 if periodic > PERIODIC {
                     let own = (12.0 * (hz.ln() - centre) / LN_2).clamp(-12.0, 12.0);
-                    wanted = own * self.keep * (1.0 - END_FADE * end) + ending.semitones() * end;
+                    wanted = own * self.keep * (1.0 - self.fade * end) + ending.semitones() * end;
                 }
                 let follow = (-5.0 / (self.smooth + (END_SMOOTH - self.smooth) * end)).exp();
                 let semitones = now.map_or(wanted, |was| follow * was + (1.0 - follow) * wanted);
@@ -101,24 +130,26 @@ impl Melody {
     }
 }
 
-/// Each `hop` of `x`: its pitch in Hz and how periodic it is, 0 to 1, from the autocorrelation of a copy at about 8 kHz.
+/// Each `hop` of `x`: its pitch in Hz and how periodic it is, 0 to 1, from the autocorrelation of a copy at about 8 kHz,
+/// read a second time within RANGE of the clause's middle.
 fn track(x: &[f32], rate: f32, hop: usize) -> Vec<(f32, f32)> {
     let factor = ((rate / 8_000.0).round() as usize).max(1);
     let low_rate = rate / factor as f32;
     let (window, shortest, longest) = ((0.04 * low_rate) as usize, (low_rate / 400.0) as usize, (low_rate / 60.0) as usize);
     let low: Vec<f32> = x.chunks(factor).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
     let loudest = low.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    (0..x.len() / hop + 1)
+    // Each reading's autocorrelation by lag; none where it's too quiet to read.
+    let rs: Vec<Vec<f32>> = (0..x.len() / hop + 1)
         .map(|frame| {
             let start = (frame * hop / factor).saturating_sub(window / 2);
             let Some(a) = low.get(start..start + window + longest) else {
-                return (0.0, 0.0);
+                return Vec::new();
             };
             let energy: f32 = a[..window].iter().map(|s| s * s).sum();
             if (energy / window as f32).sqrt() <= 0.02 * loudest {
-                return (0.0, 0.0);
+                return Vec::new();
             }
-            let r: Vec<f32> = (0..=longest)
+            (0..=longest)
                 .map(|lag| {
                     if lag < shortest {
                         return 0.0;
@@ -130,22 +161,53 @@ fn track(x: &[f32], rate: f32, hop: usize) -> Vec<(f32, f32)> {
                     }
                     both / (energy * later).sqrt().max(1e-9)
                 })
-                .collect();
-            let best = (shortest..=longest).max_by(|&p, &q| r[p].total_cmp(&r[q])).unwrap_or(shortest);
-            // A peak two or three periods long can beat the true one: the shortest lag nearly as periodic wins.
-            let mut lag = best;
-            for div in [2, 3] {
-                let centre = best / div;
-                if centre >= shortest + 2 {
-                    let near = (centre - 2..=centre + 2).max_by(|&p, &q| r[p].total_cmp(&r[q])).unwrap_or(centre);
-                    if r[near] >= 0.9 * r[best] {
-                        lag = near;
+                .collect()
+        })
+        .collect();
+    let read = |shortest: usize, longest: usize| -> Vec<(f32, f32)> {
+        rs.iter()
+            .map(|r| {
+                if r.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let best = (shortest..=longest).max_by(|&p, &q| r[p].total_cmp(&r[q])).unwrap_or(shortest);
+                // A peak two or three periods long can beat the true one: the shortest lag nearly as periodic wins.
+                let mut lag = best;
+                for div in [2, 3] {
+                    let part = best / div;
+                    if part >= shortest + 2 {
+                        let near = (part - 2..=part + 2).max_by(|&p, &q| r[p].total_cmp(&r[q])).unwrap_or(part);
+                        if r[near] >= 0.9 * r[best] {
+                            lag = near;
+                        }
                     }
                 }
-            }
-            (low_rate / lag as f32, r[best])
+                (low_rate / lag as f32, r[best])
+            })
+            .collect()
+    };
+    let first = read(shortest, longest);
+    let mut voiced: Vec<f32> = first.iter().filter(|t| t.1 > PERIODIC).map(|t| t.0).collect();
+    voiced.sort_by(f32::total_cmp);
+    let Some(&middle) = voiced.get(voiced.len() / 2) else {
+        return first;
+    };
+    let near = 2f32.powf(RANGE / 12.0);
+    read(((low_rate / (middle * near)) as usize).max(shortest), ((low_rate * near / middle).ceil() as usize).min(longest))
+}
+
+/// The last reading of clear voice, so an ending lands where it's heard: not on the breath Kokoro ends a question
+/// with, nor on the faint hum after it.
+fn end_of_voice(x: &[f32], hop: usize, track: &[(f32, f32)]) -> usize {
+    let loudness: Vec<f32> = (0..track.len())
+        .map(|i| {
+            let part = &x[(i * hop).saturating_sub(hop).min(x.len())..((i + 1) * hop).min(x.len())];
+            (part.iter().map(|s| s * s).sum::<f32>() / part.len().max(1) as f32).sqrt()
         })
-        .collect()
+        .collect();
+    let loudest = loudness.iter().fold(0.0f32, |m, &l| m.max(l));
+    let clear = |i: usize| track[i].1 >= CLEAR && loudness[i] >= FAINT * loudest;
+    (3..track.len()).rev().find(|&i| (i - 3..=i).all(clear)).or_else(|| track.iter().rposition(|t| t.1 > PERIODIC)).unwrap_or(0)
 }
 
 /// Each voiced reading replaced by the median of its voiced neighbours, so one an octave off can't make the voice jump.
@@ -355,6 +417,8 @@ mod tests {
     fn knows_a_clause_by_its_punctuation() {
         assert_eq!(Ending::of("Did you sleep well?"), Ending::Question);
         assert_eq!(Ending::of("He said \"really?\" "), Ending::Question);
+        assert_eq!(Ending::of("Really?!"), Ending::Question);
+        assert_eq!(Ending::of("You good? \u{1F605}"), Ending::Question);
         assert_eq!(Ending::of("That's the plan."), Ending::Statement);
         assert_eq!(Ending::of("Wow!"), Ending::Statement);
         assert_eq!(Ending::of("Skipping the gym is how it starts,"), Ending::Pause);
@@ -376,6 +440,70 @@ mod tests {
             let moved = 12.0 * (at(&sung, 1.04, 1.16) / at(&sung, 0.2, 0.5)).log2();
             assert!((low..=high).contains(&moved), "{ending:?} ended {moved:+.1} semitones from the middle");
         }
+    }
+
+    /// Pulses at `hz` through the vowel's resonance, pulse `n` as loud as `loudness(n)`.
+    fn pulses(seconds: f32, hz: f32, loudness: impl Fn(usize) -> f32) -> Vec<f32> {
+        let rate = RATE as f32;
+        let mut tract = Biquad::new(700.0, rate, true);
+        let period = rate / hz;
+        (0..(seconds * rate) as usize)
+            .map(|i| tract.run(if i as f32 % period < 1.0 { loudness((i as f32 / period) as usize) } else { 0.0 }))
+            .collect()
+    }
+
+    fn hiss(seconds: f32, level: f32) -> Vec<f32> {
+        let mut seed = 0x2545_f491u32;
+        (0..(seconds * RATE as f32) as usize)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed as f32 / u32::MAX as f32 - 0.5) * 2.0 * level
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_natural_voice_changes_only_where_its_question_ends() {
+        let rate = RATE as f32;
+        // Falling 4 semitones over its second half, as Kokoro ends a question, then the silence after a clause.
+        let mut voice = vowel(1.2, |t| 200.0 * 2f32.powf(-4.0 / 12.0 * ((t - 0.6) / 0.6).clamp(0.0, 1.0)));
+        voice.extend(vec![0.0; (0.15 * rate) as usize]);
+        let bent = NATURAL.bent(&voice, RATE, Ending::Question);
+        assert_eq!(bent.len(), voice.len());
+        let untouched = (0.7 * rate) as usize;
+        assert_eq!(bent[..untouched], voice[..untouched], "Kokoro's own sound until the ending");
+        assert_ne!(bent[untouched..], voice[untouched..]);
+        let at = |x: &[f32], from: f32, to: f32| pitch(&x[(from * rate) as usize..(to * rate) as usize]);
+        let rise = 12.0 * (at(&bent, 1.06, 1.16) / at(&bent, 0.2, 0.5)).log2();
+        assert!(rise > 4.0, "ended {rise:+.1} semitones from the middle");
+    }
+
+    #[test]
+    fn an_ending_lands_on_clear_voice_not_the_breath_or_hum_after_it() {
+        let rate = RATE as f32;
+        let hop = (rate / 200.0) as usize;
+        let mut voice = vowel(0.8, |_| 200.0);
+        let level = (voice.iter().map(|s| s * s).sum::<f32>() / voice.len() as f32).sqrt();
+        voice.extend(hiss(0.15, level));
+        voice.extend(vowel(0.2, |_| 300.0).iter().map(|s| s * 0.15));
+        voice.extend(vec![0.0; (0.15 * rate) as usize]);
+        let track = steady(&track(&voice, rate, hop));
+        let at = end_of_voice(&voice, hop, &track) as f32 / 200.0;
+        assert!((0.7..=0.8).contains(&at), "the voice ends {at:.3} s in");
+        let hum = track.iter().rposition(|t| t.1 > PERIODIC).unwrap() as f32 / 200.0;
+        assert!(hum > 0.95, "the hum, at {hum:.3} s, still reads as voice");
+    }
+
+    #[test]
+    fn reads_a_creak_at_the_voices_own_pitch() {
+        let rate = RATE as f32;
+        // From 0.6 s each loud pulse is followed by two soft ones, so the sound repeats only every third period.
+        let creak = pulses(0.9, 200.0, |n| if n < 120 || n % 3 == 0 { 1.0 } else { 0.35 });
+        let readings = track(&creak, rate, (rate / 200.0) as usize);
+        let late: Vec<f32> = readings[140..170].iter().filter(|r| r.1 > PERIODIC).map(|r| r.0).collect();
+        assert!(late.len() > 20 && late.iter().all(|hz| (hz / 200.0 - 1.0).abs() < 0.05), "{late:?}");
     }
 
     #[test]

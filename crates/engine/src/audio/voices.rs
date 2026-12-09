@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::ValueEnum;
 
-use crate::audio::melody::{CALM, Ending};
+use crate::audio::melody::{CALM, Ending, NATURAL};
 use crate::audio::mouth::Mouth;
 use crate::memory::store::Store;
 
@@ -69,14 +69,24 @@ impl Voice {
     }
 
     /// Kokoro's sound for `clause` as this voice says it: the robot's sung again lower and steadier, a natural voice's
-    /// as Kokoro made it. Each is turned down to the robot's loudness, so a new voice isn't a louder one.
+    /// as Kokoro made it but for a question's end. Each is turned down to the robot's loudness, so a new voice isn't a
+    /// louder one.
     pub(crate) fn says(self, samples: &[f32], rate: u32, clause: &str) -> Vec<f32> {
+        let ending = Ending::of(clause);
         let (said, level) = match self {
-            Voice::Robot => (CALM.apply(samples, rate, Ending::of(clause)), 1.0),
-            Voice::Woman => (samples.to_vec(), 0.84),
-            Voice::Man => (samples.to_vec(), 0.52),
+            Voice::Robot => (CALM.apply(samples, rate, ending), 1.0),
+            Voice::Woman => (natural(samples, rate, ending), 0.84),
+            Voice::Man => (natural(samples, rate, ending), 0.52),
         };
         said.into_iter().map(|sample| sample * level).collect()
+    }
+}
+
+/// A natural voice's sound as Kokoro made it, with a question's end bent up: Kokoro lets even its questions fall.
+fn natural(samples: &[f32], rate: u32, ending: Ending) -> Vec<f32> {
+    match ending {
+        Ending::Question => NATURAL.bent(samples, rate, ending),
+        _ => samples.to_vec(),
     }
 }
 
@@ -196,6 +206,14 @@ mod tests {
     }
 
     #[test]
+    fn a_natural_voice_bends_only_a_question() {
+        let hum: Vec<f32> = (0..24_000).map(|i| (std::f32::consts::TAU * 200.0 * i as f32 / 24_000.0).sin() * 0.5).collect();
+        for voice in [Voice::Woman, Voice::Man] {
+            assert_ne!(voice.says(&hum, 24_000, "You good?"), voice.says(&hum, 24_000, "You good."), "{voice:?}");
+        }
+    }
+
+    #[test]
     fn a_clause_plays_from_just_before_its_voice() {
         let rate = 24_000;
         let mut sound = vec![0.0; 2_400];
@@ -218,11 +236,98 @@ mod tests {
     }
 
     #[test]
-    fn only_the_robot_is_sung_again() {
+    fn the_robot_is_sung_again() {
         let hum: Vec<f32> = (0..12_000).map(|i| (std::f32::consts::TAU * 200.0 * i as f32 / 24_000.0).sin() * 0.5).collect();
         let sung = Voice::Robot.says(&hum, 24_000, "Hi.");
         assert_eq!(sung.len(), hum.len());
         assert_ne!(sung, hum);
+    }
+
+    /// The pitch every 10 ms by YIN, a reader apart from the melody's own, where the sound is voiced and no quieter than
+    /// a quarter of its loudest: nobody hears a tune in the breath and hum at a clause's end.
+    fn heard_pitch(x: &[f32], rate: u32) -> Vec<Option<f32>> {
+        let rate = rate as f32;
+        let (hop, window) = ((rate / 100.0) as usize, (rate * 0.03) as usize);
+        let (shortest, longest) = ((rate / 500.0) as usize, (rate / 60.0) as usize);
+        let frames: Vec<&[f32]> =
+            (0..x.len().saturating_sub(window + longest + 1) / hop).map(|f| &x[f * hop..f * hop + window + longest + 1]).collect();
+        let loudness: Vec<f32> = frames.iter().map(|a| (a[..window].iter().map(|s| s * s).sum::<f32>() / window as f32).sqrt()).collect();
+        let loudest = loudness.iter().fold(0.0f32, |m, &l| m.max(l));
+        frames
+            .iter()
+            .zip(&loudness)
+            .map(|(a, &loud)| {
+                if loud < 0.25 * loudest {
+                    return None;
+                }
+                let d: Vec<f32> = (0..=longest).map(|lag| (0..window).map(|i| (a[i] - a[i + lag]).powi(2)).sum()).collect();
+                let mut total = 0.0;
+                let cmnd: Vec<f32> = d
+                    .iter()
+                    .enumerate()
+                    .map(|(lag, &v)| {
+                        if lag == 0 {
+                            return 1.0;
+                        }
+                        total += v;
+                        v * lag as f32 / total.max(1e-12)
+                    })
+                    .collect();
+                let lag = (shortest..longest).find(|&l| cmnd[l] < 0.15 && cmnd[l] <= cmnd[l + 1])?;
+                let (p, c, n) = (cmnd[lag - 1], cmnd[lag], cmnd[lag + 1]);
+                let curve = p - 2.0 * c + n;
+                Some(rate / (lag as f32 + if curve > 1e-9 { 0.5 * (p - n) / curve } else { 0.0 }))
+            })
+            .collect()
+    }
+
+    /// Semitones from a clause's middle, its median pitch, to where its heard voice ends, the median of its last 60 ms.
+    fn rise(x: &[f32], rate: u32) -> f32 {
+        let median = |mut v: Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        };
+        let pitch: Vec<(usize, f32)> =
+            heard_pitch(x, rate).iter().enumerate().filter_map(|(i, hz)| hz.map(|hz| (i, 12.0 * hz.log2()))).collect();
+        let middle = median(pitch.iter().map(|p| p.1).collect());
+        // A reading an octave or more off is YIN's own slip.
+        let pitch: Vec<(usize, f32)> = pitch.into_iter().filter(|p| (p.1 - middle).abs() <= 10.0).collect();
+        let last = pitch.last().map_or(0, |p| p.0);
+        median(pitch.iter().filter(|p| p.0 + 6 > last).map(|p| p.1).collect()) - middle
+    }
+
+    /// cargo test --release -- --ignored questions_rise_in_every_voice --nocapture: Kokoro ends a question the way it
+    /// ends anything, falling, so each voice must end its questions higher than Kokoro did.
+    #[test]
+    #[ignore]
+    fn questions_rise_in_every_voice() {
+        const QUESTIONS: [&str; 10] = [
+            "Did you sleep well?",
+            "Are you okay?",
+            "Want to see it?",
+            "Do you want me to look it up?",
+            "Can you hear me?",
+            "Really?",
+            "Is that the one you meant?",
+            "What did you eat today?",
+            "How was your day?",
+            "That was fun, right?",
+        ];
+        let mut kokoro = kokoro();
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        for voice in Voice::value_variants() {
+            let (mut own, mut heard) = (Vec::new(), Vec::new());
+            for question in QUESTIONS {
+                let sound = kokoro.speak(question, voice.speaker(), speed_at(0)).unwrap();
+                own.push(rise(&sound, RATE));
+                heard.push(rise(&voice.says(&sound, RATE, question), RATE));
+            }
+            let each = |v: &[f32]| v.iter().map(|r| format!("{r:+.1}")).collect::<Vec<_>>().join(" ");
+            println!("{:<5} Kokoro {:+.1} ({})", voice.name(), mean(&own), each(&own));
+            println!("{:<5} heard  {:+.1} ({})", "", mean(&heard), each(&heard));
+            assert!(mean(&heard) >= 2.0, "{}'s questions end {:+.1} semitones from their middle", voice.name(), mean(&heard));
+            assert!(heard.iter().filter(|&&r| r >= 1.0).count() >= 9, "{} let questions fall: {}", voice.name(), each(&heard));
+        }
     }
 
     /// UKOO_MADE=<dir> cargo test --release -- --ignored says_a_sample --nocapture: a few lines in each voice, clause by
