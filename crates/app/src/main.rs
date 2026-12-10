@@ -119,7 +119,10 @@ fn main() {
             update::update,
             update::download_update,
             update::restart_to_update,
-            update::set_update_auto
+            update::set_update_auto,
+            update::check_update,
+            update::install_update,
+            update::set_update_daily
         ])
         .setup(move |app| {
             if update::put_in_waiting(app.handle()) {

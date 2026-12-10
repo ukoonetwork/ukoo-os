@@ -11,6 +11,9 @@ fn main() {
         "download_update",
         "restart_to_update",
         "set_update_auto",
+        "check_update",
+        "install_update",
+        "set_update_daily",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("Tauri's build step runs");
 }

@@ -26,7 +26,7 @@ pub const DOWNLOAD: &str = "download-update";
 /// The waiting release as the releases page described it, and its package.
 const RELEASE: &str = "release.json";
 const PACKAGE: &str = "package";
-/// In the app's config folder: whether updates download by themselves.
+/// In the app's config folder: whether Ukoo looks once a day, and whether updates download by themselves.
 const SETTINGS: &str = "updates.json";
 /// In the app's cache, beside the update folder: the version an update was put in as, so the new app can say so once.
 const PUT_IN: &str = "updated.json";
@@ -40,6 +40,8 @@ pub struct Updates {
     /// The newer release last found, for Download to fetch.
     found: Mutex<Option<Update>>,
     fetching: AtomicBool,
+    /// Settings' Install asked for it: once the release is fetched, Ukoo restarts on it.
+    install: AtomicBool,
 }
 
 /// What the page and the menu show of an update.
@@ -55,6 +57,9 @@ pub struct Offer {
     /// The release's notes, which the page shows as What's new.
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
+    /// Settings' Install was clicked: Ukoo restarts on the release once it's fetched.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    install: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -84,6 +89,10 @@ pub async fn watch(app: AppHandle, menu: Menu<Wry>) {
     };
     tokio::time::sleep(FIRST_LOOK).await;
     loop {
+        if !daily(&app) {
+            tokio::time::sleep(EVERY).await;
+            continue;
+        }
         if let Err(e) = look(&app, &updater).await {
             eprintln!("Ukoo: looking for an update: {e:#}");
         }
@@ -163,6 +172,7 @@ async fn look(app: &AppHandle, updater: &Updater) -> Result<()> {
         percent: None,
         auto: auto(app),
         notes: notes_in(update.body.as_deref()),
+        install: false,
     };
     if waiting_version(&folder(app)?).as_deref() == Some(update.version.as_str()) {
         set(app, Some(Offer { state: Stage::Ready, ..offer }));
@@ -203,6 +213,7 @@ async fn fetch(app: AppHandle) {
         percent: Some(0),
         auto: auto(&app),
         notes: notes_in(update.body.as_deref()),
+        install: updates.install.load(Ordering::SeqCst),
     };
     set(&app, Some(offer.clone()));
     let (mut got, mut shown) = (0u64, 0u8);
@@ -214,7 +225,7 @@ async fn fetch(app: AppHandle) {
                 let percent = (got * 100 / whole).min(99) as u8;
                 if percent != shown {
                     shown = percent;
-                    set(&app, Some(Offer { percent: Some(percent), ..offer.clone() }));
+                    set(&app, Some(Offer { percent: Some(percent), install: updates.install.load(Ordering::SeqCst), ..offer.clone() }));
                 }
             },
             || {},
@@ -223,11 +234,17 @@ async fn fetch(app: AppHandle) {
         .map_err(anyhow::Error::from)
         .and_then(|package| keep(&app, &folder(&app)?, &update, &package));
     updates.fetching.store(false, Ordering::SeqCst);
+    let install = updates.install.swap(false, Ordering::SeqCst);
     match fetched {
-        Ok(()) => set(&app, Some(Offer { state: Stage::Ready, percent: None, auto: auto(&app), ..offer })),
+        Ok(()) => {
+            set(&app, Some(Offer { state: Stage::Ready, percent: None, auto: auto(&app), install, ..offer }));
+            if install {
+                restart(&app);
+            }
+        }
         Err(e) => {
             eprintln!("Ukoo: fetching the update: {e:#}");
-            set(&app, Some(Offer { state: Stage::Available, percent: None, auto: auto(&app), ..offer }));
+            set(&app, Some(Offer { state: Stage::Available, percent: None, auto: auto(&app), install: false, ..offer }));
         }
     }
 }
@@ -328,30 +345,51 @@ fn say_put_in(app: &AppHandle) {
     let Some(version) = put_in["version"].as_str() else { return };
     if version == app.package_info().version.to_string() {
         let notes = notes_in(put_in["notes"].as_str());
-        let offer = Offer { version: version.to_string(), size: None, state: Stage::Installed, percent: None, auto: auto(app), notes };
+        let offer = Offer {
+            version: version.to_string(),
+            size: None,
+            state: Stage::Installed,
+            percent: None,
+            auto: auto(app),
+            notes,
+            install: false,
+        };
         *app.state::<Updates>().offer.lock().unwrap() = Some(offer);
     }
 }
 
-/// Whether updates download by themselves: off unless Settings turned it on.
-fn auto(app: &AppHandle) -> bool {
-    let Ok(folder) = app.path().app_config_dir() else { return false };
-    fs::read(folder.join(SETTINGS))
-        .ok()
-        .and_then(|kept| serde_json::from_slice::<Value>(&kept).ok())
-        .is_some_and(|kept| kept["auto"] == true)
+fn kept(app: &AppHandle) -> Value {
+    let Ok(folder) = app.path().app_config_dir() else { return json!({}) };
+    fs::read(folder.join(SETTINGS)).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_else(|| json!({}))
 }
 
-fn set_auto(app: &AppHandle, on: bool) -> Result<()> {
+/// Whether updates download and go in by themselves: off unless Settings turned it on.
+fn auto(app: &AppHandle) -> bool {
+    kept(app)["auto"] == true
+}
+
+/// Whether Ukoo looks for an update once a day: on unless Settings turned it off.
+fn daily(app: &AppHandle) -> bool {
+    kept(app)["daily"] != false
+}
+
+fn keep_setting(app: &AppHandle, name: &str, on: bool) -> Result<()> {
     let folder = app.path().app_config_dir()?;
     fs::create_dir_all(&folder)?;
-    write_whole(&folder.join(SETTINGS), json!({ "auto": on }).to_string().as_bytes())
+    let mut kept = kept(app);
+    if !kept.is_object() {
+        kept = json!({});
+    }
+    kept[name] = json!(on);
+    write_whole(&folder.join(SETTINGS), kept.to_string().as_bytes())
 }
 
-/// What there is to say about an update now, as the page reads it: only whether updates download by themselves when
-/// there's none.
+/// What there is to say about an update now, as the page reads it, with the version running and both settings.
 fn said(app: &AppHandle) -> Value {
-    app.state::<Updates>().offer.lock().unwrap().as_ref().map_or_else(|| json!({ "auto": auto(app) }), |offer| json!(offer))
+    let mut said = app.state::<Updates>().offer.lock().unwrap().as_ref().map_or_else(|| json!({ "auto": auto(app) }), |offer| json!(offer));
+    said["current"] = json!(app.package_info().version.to_string());
+    said["daily"] = json!(daily(app));
+    said
 }
 
 /// Keeps `offer`, tells the page, and puts the menu's line for it after Open Ukoo: Download, how far, or Restart.
@@ -432,11 +470,45 @@ pub fn restart_to_update(app: AppHandle, webview: Webview) -> Result<(), String>
     Ok(())
 }
 
+/// Settings' Check for updates: looks now, as the daily look does.
+#[tauri::command]
+pub async fn check_update(app: AppHandle, webview: Webview) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    let updater = updater(&app).map_err(|e| format!("{e:#}"))?.ok_or("This copy of Ukoo doesn't get updates.")?;
+    if !replaceable() {
+        return Err("Move Ukoo to Applications first: it gets updates there.".into());
+    }
+    look(&app, &updater).await.map_err(|e| {
+        eprintln!("Ukoo: looking for an update: {e:#}");
+        "Couldn't reach the updates page. Check the connection and try again.".to_string()
+    })?;
+    Ok(said(&app))
+}
+
+/// Settings' Install: fetches the release found, if it isn't already, and restarts on it.
+#[tauri::command]
+pub fn install_update(app: AppHandle, webview: Webview) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    let updates = app.state::<Updates>();
+    let state = updates.offer.lock().unwrap().as_ref().map(|offer| offer.state);
+    match state {
+        Some(Stage::Ready) => restart(&app),
+        Some(Stage::Available | Stage::Downloading) => {
+            updates.install.store(true, Ordering::SeqCst);
+            let offer = updates.offer.lock().unwrap().clone();
+            set(&app, offer.map(|offer| Offer { install: true, ..offer }));
+            download(&app);
+        }
+        _ => return Err("There's no update to install.".into()),
+    }
+    Ok(said(&app))
+}
+
 /// Settings' Auto update: on, a release already found starts downloading.
 #[tauri::command]
 pub fn set_update_auto(app: AppHandle, webview: Webview, on: bool) -> Result<Value, String> {
     asked_by_page(&app, &webview)?;
-    set_auto(&app, on).map_err(|e| format!("{e:#}"))?;
+    keep_setting(&app, "auto", on).map_err(|e| format!("{e:#}"))?;
     let offer = app.state::<Updates>().offer.lock().unwrap().clone();
     match offer {
         Some(offer) => {
@@ -448,6 +520,14 @@ pub fn set_update_auto(app: AppHandle, webview: Webview, on: bool) -> Result<Val
         }
         None => Ok(said(&app)),
     }
+}
+
+/// Settings' Check for new updates daily.
+#[tauri::command]
+pub fn set_update_daily(app: AppHandle, webview: Webview, on: bool) -> Result<Value, String> {
+    asked_by_page(&app, &webview)?;
+    keep_setting(&app, "daily", on).map_err(|e| format!("{e:#}"))?;
+    Ok(said(&app))
 }
 
 fn asked_by_page(app: &AppHandle, webview: &Webview) -> Result<(), String> {
@@ -467,6 +547,7 @@ mod tests {
             percent: None,
             auto: false,
             notes: notes_in(Some("  Fren keeps up on slower computers\n")),
+            install: false,
         };
         assert_eq!(
             json!(offer),
