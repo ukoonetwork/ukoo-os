@@ -117,6 +117,8 @@ pub(super) struct Seen {
     pub(super) page: Option<aloud::Page>,
     /// Documents whose titles fit what was asked for as well: Fren asked which.
     pub(super) choosing: Option<Choosing>,
+    /// What a lookup found that Fren didn't get to say, talked over: it goes under their next words.
+    pub(super) unsaid: Option<String>,
 }
 
 /// What Fren knows of its owner, for the Mind's system prompt: only their name while others are here.

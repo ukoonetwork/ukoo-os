@@ -194,6 +194,13 @@ pub(super) fn taken_back(say: &str) -> String {
         .join(" ")
 }
 
+/// What history keeps of a reply cut short: a promise to look something up that never went out is left out, or the
+/// next reply says it's still looking.
+pub(super) fn cut_short_in_history(said: &str, did: &[Skill]) -> String {
+    let looked = did.iter().any(|skill| matches!(skill, Skill::Lookup { .. }));
+    if looked { said.to_string() } else { taken_back(said) }
+}
+
 /// Whether a reply says it's about to look something up: "Let me look that up", "Let me try looking that up again".
 pub(super) fn promises_a_lookup(say: &str) -> bool {
     guardian::unkept(say, &[], &[], &[Claim::LookingUp]).is_some()

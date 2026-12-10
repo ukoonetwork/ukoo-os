@@ -336,6 +336,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     seen.flourishes.reply();
     let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
     let Some((mut reply, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+        seen.unsaid = looked_up;
         return talked_over(parts, seen, conversation, kept, &[]);
     };
     screen.end_reply();
@@ -353,6 +354,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         screen.ukoo();
         let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
         let Some((again, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+            seen.unsaid = looked_up;
             return talked_over(parts, seen, conversation, kept, &[]);
         };
         screen.end_reply();
@@ -424,6 +426,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
         let again = contract::after_looking_up(&lookup::looked_already(note));
         if !answer_again(parts, seen, &mut messages, &mut reply, again, (guarded, start), lookup::keeps).await? {
+            seen.unsaid = Some(note.to_string());
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
     }
@@ -475,6 +478,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
             None => Looked::not(lookup::kept_home(&subject)),
         };
         let found = answer_note(&reply.say, &fetched);
+        let note = fetched.note.clone();
         if let Some(riding) = fetched.riding {
             if let (Some(spoken), Some(found)) = (spoken, riding.found()) {
                 put_right(store, screen, turn, spoken, found)?;
@@ -485,6 +489,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
             Some(found) => {
                 let found = contract::after_looking_up(&found);
                 if !answer_again(parts, seen, &mut messages, &mut reply, found, (guarded, start), lookup::keeps).await? {
+                    seen.unsaid = Some(note);
                     return talked_over(parts, seen, conversation, kept, &reply.actions);
                 }
             }
@@ -857,6 +862,10 @@ async fn answer_again(
     keeps: impl Fn(&Skill) -> bool,
 ) -> Result<bool> {
     let screen = parts.screen;
+    // Talked over while it looked: the voice stays stopped for the rest of the turn, so an answer now would go unsaid.
+    if parts.mouth.is_some_and(Mouth::stopped) {
+        return Ok(false);
+    }
     messages.push(Message::assistant(reply.raw.clone()));
     messages.push(Message::user(found));
     screen.ukoo();
@@ -990,7 +999,10 @@ pub(super) fn talked_over(parts: Parts<'_>, seen: &mut Seen, conversation: i64, 
         let actions = (!did.is_empty()).then(|| serde_json::to_string(did)).transpose()?;
         let said = said.unwrap_or_default();
         store.add_turn(conversation, Timestamp::now().as_second(), Speaker::Ukoo, &said, actions.as_deref())?;
-        seen.messages.push(Message::assistant(json!({ "say": said, "do": did }).to_string()));
+        let said = looking::cut_short_in_history(&said, did);
+        if !said.is_empty() || !did.is_empty() {
+            seen.messages.push(Message::assistant(json!({ "say": said, "do": did }).to_string()));
+        }
     }
     screen.note("Stopped: you started talking.");
     Ok(Chose::default())

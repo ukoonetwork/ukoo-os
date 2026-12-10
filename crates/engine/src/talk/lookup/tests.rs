@@ -798,3 +798,12 @@ fn a_lookup_taken_back_leaves_history_without_the_promise() {
     assert_eq!(taken_back(&said), "I found some information, but it doesn't relate to your corn.");
     assert_eq!(taken_back(&format!("Let me look that up. {NOT_LOOKED_UP}")), "");
 }
+
+#[test]
+fn a_promise_to_look_cut_short_before_any_lookup_leaves_history() {
+    assert_eq!(cut_short_in_history("Let me look that up.", &[]), "");
+    assert_eq!(cut_short_in_history("Good question. Let me look that up.", &[]), "Good question.");
+    assert_eq!(cut_short_in_history("Nairobi is big.", &[]), "Nairobi is big.");
+    let looked = [Skill::Lookup { query: "tech news".into() }];
+    assert_eq!(cut_short_in_history("Let me look that up.", &looked), "Let me look that up.", "the lookup went out");
+}

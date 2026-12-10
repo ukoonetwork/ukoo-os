@@ -562,6 +562,11 @@ impl Mouth {
         self.shared.cut_off.lock().unwrap().take()
     }
 
+    /// Stopped since the reply began: what it's given now isn't said.
+    pub fn stopped(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst)
+    }
+
     /// Resolves at the next stop.
     pub fn hushed(&self) -> Notified<'_> {
         self.shared.hushed.notified()

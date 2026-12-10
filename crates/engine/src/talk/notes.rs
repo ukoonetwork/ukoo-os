@@ -218,6 +218,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
         unclear,
         heard.as_ref().map(|heard| heard.note.clone()),
         looked.as_ref().map(|looked| looked.note.clone()),
+        seen.unsaid.take().filter(|_| looked.is_none()),
         riding,
         reading_on.map(|read| read.unwrap_or_else(|shut| shut)),
         read,
