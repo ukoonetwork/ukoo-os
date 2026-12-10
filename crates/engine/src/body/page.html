@@ -1135,6 +1135,10 @@
   :is(.mem, .docs) .mchip[aria-pressed="true"] .n { color: #5b554b; }
   .mem .mbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 44px 40px 0; scrollbar-width: thin; }
   .mem .mempty { margin: 24px 0 0; color: var(--text2); font-size: 13.5px; line-height: 1.5; }
+  :is(.mem, .docs) .mmore { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 14px 10px 0;
+    color: var(--text2); font-size: 12.5px; }
+  .mem .mmore { border-top: .5px solid var(--line); }
+  .docs .mmore { padding-inline: 14px; }
   /* How Fren sees you: the profile written from the facts, and the name it calls you. */
   .mem .prof { margin-top: 20px; padding: 18px 20px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--cardline);
     background: color-mix(in srgb, var(--amber) 5%, var(--card)); }
@@ -1151,7 +1155,7 @@
   .mem .mrow:hover, .mem .mrow.on { border-radius: 12px; border-top-color: transparent; }
   .mem .mrow:hover { background: rgba(243, 238, 229, .035); }
   .mem .mrow.on { background: var(--sel); }
-  .mem .mrow:is(:hover, .on) + .mrow { border-top-color: transparent; }
+  .mem .mrow:is(:hover, .on) + :is(.mrow, .mmore) { border-top-color: transparent; }
   .mem .mopen { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 9px 0; text-align: left; }
   .mem .mico { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--fill); color: var(--text2); }
   .mem .mico .i { width: 15px; height: 15px; }
@@ -1192,9 +1196,9 @@
   .mem .mold s { color: #cfc8bc; }
   .mem .mold span { display: block; margin-top: 2px; font-size: 11.5px; }
   .mem .macts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-  .mem .mbtn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12.5px; font-weight: 600;
+  :is(.mem, .docs) .mbtn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12.5px; font-weight: 600;
     white-space: nowrap; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); }
-  .mem .mbtn:hover { background: var(--fill2); }
+  :is(.mem, .docs) .mbtn:hover { background: var(--fill2); }
   .mem .mbtn .i { width: 14px; height: 14px; }
   .mem .mbtn.red { color: var(--forget); }
   .mem .mbtn.redfill { background: var(--forget); color: #1a0a08; box-shadow: none; }
@@ -1292,6 +1296,7 @@
     :is(.mem, .docs) .mchips { margin-top: 14px; padding: 0 16px 2px 0; overflow-x: auto; scrollbar-width: none; }
     .mem .mbody { padding-right: 16px; }
     .mem .mrow { padding: 0 6px; gap: 10px; }
+    .mem .mmore { padding-inline: 6px; }
     .mem .mopen { gap: 10px; }
     .mem .mside { width: 100%; padding: 18px 16px 32px; border-left: 0; }
     .mem .pfoot .dot { display: none; }
@@ -1899,7 +1904,10 @@
     }
     document.body.classList.toggle("docs-open", open);
     $("docs-toggle").setAttribute("aria-pressed", String(open));
-    if (open) send({ type: "docs" });
+    if (open) {
+      docs.shown = PAGE;
+      send({ type: "docs" });
+    }
   }
   $("docs-toggle").addEventListener("click", () => docsOpen(!docsShown()));
 
@@ -2588,8 +2596,21 @@
     turn.append(chip);
     return chip;
   }
+  // Memory and Docs keep everything, so their lists show this many rows at a time.
+  const PAGE = 30;
+  function pageFoot(shown, of, more, rows) {
+    const click = () => {
+      more(shown + PAGE);
+      const first = document.querySelectorAll(rows)[shown];
+      first?.focus({ preventScroll: true });
+      first?.scrollIntoView({ block: "nearest" });
+    };
+    return make("div", { className: "mmore" }, make("span", { textContent: `Showing ${shown} of ${of}` }),
+      make("button", { className: "mbtn", type: "button", textContent: `Show ${Math.min(PAGE, of - shown)} more`, onclick: click }));
+  }
+
   // The Docs view: the newest plan's next step on top, then every plan and report with where it stands.
-  const docs = { list: [], chip: "all", ticked: null, loaded: false };
+  const docs = { list: [], chip: "all", ticked: null, loaded: false, shown: PAGE };
   const DOC_CHIPS = [["all", "All"], ["plan", "Plans"], ["report", "Reports"]];
   function showDocs(list) {
     docs.list = list;
@@ -2605,15 +2626,17 @@
     $("docs-clear").hidden = !words.length;
     $("docs-count").textContent = [plans && plural(plans, "plan"), reports && plural(reports, "report")].filter(Boolean).join(", ");
     $("docs-chips").replaceChildren(...DOC_CHIPS.map(([kind, name]) => make("button", { className: "mchip", type: "button", ariaPressed: String(kind === chip),
-      onclick: () => { docs.chip = kind; renderDocs(); } }, name, make("span", { className: "n", textContent: count[kind] }))));
+      onclick: () => { Object.assign(docs, { chip: kind, shown: PAGE }); renderDocs(); } }, name, make("span", { className: "n", textContent: count[kind] }))));
     const next = words.length || chip === "report" ? null : list.find((doc) => doc.kind === "plan" && doc.next);
     $("docs-next").replaceChildren(...(next ? [upNext(next)] : []));
-    const shown = list.filter((doc) => (chip === "all" || doc.kind === chip) && words.every((word) => doc.topic.toLowerCase().includes(word)));
+    const found = list.filter((doc) => (chip === "all" || doc.kind === chip) && words.every((word) => doc.topic.toLowerCase().includes(word)));
+    const shown = found.slice(0, docs.shown);
     const none = !list.length ? "Nothing kept yet. Ask Fren for a plan or a report, and it keeps what it writes."
-      : !shown.length ? `No ${chip === "all" ? "doc" : chip} has “${$("docs-q").value.trim()}” in its name.` : null;
+      : !found.length ? `No ${chip === "all" ? "doc" : chip} has “${$("docs-q").value.trim()}” in its name.` : null;
     $("docs-list").replaceChildren(...(none ? [make("p", { className: "mempty", textContent: none })] : [
       make("div", { className: "dthead mono" }, make("span", { textContent: "Doc" }), make("span", { textContent: "Where it stands" }), make("span", { textContent: "Made" })),
       ...shown.map(docRow),
+      ...(shown.length < found.length ? [pageFoot(shown.length, found.length, (more) => { docs.shown = more; renderDocs(); }, "#docs-list .drow")] : []),
     ]));
   }
   function upNext(plan) {
@@ -2652,8 +2675,8 @@
     if (docShown) docView(false);
     send({ type: "say", text: `Remind me to ${step.charAt(0).toLowerCase()}${step.slice(1)}` });
   }
-  $("docs-q").addEventListener("input", renderDocs);
-  $("docs-clear").addEventListener("click", () => { $("docs-q").value = ""; renderDocs(); $("docs-q").focus(); });
+  $("docs-q").addEventListener("input", () => { docs.shown = PAGE; renderDocs(); });
+  $("docs-clear").addEventListener("click", () => { $("docs-q").value = ""; docs.shown = PAGE; renderDocs(); $("docs-q").focus(); });
 
   // Exports. A file's name is the plan's, without the characters a Mac or Windows won't take in one.
   const fileName = (doc, extension) =>
@@ -5266,7 +5289,7 @@
 
   // Memory over the stage: what Fren remembers, where each came from, and forgetting it.
   // Everything shown comes from the engine; a search and each forget go back to it, and a forget brings the memory again.
-  const mem = { data: null, chip: "you", sel: null, talk: null, sure: false, asked: "", found: null, forgot: false, typing: 0 };
+  const mem = { data: null, chip: "you", sel: null, talk: null, sure: false, asked: "", found: null, forgot: false, typing: 0, shown: PAGE };
   const MEM_CHIPS = [["you", "About you"], ["rules", "Rules"], ["reminders", "Reminders"], ["talks", "Conversations"]];
   const MEM_EMPTY = {
     you: "Nothing learned yet. When a talk ends, Fren keeps what's worth remembering, with the words it came from.",
@@ -5331,6 +5354,7 @@
     document.body.classList.toggle("mem-open", open);
     $("mem-toggle").setAttribute("aria-pressed", String(open));
     if (open) {
+      mem.shown = PAGE;
       send({ type: "memory" });
       if (mem.graph) {
         graph.links = null;
@@ -5367,7 +5391,7 @@
     if (mem.graph) graphDraw();
   }
   function memChip(chip) {
-    Object.assign(mem, { chip, sel: null, sure: false });
+    Object.assign(mem, { chip, sel: null, sure: false, shown: PAGE });
     renderMem();
     $("mem-body").scrollTop = 0;
   }
@@ -5376,13 +5400,18 @@
   function memList() {
     const chip = mem.chip, now = Date.now();
     let items;
-    if (chip === "you" || chip === "rules") items = memFacts(chip === "rules").map((fact) => [memGroup(fact.at), factRow(fact)]);
-    else if (chip === "talks") items = mem.data.conversations.map((talk) => [memGroup(talk.started_at), talkRow(talk)]);
+    if (chip === "you" || chip === "rules") items = memFacts(chip === "rules").map((fact) => [memGroup(fact.at), () => factRow(fact), { kind: "fact", id: fact.fact }]);
+    else if (chip === "talks") items = mem.data.conversations.map((talk) => [memGroup(talk.started_at), () => talkRow(talk), { kind: "talk", id: talk.conversation }]);
     else {
       const coming = mem.data.reminders.filter((reminder) => reminder.due_at * 1000 > now).reverse();
-      items = [...coming, ...mem.data.reminders.filter((reminder) => reminder.due_at * 1000 <= now)].map((reminder) => [memGroup(reminder.due_at, true), reminderRow(reminder)]);
+      items = [...coming, ...mem.data.reminders.filter((reminder) => reminder.due_at * 1000 <= now)]
+        .map((reminder) => [memGroup(reminder.due_at, true), () => reminderRow(reminder), { kind: "reminder", id: reminder.reminder }]);
     }
-    return [chip === "you" && memProfile(), ...(items.length ? memGrouped(items) : [make("p", { className: "mempty", textContent: MEM_EMPTY[chip] })])].filter(Boolean);
+    // One picked from a search or the map stays in the list once it's cleared, however far down it is.
+    mem.shown = Math.max(mem.shown, items.findIndex(([, , sel]) => memIs(sel)) + 1);
+    const shown = items.slice(0, mem.shown).map(([group, row]) => [group, row()]);
+    return [chip === "you" && memProfile(), ...(items.length ? memGrouped(shown) : [make("p", { className: "mempty", textContent: MEM_EMPTY[chip] })]),
+      shown.length < items.length && pageFoot(shown.length, items.length, (more) => { mem.shown = more; renderMem(); }, "#mem-body .mopen")].filter(Boolean);
   }
   function memProfile() {
     const { profile = [], profile_at: at, called } = mem.data;
