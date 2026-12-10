@@ -46,7 +46,7 @@
     box-shadow: var(--glassshadow), inset 0 1px 0 var(--glassline); }
 
   /* Clip, not hidden: a button focused in a panel still sliding in scrolled the whole window sideways. */
-  .win { position: fixed; inset: 0; overflow: clip; background: radial-gradient(44% 40% at 50% 33%, rgba(255, 214, 160, .11), transparent 70%), var(--bg); }
+  .win { position: fixed; inset: 0; overflow: clip; background: var(--bg); }
 
   /* The top bar: Ukoo, then quick controls, the conversation, Memory and Settings, and Mute on its own. */
   .top { position: absolute; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 10px;
@@ -94,9 +94,7 @@
   body[data-face="speaking"] .pulse i { background: rgba(255, 236, 212, .9); animation: talk .42s ease-in-out infinite alternate; }
   /* The talk so far: your words in bone on the right, Fren's on the left by its glow, the reply being said large. */
   .thread { position: absolute; inset: var(--top) 0 calc(100px + env(safe-area-inset-bottom)); display: none; flex-direction: column; overflow-y: auto;
-    padding: 50px var(--gutter) 26px; scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none;
-    -webkit-mask-image: linear-gradient(transparent 22px, #000 64px, #000 calc(100% - 18px), transparent);
-    mask-image: linear-gradient(transparent 22px, #000 64px, #000 calc(100% - 18px), transparent); }
+    padding: 50px var(--gutter) 26px; scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none; }
   .stage.threaded .thread { display: flex; }
   .stage.showing .thread { opacity: .12; }
   .thread > * { flex: none; width: min(780px, 100%); margin-inline: auto; }
@@ -111,7 +109,8 @@
   .m.fren { align-self: flex-start; display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 16px; align-items: start; max-width: 90%; }
   .m.fren > * { grid-column: 2; }
   .m.fren > .glow { grid-column: 1; grid-row: 1 / span 9; width: 30px; height: 30px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--cardline);
-    background: radial-gradient(circle, var(--amber) 0 2.6px, rgba(240, 180, 106, .28) 3.6px, transparent 10px); }
+    display: grid; place-items: center; }
+  .m.fren > .glow::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
   .m.fren.lit > .glow { animation: glow 1.2s ease-in-out infinite alternate; }
   .m.fren p { margin: 3px 0 0; font-size: 16.5px; line-height: 1.5; color: #e2dbd0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .m.fren.big p { margin: -3px 0 0; font: 500 var(--big)/1.24 var(--disp); font-stretch: 116%; letter-spacing: -.03em; color: var(--text); }
@@ -177,7 +176,7 @@
   .card.wide { right: auto; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 12px); width: min(900px, calc(100% - 2 * var(--gutter)));
     max-height: calc(100% - var(--top) - 150px); }
   .stage.showing .face { opacity: .2; }
-  .chalk { background: radial-gradient(ellipse 80% 70% at 50% 45%, #1b1917, #0b0a09 80%); }
+  .chalk { background: #141311; }
   .card-body.board { display: block; }
   .card-body.board svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 300px); }
   .card-body.ideas { display: block; padding: 16px 22px 20px; background: transparent; }
@@ -277,13 +276,13 @@
   /* Docs over the stage, like the Library: the step up next on top, then every plan and report. Its
      header, search and chips are Memory's. */
   .docs { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow-y: auto; scrollbar-width: thin; --blue: #8aa6e6;
-    --green: #7fc8a9; background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
+    --green: #7fc8a9; background: var(--bg); }
   body.docs-open .docs { display: block; }
   body.docs-open .stage, body.docs-open .dockwrap { visibility: hidden; }
   .docs .dsmain { width: min(1080px, 100%); margin: 0 auto; padding: 24px 44px 60px; }
   .docs .dsmain :is(.mhead, .mchips) { padding-right: 0; }
   .docs .upnext { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin-top: 24px; padding: 20px 22px; border-radius: 22px;
-    background: linear-gradient(120deg, rgba(240, 180, 106, .1), rgba(240, 180, 106, .02) 60%), var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+    background: color-mix(in srgb, var(--amber) 6%, var(--card)); box-shadow: inset 0 0 0 1px var(--cardline); }
   .docs .upnext .w { flex: 1 1 320px; min-width: 0; }
   .docs .upnext .lab { font-size: 9px; color: var(--amber); }
   .docs .upnext b { display: block; margin-top: 8px; font: 600 23px/1.25 var(--disp); font-stretch: 112%; letter-spacing: -.02em; overflow-wrap: anywhere; }
@@ -401,7 +400,7 @@
   /* Settings as a view over the stage, like Memory: its sections down the side, each with
      what it's set to, and Privacy's three facts on top of its switches. */
   .setv { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; grid-template-columns: 250px minmax(0, 1fr);
-    background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
+    background: var(--bg); }
   body.set-open .setv { display: grid; }
   body.set-open .stage, body.set-open .dockwrap { visibility: hidden; }
   .srail { display: flex; flex-direction: column; gap: 2px; padding: 26px 14px 0 28px; border-right: .5px solid var(--line); }
@@ -475,7 +474,7 @@
 
   /* The Library over the stage: a list of the documents added, and a reader for one. */
   .lib { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow: hidden;
-    background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .06), transparent 70%), var(--bg);
+    background: var(--bg);
     --paper: #efe7d6; --ink: #1b1813; --serif: "Iowan Old Style", Palatino, Georgia, serif; --hand: Kalam, cursive; --slide: .35s cubic-bezier(.2, .7, .2, 1); }
   body.lib-open .lib { display: block; }
   body.lib-open .stage, body.lib-open .dockwrap { visibility: hidden; }
@@ -527,7 +526,7 @@
   .lib .lchip .n { color: var(--text2); font-size: 11.5px; }
   .lib .lchip[aria-pressed="true"] .n { color: #5b554b; }
   .lib .lcont { display: flex; align-items: center; gap: 22px; margin-top: 22px; padding: 18px 20px; border-radius: 20px;
-    background: linear-gradient(90deg, rgba(240, 180, 106, .09), rgba(240, 180, 106, .02) 60%), var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
+    background: color-mix(in srgb, var(--amber) 5%, var(--card)); box-shadow: inset 0 0 0 1px var(--cardline); }
   .lib .lcont .what { flex: 1; min-width: 0; }
   .lib .lcont .llab { font-size: 8.5px; color: var(--amber); }
   .lib .lcont h2 { margin: 7px 0 4px; font: 600 21px/1.2 var(--disp); font-stretch: 112%; letter-spacing: -.02em; overflow-wrap: anywhere; }
@@ -747,7 +746,7 @@
   .lib .ltabs [aria-pressed="true"] { background: var(--sel); color: var(--text); font-weight: 600; }
   .lib .ltabs em { font-style: normal; font-size: 11px; opacity: .7; }
   .lib .lstudy { display: flex; gap: 8px; margin-top: 14px; }
-  .lib .lstudy button { flex: 1; min-width: 0; padding: 14px; border-radius: 14px; text-align: left; background: linear-gradient(160deg, rgba(240, 180, 106, .12), rgba(240, 180, 106, .03));
+  .lib .lstudy button { flex: 1; min-width: 0; padding: 14px; border-radius: 14px; text-align: left; background: rgba(240, 180, 106, .07);
     box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .22); }
   .lib .lstudy button:hover { box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .45); }
   .lib .lstudy b { display: block; font-size: 13.5px; }
@@ -824,7 +823,7 @@
 
   /* A plan opened as a document over the stage, as the Library's reader is. */
   .docview { position: absolute; inset: var(--top) 0 0 0; z-index: 2; display: none;
-    background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
+    background: var(--bg); }
   body.doc-open .docview { display: block; }
   /* The stage's dock stays over it, to change the plan with Fren. */
   body.doc-open .stage { z-index: 3; pointer-events: none; }
@@ -856,7 +855,7 @@
   .dring .v b { font: 600 20px var(--disp); font-stretch: 110%; }
   .dring .v span { font-size: 10.5px; color: var(--text2); }
   .dnext { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 14px 16px; border-radius: 16px;
-    background: linear-gradient(90deg, rgba(240, 180, 106, .12), rgba(240, 180, 106, .03) 70%), var(--card); box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .25); }
+    background: color-mix(in srgb, var(--amber) 7%, var(--card)); box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .25); }
   .dnext > div { flex: 1; min-width: 180px; }
   .dnext .mono { font-size: 8px; color: var(--amber); }
   .dnext b { display: block; margin-top: 4px; font-size: 15px; }
@@ -956,7 +955,7 @@
   .rlab { font-size: 8.5px; color: var(--text2); }
   .rcard { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 4px 12px; margin-top: 12px; padding: 14px 15px; border-radius: 16px; color: var(--text);
     text-decoration: none; background: var(--card); box-shadow: inset 0 0 0 1px var(--cardline); }
-  .rcard:hover, .rcard.on { background: linear-gradient(160deg, rgba(240, 180, 106, .08), transparent 70%), var(--card); box-shadow: inset 0 0 0 1.5px rgba(240, 180, 106, .55); }
+  .rcard:hover, .rcard.on { background: color-mix(in srgb, var(--amber) 4%, var(--card)); box-shadow: inset 0 0 0 1.5px rgba(240, 180, 106, .55); }
   .rcard .num { grid-row: 1 / span 2; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font: 500 10px var(--mono);
     background: var(--fill2); color: #d6cfc3; }
   .rcard:hover .num, .rcard.on .num { background: var(--amber); color: #1a1208; }
@@ -1028,7 +1027,7 @@
   .study .opt .t { flex: 1; min-width: 0; }
   .study .opt .tag { display: flex; align-items: center; gap: 6px; font: 500 8.5px var(--mono); letter-spacing: .13em; text-transform: uppercase; white-space: nowrap; }
   .study .opt .tag .i { width: 13px; height: 13px; }
-  .study .opt.right { background: linear-gradient(90deg, rgba(127, 200, 169, .16), rgba(127, 200, 169, .05)); box-shadow: inset 0 0 0 1.5px rgba(127, 200, 169, .6); }
+  .study .opt.right { background: rgba(127, 200, 169, .1); box-shadow: inset 0 0 0 1.5px rgba(127, 200, 169, .6); }
   .study .opt.right .l { background: var(--green); color: #0d1a14; }
   .study .opt.right .tag { color: var(--green); }
   .study .opt.wrong { box-shadow: inset 0 0 0 1.5px rgba(255, 122, 110, .55); }
@@ -1068,7 +1067,7 @@
 
   /* Memory over the stage: what Fren remembers, where each came from, and forgetting it. */
   .mem { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; overflow: clip; --side: 420px; --blue: #8aa6e6; --green: #7fc8a9;
-    --forget: #ff7a6e; background: radial-gradient(44% 40% at 50% 0, rgba(255, 214, 160, .05), transparent 70%), var(--bg); }
+    --forget: #ff7a6e; background: var(--bg); }
   body.mem-open .mem { display: block; }
   body.mem-open .stage, body.mem-open .dockwrap { visibility: hidden; }
   .mem .mmain { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 24px 0 0 64px; transition: right .35s cubic-bezier(.2, .7, .2, 1); }
@@ -1097,7 +1096,7 @@
   .mem .mempty { margin: 24px 0 0; color: var(--text2); font-size: 13.5px; line-height: 1.5; }
   /* How Fren sees you: the profile written from the facts, and the name it calls you. */
   .mem .prof { margin-top: 20px; padding: 18px 20px; border-radius: 20px; box-shadow: inset 0 0 0 1px var(--cardline);
-    background: linear-gradient(120deg, rgba(240, 180, 106, .09), rgba(240, 180, 106, .02) 60%), var(--card); }
+    background: color-mix(in srgb, var(--amber) 5%, var(--card)); }
   .mem .plab { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 8.5px; color: var(--amber); }
   .mem .plab span { color: var(--text2); }
   .mem .prof p { margin: 9px 0 0; max-width: 720px; font: 500 17px/1.45 var(--disp); font-stretch: 104%; letter-spacing: -.01em; }
@@ -1284,7 +1283,7 @@
   @keyframes breathe { from { height: 5px; } to { height: 13px; } }
   @keyframes sweep { 0%, 100% { background: rgba(255, 236, 212, .25); } 50% { background: rgba(255, 236, 212, 1); } }
   @keyframes talk { from { height: 5px; } to { height: 14px; } }
-  @keyframes glow { to { box-shadow: inset 0 0 0 1px rgba(240, 180, 106, .5), 0 0 14px rgba(240, 180, 106, .25); } }
+  @keyframes glow { to { box-shadow: inset 0 0 0 1.5px rgba(240, 180, 106, .6); } }
 
   /* A stage too narrow for the card beside the face: it comes over the face. */
   @container stage (max-width: 1000px) {
@@ -5702,21 +5701,13 @@
     const near = new Set(sel ? sel.links.map((edge) => other(edge, sel)) : []);
     const faded = (node) => (lit && !lit.has(node.id)) || !graphIn(node);
     const ui = getComputedStyle(document.body).fontFamily, mono = getComputedStyle(document.documentElement).getPropertyValue("--mono");
-    // Topics: a soft light under the biggest, a name above each; far out, a disc each with how many it holds.
-    const biggest = new Set([...graph.groups].sort((a, b) => b.list.length - a.list.length).slice(0, 24));
+    // Topics: a name above each; far out, a disc each with how many it holds.
     for (const group of graph.groups) {
       const list = group.list.filter(graphIn);
       if (!list.length) continue;
       group.x = list.reduce((sum, node) => sum + node.x, 0) / list.length;
       group.y = list.reduce((sum, node) => sum + node.y, 0) / list.length;
       group.r = Math.max(30, Math.sqrt(list.reduce((sum, node) => sum + (node.x - group.x) ** 2 + (node.y - group.y) ** 2, 0) / list.length) * 1.5);
-      if (!biggest.has(group)) continue;
-      const gx = X(group.x), gy = Y(group.y), r = group.r * k;
-      const light = ctx.createRadialGradient(gx, gy, 0, gx, gy, r * 1.3 + 20);
-      light.addColorStop(0, `rgba(255, 214, 160, ${far ? .09 : .045})`);
-      light.addColorStop(1, "rgba(255, 214, 160, 0)");
-      ctx.fillStyle = light;
-      ctx.fillRect(gx - r * 1.3 - 20, gy - r * 1.3 - 20, 2 * (r * 1.3 + 20), 2 * (r * 1.3 + 20));
     }
     const taken = [];
     if (far) {
@@ -5819,7 +5810,7 @@
       label(ctx, taken, graph.nodes.filter((node) => node !== sel && !near.has(node) && inView(node)).sort((a, b) => b.links.length - a.links.length)
         .map((node) => [short(node), X(node.x) + 10, Y(node.y), node]), "left");
     }
-    // Topic names, mid-zoom, above their light, the biggest topics first.
+    // Topic names, mid-zoom, the biggest topics first.
     if (k < 1.5) {
       ctx.textAlign = "center";
       ctx.font = `500 10px ${mono}`;
