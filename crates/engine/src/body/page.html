@@ -5597,6 +5597,8 @@
     }
     graph.ticks = Math.max(graph.ticks, fresh ? Math.min(400, 120 + 3 * fresh) : 40);
     if (fresh === nodes.length) graph.fitted = false;
+    // Built after the view was drawn, so its counts and what's beside it are drawn again.
+    renderMem();
     graphRun();
   }
 
