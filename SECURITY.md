@@ -4,7 +4,7 @@ Ukoo OS runs on your own computer and keeps a memory of your conversations there
 
 ## Reporting a vulnerability
 
-Use GitHub's private reporting: this repository's Security tab, then "Report a vulnerability". If you can't, write to hello@ukoo.network. Please don't open a public issue. You'll hear back within 7 days, and we'll agree a date to publish with you, normally within 90 days.
+Use GitHub's private reporting: this repository's Security tab, then "Report a vulnerability". If you can't, write to support@ukoo.network. Please don't open a public issue. You'll hear back within 7 days, and we'll agree a date to publish with you, normally within 90 days.
 
 ## What's in scope
 
