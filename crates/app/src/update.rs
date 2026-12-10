@@ -52,6 +52,9 @@ pub struct Offer {
     #[serde(skip_serializing_if = "Option::is_none")]
     percent: Option<u8>,
     auto: bool,
+    /// The release's notes, which the page shows as What's new.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -153,7 +156,14 @@ fn replaceable() -> bool {
 /// updates download by themselves.
 async fn look(app: &AppHandle, updater: &Updater) -> Result<()> {
     let Some(update) = updater.check().await? else { return Ok(()) };
-    let offer = Offer { version: update.version.clone(), size: size_of(&update), state: Stage::Available, percent: None, auto: auto(app) };
+    let offer = Offer {
+        version: update.version.clone(),
+        size: size_of(&update),
+        state: Stage::Available,
+        percent: None,
+        auto: auto(app),
+        notes: notes_in(update.body.as_deref()),
+    };
     if waiting_version(&folder(app)?).as_deref() == Some(update.version.as_str()) {
         set(app, Some(Offer { state: Stage::Ready, ..offer }));
         return Ok(());
@@ -169,6 +179,11 @@ async fn look(app: &AppHandle, updater: &Updater) -> Result<()> {
     Ok(())
 }
 
+/// A release's notes, when it has any to show.
+fn notes_in(body: Option<&str>) -> Option<String> {
+    body.map(str::trim).filter(|notes| !notes.is_empty()).map(str::to_string)
+}
+
 /// The package's size, which `cargo xtask release` writes beside each platform's address; none from an older feed.
 fn size_of(update: &Update) -> Option<u64> {
     update.raw_json["platforms"].as_object()?.iter().find(|(target, _)| target.starts_with(&update.target))?.1["size"].as_u64()
@@ -181,8 +196,14 @@ async fn fetch(app: AppHandle) {
     if updates.fetching.swap(true, Ordering::SeqCst) {
         return;
     }
-    let offer =
-        Offer { version: update.version.clone(), size: size_of(&update), state: Stage::Downloading, percent: Some(0), auto: auto(&app) };
+    let offer = Offer {
+        version: update.version.clone(),
+        size: size_of(&update),
+        state: Stage::Downloading,
+        percent: Some(0),
+        auto: auto(&app),
+        notes: notes_in(update.body.as_deref()),
+    };
     set(&app, Some(offer.clone()));
     let (mut got, mut shown) = (0u64, 0u8);
     let fetched = update
@@ -254,7 +275,7 @@ fn take(app: &AppHandle, updater: &Updater) -> Result<Option<(Update, Vec<u8>)>>
 /// Puts `update` in and starts Ukoo again on it. On Windows its installer does both, and the app ends as it starts.
 fn put_in(app: &AppHandle, update: &Update, package: &[u8]) -> Result<()> {
     if let Ok(cache) = app.path().app_cache_dir() {
-        fs::write(cache.join(PUT_IN), json!({ "version": update.version }).to_string()).ok();
+        fs::write(cache.join(PUT_IN), json!({ "version": update.version, "notes": update.body }).to_string()).ok();
     }
     update.install(package)?;
     reopen(app)?;
@@ -303,9 +324,11 @@ fn say_put_in(app: &AppHandle) {
     let Ok(file) = app.path().app_cache_dir().map(|cache| cache.join(PUT_IN)) else { return };
     let Ok(put_in) = fs::read(&file) else { return };
     fs::remove_file(&file).ok();
-    let version = serde_json::from_slice::<Value>(&put_in).ok().and_then(|put_in| Some(put_in["version"].as_str()?.to_string()));
-    if version.as_deref() == Some(app.package_info().version.to_string().as_str()) {
-        let offer = Offer { version: version.unwrap_or_default(), size: None, state: Stage::Installed, percent: None, auto: auto(app) };
+    let put_in = serde_json::from_slice::<Value>(&put_in).unwrap_or_default();
+    let Some(version) = put_in["version"].as_str() else { return };
+    if version == app.package_info().version.to_string() {
+        let notes = notes_in(put_in["notes"].as_str());
+        let offer = Offer { version: version.to_string(), size: None, state: Stage::Installed, percent: None, auto: auto(app), notes };
         *app.state::<Updates>().offer.lock().unwrap() = Some(offer);
     }
 }
@@ -431,10 +454,29 @@ fn asked_by_page(app: &AppHandle, webview: &Webview) -> Result<(), String> {
     if app.state::<Shell>().shows_its_page(webview) { Ok(()) } else { Err("Only Fren's own page can ask.".into()) }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_offer_carries_its_release_notes_to_the_page() {
+        let offer = Offer {
+            version: "0.0.5".into(),
+            size: Some(44_243_355),
+            state: Stage::Available,
+            percent: None,
+            auto: false,
+            notes: notes_in(Some("  Fren keeps up on slower computers\n")),
+        };
+        assert_eq!(
+            json!(offer),
+            json!({ "version": "0.0.5", "size": 44_243_355, "state": "available", "auto": false, "notes": "Fren keeps up on slower computers" })
+        );
+        assert_eq!(notes_in(Some(" \n ")), None, "a release with no notes shows none");
+        assert_eq!(notes_in(None), None);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_helper_opens_the_app_only_once_the_old_one_has_ended() {
         let folder = std::env::temp_dir().join(format!("ukoo-reopen-test-{}", std::process::id()));
