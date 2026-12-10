@@ -7,7 +7,7 @@ resolver = "3"
 
 [workspace.package]
 # The app's number, which its updates compare: a release tag's, as `cargo xtask release` reads it (v0.0.1 is 0.0.1).
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.95"
 publish = false
