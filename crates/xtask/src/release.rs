@@ -1,7 +1,7 @@
 //! `cargo xtask release <tag>`: a draft on the releases page that release builds of Ukoo update from.
 //!
 //! On a Mac, in a clean checkout at a pushed tag, which names the app's version (`v0.0.1` is 0.0.1, `v0.1` 0.1.0);
-//! windows.yml builds the Windows installer on the tag. The updater's key is TAURI_SIGNING_PRIVATE_KEY,
+//! windows.yml builds the Windows installer on the tag and has SignPath sign it. The updater's key is TAURI_SIGNING_PRIVATE_KEY,
 //! TAURI_SIGNING_PRIVATE_KEY_PATH or ~/.tauri/ukoo-updates.key, its password asked unless
 //! TAURI_SIGNING_PRIVATE_KEY_PASSWORD holds it. APPLE_SIGNING_IDENTITY signs with a Developer ID, and APPLE_API_KEY,
 //! APPLE_API_ISSUER and APPLE_API_KEY_PATH notarize; without them it's signed ad hoc.
@@ -189,9 +189,14 @@ fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Resul
         _ => return Err(format!("windows.yml is still building {tag}: gh run watch {} --repo {origin}", last["databaseId"])),
     }
     let downloaded = out.join("windows");
-    run(Command::new("gh")
-        .args(["run", "download", &last["databaseId"].to_string(), "--repo", &origin, "--name", "Ukoo-windows-installer", "--dir"])
-        .arg(&downloaded))?;
+    let id = last["databaseId"].to_string();
+    let download =
+        |name: &str| output(Command::new("gh").args(["run", "download", &id, "--repo", &origin, "--name", name, "--dir"]).arg(&downloaded));
+    // windows.yml signs only once SignPath is set up for the repository.
+    if let Err(e) = download("Ukoo-windows-installer-signed") {
+        println!("No signed Windows installer in {tag}'s build, so SmartScreen will warn ({e})");
+        download("Ukoo-windows-installer")?;
+    }
     let built = downloaded.join(format!("Ukoo_{version}_x64-setup.exe"));
     let installer = out.join(WINDOWS);
     fs::rename(&built, &installer).map_err(|e| format!("windows.yml's build has no {}: {e}", built.display()))?;
