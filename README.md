@@ -125,6 +125,14 @@ Releases are tagged by version, such as v0.0.1.
 
 Ukoo OS is designed and directed by its founder, who decides what it should do, how Fren should behave, and what ships. Most of the code, tests and documentation were written by AI coding assistants (Claude, in Claude Code) working to the founder's plans. Every change meets the same bar whoever writes it: rustfmt, clippy with no warnings and the unit tests, and a change to how Fren talks runs the live evals before and after. The founder reads the plans and the results and decides what lands.
 
+## Code signing policy
+
+Windows releases are signed with free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org), from the first release after SignPath approves the project; until then they're unsigned, as [Get Ukoo](#get-ukoo) says. Only installers built by this repository's [windows.yml](.github/workflows/windows.yml) from a release tag are sent for signing, and each request is approved by hand.
+
+- Committers and reviewers: the [ukoonetwork](https://github.com/ukoonetwork) organisation's members.
+- Approvers: its owner, [@bigchiano](https://github.com/bigchiano).
+- Privacy: Ukoo has no accounts and no telemetry. [What stays on your computer](#what-stays-on-your-computer) lists everything it sends and when.
+
 ## Contributing, security, licence
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to propose a change, and the sign-off each commit carries.
