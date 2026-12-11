@@ -31,6 +31,8 @@ const ANCHOR_WORDS: usize = 10;
 const RIDES_FOR: u8 = 3;
 // A title longer than this is "the article" when Fren offers to go back to it.
 const TITLE_WORDS: usize = 8;
+// The most of a Library page read so far that goes under their words, its end kept: about 400 tokens of a 4,096 window.
+const PAGE_CHARS: usize = 1_500;
 
 /// What a reading is started from.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +69,17 @@ pub struct BookAt {
     pub pages: usize,
     pub parts: usize,
     pub turns_pages: bool,
+}
+
+/// The Library page a reading is on, for the note under what they say when they stop it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnPage {
+    pub book: String,
+    pub page: usize,
+    pub pages: usize,
+    pub heading: Option<String>,
+    /// Teaching, the page's words up to the part explained; read aloud, the reading's own words are the page's.
+    pub taught: Option<String>,
 }
 
 /// A reading in hand: its title, and where it is when it's a Library document.
@@ -313,13 +326,19 @@ pub struct Reader {
     lead: Option<(String, bool)>,
     /// The piece last handed to the voice; none when it was the lead.
     handed: Option<usize>,
+    on: Option<OnPage>,
 }
 
 impl Reader {
     /// Ready to read from the start of the sentence `place` is in, saying `lead` first.
     pub fn new(text: Text, place: usize, lead: Option<&str>) -> Self {
         let place = text.sentence_of(place);
-        Self { text, place, from: place, next: place, lead: lead.map(|lead| (lead.to_string(), false)), handed: None }
+        Self { text, place, from: place, next: place, lead: lead.map(|lead| (lead.to_string(), false)), handed: None, on: None }
+    }
+
+    /// A Library page's reading, which its note names.
+    pub fn on_page(self, on: OnPage) -> Self {
+        Self { on: Some(on), ..self }
     }
 
     /// The piece it goes on from: the first of the sentence the last stop came in.
@@ -403,7 +422,24 @@ impl Reader {
     /// The note that goes with their next turns, after a stop in `piece`.
     pub fn riding(&self, piece: usize) -> Riding {
         let read = self.text.just_read(piece);
-        Riding { note: paused(&self.text.title, &site(&self.text.link), &read), turns: RIDES_FOR, read }
+        let (note, place) = match &self.on {
+            Some(on) => {
+                let so_far = match &on.taught {
+                    Some(words) => words.clone(),
+                    None => self.text.pieces[..=piece.min(self.text.len().saturating_sub(1))].join(" "),
+                };
+                (
+                    paused_on(on, &tail(&so_far, PAGE_CHARS), &read),
+                    format!("(You're partway through {}; they'll say when to go on.)", on.doing()),
+                )
+            }
+            None => {
+                let (title, site) = (&self.text.title, site(&self.text.link));
+                let place = format!("(You're partway through reading \"{title}\" ({site}) aloud to them; they'll say when to go on.)");
+                (paused(title, &site, &read), place)
+            }
+        };
+        Riding { note, place, turns: RIDES_FOR, read }
     }
 }
 
@@ -429,10 +465,11 @@ impl Saved {
 }
 
 /// What was just read, going with their next few turns while the reading is paused, so a question about a word or a
-/// line gets the text, not a guess.
+/// line gets the text, not a guess; after those, only where it is, for as long as it stays paused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Riding {
     note: String,
+    place: String,
     turns: u8,
     read: String,
 }
@@ -443,11 +480,12 @@ impl Riding {
         &self.read
     }
 
-    pub fn this_turn(&mut self) -> Option<String> {
-        (self.turns > 0).then(|| {
-            self.turns -= 1;
-            self.note.clone()
-        })
+    pub fn this_turn(&mut self) -> String {
+        if self.turns == 0 {
+            return self.place.clone();
+        }
+        self.turns -= 1;
+        self.note.clone()
     }
 }
 
@@ -463,6 +501,45 @@ fn paused(title: &str, site: &str, just_read: &str) -> String {
          If they ask about a word, a line or what it means, answer from this, in your own words. You haven't read past it, \
          so don't guess what comes next, and don't offer to carry on reading: they'll say when.)"
     )
+}
+
+impl OnPage {
+    /// "reading \"Microeconomics\" aloud to them, page 12 of 40, in \"Elasticity\"".
+    fn doing(&self) -> String {
+        let (book, page, pages) = (&self.book, self.page, self.pages);
+        let doing = if self.taught.is_some() { "teaching" } else { "reading" };
+        let heading = self
+            .heading
+            .as_ref()
+            .filter(|heading| !heading.is_empty() && !heading.eq_ignore_ascii_case(book))
+            .map_or(String::new(), |h| format!(", in \"{h}\""));
+        format!("{doing} \"{book}\" aloud to them, page {page} of {pages}{heading}")
+    }
+}
+
+/// The note under what they say while a Library page's reading is paused: the place, the page so far and the last lines.
+fn paused_on(on: &OnPage, so_far: &str, just_said: &str) -> String {
+    let last = if on.taught.is_some() { "The last you said" } else { "The last you read" };
+    format!(
+        "(You're {}, and they stopped you to talk. The page so far: \"{so_far}\" {last}: \"{just_said}\" If they ask \
+         about a word, a line, the page or what it means, answer from this, in your own words. You haven't read past it, so \
+         don't guess what comes next, and don't offer to carry on: they'll say when.)",
+        on.doing()
+    )
+}
+
+/// The last `most` characters of `words` or fewer, from a word's start, marked as cut.
+fn tail(words: &str, most: usize) -> String {
+    if words.len() <= most {
+        return words.to_string();
+    }
+    let mut from = words.len() - most;
+    while !words.is_char_boundary(from) {
+        from += 1;
+    }
+    let rest = &words[from..];
+    let rest = rest.split_once(char::is_whitespace).map_or(rest, |(_, after)| after);
+    format!("\u{2026}{}", rest.trim_start())
 }
 
 /// What goes under a hello that starts a conversation, when there's a reading to go on with: `start` and `hello` are
@@ -838,10 +915,47 @@ mod tests {
         assert_eq!(text.just_read(2), "Batteries got cheap. Prices fell by 90% in a decade,", "only up to where it stopped");
         assert_eq!(text.just_read(0), "Why batteries got cheap.");
         let mut riding = Reader::new(text, 0, None).riding(2);
-        let note = riding.this_turn().unwrap();
+        let note = riding.this_turn();
         assert!(note.contains("\"Why batteries got cheap\" (example.com)"), "{note}");
         assert!(note.contains("The last you read: \"Batteries got cheap. Prices fell by 90% in a decade,\""), "{note}");
-        assert!(riding.this_turn().is_some() && riding.this_turn().is_some() && riding.this_turn().is_none(), "three turns");
+        assert_eq!((riding.this_turn(), riding.this_turn()), (note.clone(), note), "three turns");
+        let place = riding.this_turn();
+        assert_eq!(
+            place,
+            "(You're partway through reading \"Why batteries got cheap\" (example.com) aloud to them; they'll say when to go on.)"
+        );
+        assert_eq!(riding.this_turn(), place, "and its place for as long as it's paused");
+    }
+
+    #[test]
+    fn a_library_pages_note_names_its_place_and_the_page_so_far() {
+        let on = OnPage { book: "Microeconomics".into(), page: 12, pages: 40, heading: Some("Elasticity".into()), taught: None };
+        let mut riding = Reader::new(text(), 0, None).on_page(on.clone()).riding(3);
+        let note = riding.this_turn();
+        assert!(note.starts_with("(You're reading \"Microeconomics\" aloud to them, page 12 of 40, in \"Elasticity\""), "{note}");
+        assert!(
+            note.contains("The page so far: \"Why batteries got cheap. Batteries got cheap. Prices fell by 90% in a decade, and nobody saw it coming.\""),
+            "{note}"
+        );
+        (0..2).for_each(|_| _ = riding.this_turn());
+        assert_eq!(
+            riding.this_turn(),
+            "(You're partway through reading \"Microeconomics\" aloud to them, page 12 of 40, in \"Elasticity\"; they'll say when to go on.)"
+        );
+        let taught = OnPage { taught: Some("Elasticity is how much demand moves with price.".into()), heading: None, ..on };
+        let note = Reader::new(text(), 0, None).on_page(taught).riding(0).this_turn();
+        assert!(note.starts_with("(You're teaching \"Microeconomics\" aloud to them, page 12 of 40, and"), "{note}");
+        assert!(note.contains("The page so far: \"Elasticity is how much") && note.contains("The last you said:"), "{note}");
+    }
+
+    #[test]
+    fn a_long_page_so_far_keeps_its_end() {
+        let words = format!("{} the last words.", "Elasticity matters here. ".repeat(100));
+        let cut = tail(&words, PAGE_CHARS);
+        assert!(cut.len() <= PAGE_CHARS + '\u{2026}'.len_utf8() && cut.ends_with("the last words."), "{cut}");
+        assert!(cut.starts_with("\u{2026}Elasticity") || cut.starts_with("\u{2026}matters") || cut.starts_with("\u{2026}here."), "{cut}");
+        assert_eq!(tail("Short page.", PAGE_CHARS), "Short page.");
+        assert_eq!(tail("ab\u{e9}\u{e9} cd", 4), "\u{2026}cd", "cut on a character, then a word");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::memory::library::shelf::{self, Book, Kept, Leaving, Mark, Place};
 use crate::memory::store::{Speaker, Store};
 use crate::mind::llama::{ChatOpts, Client};
 use crate::setup::plan::{Part, With};
-use crate::talk::aloud::{BookAt, Leaf, Opened, Reader, Saved, Source, Text, Unread};
+use crate::talk::aloud::{BookAt, Leaf, OnPage, Opened, Reader, Saved, Source, Text, Unread};
 use crate::talk::chat::{Parts, Seen};
 use crate::talk::reply::say_line;
 use crate::talk::screen::Screen;
@@ -252,6 +252,7 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
         return Ok((Reader::new(spoken(parts, &link(book.id, page), &title, &said), 0, None), opened));
     }
     let turns_pages = turns_pages(store).unwrap_or(false);
+    let on = OnPage { book: book.title.clone(), page, pages: book.pages, heading: book.heading_on(page).map(str::to_string), taught: None };
     let opened = Opened { title: title.clone(), book: Some(BookAt { leaf, pages: book.pages, parts: last_part, turns_pages }) };
     match leaf.mode {
         Mode::Read => {
@@ -270,7 +271,7 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
             let place = resume.and_then(|saved| saved.place_in(&text)).unwrap_or(from);
             let lead = (place == 0).then(|| format!("Page {page}."));
             desk.last = None;
-            Ok((Reader::new(text, place, lead.as_deref()), opened))
+            Ok((Reader::new(text, place, lead.as_deref()).on_page(on), opened))
         }
         Mode::Teach => {
             *parts.screen.lighting.lock().unwrap() = None;
@@ -309,7 +310,10 @@ pub(super) async fn fetch(parts: Parts<'_>, seen: &mut Seen, leaf: Leaf, resume:
                 let messages = teach::teach(&book.title, page, heading, &next.words, &said, How::Plain);
                 desk.ahead = Some((next_leaf, write(parts, messages, EXPLAIN_TOKENS, teach::say_schema())));
             }
-            Ok((Reader::new(text, 0, None), opened))
+            let taught =
+                kept.iter().filter(|earlier| earlier.part <= part.part && earlier.kind == Kind::Text).map(|earlier| earlier.words.as_str());
+            let on = OnPage { taught: Some(taught.collect::<Vec<_>>().join(" ")), ..on };
+            Ok((Reader::new(text, 0, None).on_page(on), opened))
         }
     }
 }

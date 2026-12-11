@@ -11,7 +11,7 @@ use crate::skills::{self, Camera, DEFS, Def};
 use crate::steps;
 
 /// The contract's version: a change to what the Mind reads gets a new one.
-pub const VERSION: &str = "v2.52";
+pub const VERSION: &str = "v2.53";
 pub const NUM_CTX: u32 = 4096;
 // Room for a recipe or a list of steps, about 500 tokens; the rules keep chat short.
 pub const NUM_PREDICT: i32 = 1024;

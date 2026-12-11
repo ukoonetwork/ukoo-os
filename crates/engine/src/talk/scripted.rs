@@ -721,6 +721,50 @@ async fn what_was_just_read_goes_to_the_mind_while_a_reading_is_paused() {
 }
 
 #[tokio::test]
+async fn a_question_mid_read_gets_the_library_page_its_on() {
+    use crate::memory::library;
+    use crate::talk::aloud::Leaf;
+    use crate::talk::library::fetch;
+    use ukoo_core::library::teach::How;
+    use ukoo_protocol::Mode;
+
+    let mut room = Room::new("library-mid-read", Abilities::default(), &[OK; 5]).await;
+    let filler = "Demand falls as the price of a good rises, other things being equal, and buyers turn to cheaper goods instead.";
+    let mut paragraphs = vec![filler; 20];
+    paragraphs
+        .extend(["Elasticity measures how far demand moves when the price changes.", "A good with close substitutes has elastic demand."]);
+    let file = library::word_file(&room.folder, "micro.docx", "Microeconomics", &paragraphs);
+    let book = library::add(&room.store, &file, now()).unwrap().book;
+    let pages = room.store.book(book).unwrap().unwrap().pages;
+    assert!(pages >= 2, "{pages} pages");
+    room.says("Hello.").await;
+    let leaf = Leaf { book, page: pages, part: None, mode: Mode::Read, how: How::Plain };
+    let mut seen = std::mem::take(&mut room.seen);
+    let Ok((mut reader, _)) = fetch(room.parts(), &mut seen, leaf, None).await else { panic!("the page wasn't fetched") };
+    room.seen = seen;
+    (0..20).for_each(|_| _ = reader.next_piece(Duration::ZERO, 0));
+    let stopped_in = reader.stopped(None);
+    room.seen.aloud = Some(reader.riding(stopped_in));
+    for said in ["What was that last bit?", "Why does that matter?", "Okay.", "Is that true for food too?"] {
+        room.says(said).await;
+    }
+
+    let asked = room.asked();
+    let place = format!("aloud to them, page {pages} of {pages}");
+    let first = &asked[1];
+    assert!(
+        first.starts_with("What was that last bit?") && first.contains(&format!("(You're reading \"Microeconomics\" {place}, and they")),
+        "{first}"
+    );
+    assert!(first.contains("The page so far: \"") && first.contains("Elasticity measures how far demand moves"), "{first}");
+    assert!(first.contains("The last you read: \"") && first.contains("close substitutes has elastic demand."), "{first}");
+    assert!(asked[3].contains("The page so far"), "the page rides three turns: {}", asked[3]);
+    let fourth = &asked[4];
+    assert!(fourth.contains(&format!("(You're partway through reading \"Microeconomics\" {place}")), "then its place: {fourth}");
+    assert!(!fourth.contains("The page so far"), "{fourth}");
+}
+
+#[tokio::test]
 async fn a_reading_left_partway_is_offered_once_at_the_next_hello() {
     let mut room = Room::new("aloud-hello", Abilities::default(), &[OK]).await;
     let earlier = room.store.start_conversation(now() - 6 * 3600).unwrap();

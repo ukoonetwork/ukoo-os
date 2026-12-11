@@ -1688,7 +1688,7 @@ mod tests {
         let mut reader = Reader::new(Text::new(link, Some("Why the grid is slow to change"), words), 0, None);
         (0..10).for_each(|_| _ = reader.next_piece(std::time::Duration::ZERO, 0));
         let stopped_in = reader.stopped(None);
-        let note = reader.riding(stopped_in).this_turn().unwrap();
+        let note = reader.riding(stopped_in).this_turn();
         // What each line asks, and words a reply that takes it up has.
         let asked: [(&str, &[&str]); 3] = [
             ("Wait, what does ossified mean?", &["rigid", "stiff", "set in", "hard", "fixed", "unchang", "stuck", "outdated", "old"]),

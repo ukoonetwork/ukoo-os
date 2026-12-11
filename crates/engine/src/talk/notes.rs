@@ -167,7 +167,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     let smaller_note = smaller.as_ref().map(|(_, _, step)| smaller::note(step));
     // What was just read aloud stays with the next turns while the reading is paused, so "what does that word mean?"
     // gets the text.
-    let read = seen.aloud.as_mut().and_then(Riding::this_turn);
+    let read = seen.aloud.as_mut().map(Riding::this_turn);
     // When to ask back, or only keep them going, is the engine's call: left to the talk rules, it asked far less often
     // than the reference speaker and never only kept them going. An opening, a check of a word, a plan said back or what a lookup found
     // is enough already, and so is an ask for more, for a plan laid out or for a number of things.
