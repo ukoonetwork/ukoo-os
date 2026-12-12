@@ -131,6 +131,8 @@ pub struct Word {
     pub text: String,
     pub lower: String,
     pub ends_clause: bool,
+    /// A full stop, a question mark, an exclamation mark or a semicolon came straight after it: not a comma or a colon.
+    pub ends_sentence: bool,
 }
 
 /// What's said as words, without the punctuation around each.
@@ -138,8 +140,15 @@ pub fn words(text: &str) -> Vec<Word> {
     text.split_whitespace()
         .filter_map(|chunk| {
             let word = chunk.trim_matches(|c: char| !c.is_alphanumeric());
-            let ends_clause = chunk.trim_end_matches(['"', '\'', ')', '\u{201d}']).ends_with([',', '.', ';', ':', '!', '?']);
-            (!word.is_empty()).then(|| Word { text: word.to_string(), lower: word.to_lowercase().replace('\u{2019}', "'"), ends_clause })
+            let end = chunk.trim_end_matches(['"', '\'', ')', '\u{201d}']);
+            let ends_sentence = end.ends_with(['.', ';', '!', '?']);
+            let ends_clause = ends_sentence || end.ends_with([',', ':']);
+            (!word.is_empty()).then(|| Word {
+                text: word.to_string(),
+                lower: word.to_lowercase().replace('\u{2019}', "'"),
+                ends_clause,
+                ends_sentence,
+            })
         })
         .collect()
 }

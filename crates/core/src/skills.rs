@@ -3,6 +3,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::text::{self, Word};
+
 pub mod defs;
 mod seeing;
 
@@ -365,42 +367,64 @@ const STRUCTURES: &[&str] = &[
 /// out or drawing a plan or layout, a whiteboard or the board, a mind map) and aren't the person drawing it themselves.
 /// "I'll sketch it on paper later." got one every time.
 pub fn asks_for_a_sketch(said: &str, offer: Option<&str>) -> bool {
-    let words = sketch_words(said);
+    let words = text::words(said);
     let asked = names_a_sketch(&words).into_iter().any(|i| asked_of_fren(&words, i));
-    asked || offer.is_some_and(|last| last.trim_end().ends_with('?') && !names_a_sketch(&sketch_words(last)).is_empty())
+    asked || offer.is_some_and(|last| last.trim_end().ends_with('?') && !names_a_sketch(&text::words(last)).is_empty())
 }
 
 /// Whether the words ask Fren to draw what a sketch can't, a thing or a person ("Draw me a mango."), or whether it can
 /// draw at all: each got a board of made-up words.
 pub fn asks_for_a_drawing(said: &str) -> bool {
-    let words = sketch_words(said);
-    (0..words.len()).any(|i| DRAW.contains(&words[i].as_str()) && !draws_words(&words, i) && asked_of_fren(&words, i))
+    let words = text::words(said);
+    (0..words.len()).any(|i| DRAW.contains(&words[i].lower.as_str()) && !draws_words(&words, i) && asked_to_draw(&words, i))
 }
 
 /// Whether the sketch word at `i` is asked of Fren, not the speaker drawing it themselves.
-fn asked_of_fren(words: &[String], i: usize) -> bool {
-    words.iter().any(|word| word == "you") || i == 0 || !THEIR_OWN.contains(&words[i - 1].as_str())
+fn asked_of_fren(words: &[Word], i: usize) -> bool {
+    words.iter().any(|word| word.lower == "you") || i == 0 || !THEIR_OWN.contains(&words[i - 1].lower.as_str())
+}
+
+// Just before a drawing word, who's asked to draw: "can you draw", "Fren draw…", "let's sketch it".
+const TO_FREN: &[&str] = &["you", "u", "fren", "let's", "lets"];
+// Between an ask and its drawing word: "please draw", "can you just sketch", "would you mind drawing", "try drawing",
+// "I want you to draw".
+const LEADS: &[&str] = &["please", "pls", "just", "now", "also", "go", "quickly", "maybe", "try", "mind", "to", "um", "uh"];
+// A new ask starts after these, as after a comma: "look it up and draw it", "okay draw it".
+const OPENS: &[&str] = &["and", "then", "so", "okay", "ok", "yeah", "yes", "alright", "hey"];
+// Just before a drawing word, these make it a thing named: "a drawing of a cat", "the sketch".
+const NAMING: &[&str] = &["a", "an", "the", "this", "that", "these", "those", "one", "some", "another", "any"];
+
+/// Whether the drawing word at `i` asks Fren to draw, which looks a drawing up online: said to Fren ("Draw me a mango",
+/// "can you sketch the nucleus?"), or a drawing named ("a diagram of the heart"), as `asked_of_fren` reads it. Not
+/// something else drawing: "How does it draw the street in 3D?" showed the poster of a film, StreetDance 3D.
+fn asked_to_draw(words: &[Word], i: usize) -> bool {
+    let word = words[i].lower.as_str();
+    let named = i.checked_sub(1).is_some_and(|before| !words[before].ends_clause && NAMING.contains(&words[before].lower.as_str()))
+        || (!words[i].ends_clause && words.get(i + 1).is_some_and(|next| next.lower == "of"));
+    if named || !(SKETCH.contains(&word) || DRAW.contains(&word)) {
+        return asked_of_fren(words, i);
+    }
+    // Who draws: the nearest word before it in its clause that isn't a lead.
+    let who = words[..i].iter().rev().take_while(|before| !before.ends_clause).find(|before| !LEADS.contains(&before.lower.as_str()));
+    // "Draws", "drawn", "sketched": said of something else, never asked.
+    matches!(word, "draw" | "drawing" | "sketch" | "sketching")
+        && who.is_none_or(|who| TO_FREN.contains(&who.lower.as_str()) || OPENS.contains(&who.lower.as_str()))
 }
 
 /// Whether "draw" at `i` asks for words on the board: the talk ("Draw what we've got", "draw this out"), or a structure
 /// within eight words (a talk's "project" is the seventh; further on it was a later clause in the friends' corpus).
-fn draws_words(words: &[String], i: usize) -> bool {
-    words.get(i + 1).is_some_and(|word| word == "what")
-        || words.iter().skip(i + 1).take(3).any(|word| word == "out")
-        || words.iter().skip(i + 1).take(8).any(|word| STRUCTURES.contains(&word.as_str()))
-}
-
-fn sketch_words(text: &str) -> Vec<String> {
-    let text = text.replace('’', "'");
-    text.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()).collect()
+fn draws_words(words: &[Word], i: usize) -> bool {
+    words.get(i + 1).is_some_and(|word| word.lower == "what")
+        || words.iter().skip(i + 1).take(3).any(|word| word.lower == "out")
+        || words.iter().skip(i + 1).take(8).any(|word| STRUCTURES.contains(&word.lower.as_str()))
 }
 
 /// Where the words name a sketch.
-fn names_a_sketch(words: &[String]) -> Vec<usize> {
+fn names_a_sketch(words: &[Word]) -> Vec<usize> {
     (0..words.len())
         .filter(|&i| {
             let (word, before, after) =
-                (words[i].as_str(), i.checked_sub(1).map(|b| words[b].as_str()), words.get(i + 1).map(String::as_str));
+                (words[i].lower.as_str(), i.checked_sub(1).map(|b| words[b].lower.as_str()), words.get(i + 1).map(|w| w.lower.as_str()));
             SKETCH.contains(&word)
                 || (DRAW.contains(&word) && draws_words(words, i))
                 || matches!(word, "whiteboard" | "diagram")
@@ -656,6 +680,12 @@ mod tests {
             "Draw Amara.",
             "Yeah, draw draw tomatoes",
             "Try drawing the first telephone.",
+            "Fren draw me a mango",
+            "Could you please draw the heart?",
+            "I want you to draw a zebra.",
+            "Would you mind drawing a zebra?",
+            "Look it up and draw it.",
+            "Can you show me a drawing of a cat?",
         ] {
             assert!(asks_for_a_drawing(said) && !asks_for_a_sketch(said, None), "{said}");
         }
@@ -666,6 +696,13 @@ mod tests {
             "I'll draw it myself tonight.",
             "Could you open the drawer?",
             "can you draw me an ideal boiler plate rust project?",
+            // Something else drawing: the first showed a film's poster for "street in 3d while the car drives".
+            "Look up Tesla's new Reality View. How does it draw the street in 3D while the car drives?",
+            "How does the car draw the road?",
+            "Do you know how the screen draws the road?",
+            "I'm drawing a picture for my niece.",
+            "She paints and draws portraits.",
+            "Do you know how to draw a cat?",
         ] {
             assert!(!asks_for_a_drawing(said), "{said}");
         }

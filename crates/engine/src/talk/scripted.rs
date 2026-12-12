@@ -743,6 +743,22 @@ async fn asked_to_draw_a_project_it_puts_up_the_board() {
 }
 
 #[tokio::test]
+async fn asked_how_something_draws_it_draws_nothing() {
+    let answer = r#"{"say": "It turns what the cameras see into a 3D scene.", "do": []}"#;
+    let picture =
+        r#"{"say": "The cars are made up from the camera feed.", "do": [{"skill": "show", "kind": "image", "query": "Reality View"}]}"#;
+    let mut room = Room::new("draws", Abilities { show: true, ..Abilities::default() }, &[answer, picture]).await;
+    // Once a drawing of "street in 3d while the car drives" was looked up and shown: a film's poster.
+    room.says("Look up Tesla's new Reality View. How does it draw the street in 3D while the car drives?").await;
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "It turns what the cameras see into a 3D scene.".to_string()), "no drawing looked for");
+    room.says("And how does it draw the other cars?").await;
+    let offered = "The cars are made up from the camera feed. Want to see it?";
+    assert_eq!(room.kept()[3], (Speaker::Ukoo, offered.to_string()), "a picture nobody asked to see");
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 0);
+    assert_eq!(room.did(), [None, None]);
+}
+
+#[tokio::test]
 async fn what_was_just_read_goes_to_the_mind_while_a_reading_is_paused() {
     let mut room = Room::new("aloud", Abilities::default(), &[OK]).await;
     let words = "Prices fell by 90% in a decade. The ossified grid couldn't keep up.";

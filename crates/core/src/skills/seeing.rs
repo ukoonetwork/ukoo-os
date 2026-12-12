@@ -1,10 +1,11 @@
 //! Whether the words ask to see something, and what: a map, a picture, or a drawing of a thing rather than a board of the
 //! talk's words.
 
-use super::{DRAW, SKETCH, STRUCTURES, ShowKind, Skill, asked_of_fren};
-use crate::text::says_any;
+use super::{DRAW, SKETCH, STRUCTURES, ShowKind, Skill, asked_to_draw, asks_for_a_drawing};
+use crate::text::{self, says_any};
 
-// Asking to see something: "show me…", "what does it look like?", "can I see it?".
+// Asking to see something: "show me…", "what does it look like?", "can I see it?". Asked to draw, it shows a drawing
+// (`asks_for_a_drawing`).
 const SEEING: &[&str] = &[
     "show",
     "picture",
@@ -21,7 +22,6 @@ const SEEING: &[&str] = &[
     "maps",
     "diagram",
     "diagrams",
-    "draw",
     "look like",
     "looks like",
     "see it",
@@ -42,7 +42,8 @@ pub fn unasked_show(skill: &Skill, said: &str, offer: Option<&str>) -> bool {
 /// The words ask to see something, or answer Fren's last line asking about one. The question needn't end the line: "What
 /// part of Kenya? I couldn't find a map of Kenya." then "Nairobi." asks for a map.
 fn asked_to_see(said: &str, offer: Option<&str>) -> bool {
-    says_any(said, SEEING) || offer.is_some_and(|last| last.contains('?') && says_any(last, SEEING))
+    let offers = |last: &str| says_any(last, SEEING) || says_any(last, &["draw"]);
+    says_any(said, SEEING) || asks_for_a_drawing(said) || offer.is_some_and(|last| last.contains('?') && offers(last))
 }
 
 // What a map or a picture is called in "a map of Mombasa", "some pictures of the Simien Mountains".
@@ -141,26 +142,18 @@ const AFTER_THE_DRAWING: &[&str] =
 /// "a diagram of H2O", "draw me a mango". A board of words got "H2O is the chemical formula" when the molecule was wanted.
 /// None for the talk's sketches, a plan or a project's layout ("draw me an ideal Rust project"), or no sketch at all.
 pub fn sketch_of_a_thing(said: &str) -> Option<String> {
-    let words: Vec<(String, bool)> = said
-        .replace('’', "'")
-        .split_whitespace()
-        .map(|word| {
-            let ends = word.ends_with(['.', '?', '!', ';']);
-            (word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase(), ends)
-        })
-        .filter(|(word, _)| !word.is_empty())
-        .collect();
-    let plain: Vec<String> = words.iter().map(|(word, _)| word.clone()).collect();
+    let words = text::words(said);
     let drawing = |word: &str| SKETCH.contains(&word) || DRAW.contains(&word) || word == "diagram";
-    (0..words.len()).filter(|&i| drawing(&words[i].0) && asked_of_fren(&plain, i)).find_map(|i| {
-        if words[i].1 {
+    (0..words.len()).filter(|&i| drawing(&words[i].lower) && asked_to_draw(&words, i)).find_map(|i| {
+        if words[i].ends_sentence {
             return None;
         }
         let mut thing: Vec<&str> = Vec::new();
-        for (word, ends) in &words[i + 1..] {
-            let word = word.as_str();
+        for after in &words[i + 1..] {
+            // A thing runs on past a comma: "the structure, molecular structure of hydrogen".
+            let (word, ends) = (after.lower.as_str(), after.ends_sentence);
             if thing.is_empty() && BEFORE_THE_THING.contains(&word) {
-                if *ends {
+                if ends {
                     break;
                 }
                 continue;
@@ -170,7 +163,7 @@ pub fn sketch_of_a_thing(said: &str) -> Option<String> {
                 break;
             }
             thing.push(word);
-            if *ends {
+            if ends {
                 break;
             }
         }
@@ -216,11 +209,18 @@ mod tests {
         ] {
             assert!(!unasked_show(&picture, asked, None) && !unasked_show(&map, asked, None), "{asked}");
         }
-        for unasked in ["Where is Lalibela?", "Tell me about its churches.", "Look up the tallest building in Africa.", "I see."] {
+        for unasked in [
+            "Where is Lalibela?",
+            "Tell me about its churches.",
+            "Look up the tallest building in Africa.",
+            "I see.",
+            "Look up Tesla's new Reality View. How does it draw the street in 3D while the car drives?",
+        ] {
             assert!(unasked_show(&picture, unasked, None) && unasked_show(&map, unasked, None), "{unasked}");
         }
         // A yes to Fren's question offering one, the Mind's own or the engine's.
         assert!(!unasked_show(&map, "Yes please.", Some("It's in northern Ethiopia. Want me to show you a map?")));
+        assert!(!unasked_show(&picture, "Go on.", Some("Want me to draw it?")));
         assert!(!unasked_show(&picture, "Sure.", Some("They're cut from the rock. Want to see it?")));
         assert!(unasked_show(&map, "Yes please.", Some("Want me to tell you more?")), "an offer of something else");
         assert!(unasked_show(&map, "Thanks.", Some("Here's a map of Lalibela.")), "no offer");
@@ -280,6 +280,8 @@ mod tests {
             ("Draw me a mango.", "mango"),
             ("Show me a diagram of the heart.", "heart"),
             ("Could you sketch the nucleus of an atom please", "nucleus of an atom"),
+            ("Can you do a quick sketch of the heart?", "heart"),
+            ("Look up the Nile and draw the delta.", "delta"),
         ] {
             assert_eq!(sketch_of_a_thing(said).as_deref(), Some(thing), "{said}");
         }
@@ -295,6 +297,8 @@ mod tests {
             "I'll sketch it on paper later.",
             "I want to see the molecular bond, the molecular structure.",
             "Sketch the plan.",
+            "Look up Tesla's new Reality View. How does it draw the street in 3D while the car drives?",
+            "I'm drawing a picture for my niece.",
         ] {
             assert_eq!(sketch_of_a_thing(said), None, "{said}");
         }
