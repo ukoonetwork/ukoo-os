@@ -166,7 +166,7 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     if let (Some(face), Some(mouth)) = (face, &audio.mouth) {
         let awake = audio.ears.as_ref().map(|ears| ears.awake.clone());
         watch_saying(face.clone(), mouth.clone(), screen.replies.clone(), screen.lighting.clone());
-        watch_face(face, mouth.clone(), screen.replying.clone(), screen.looking.clone(), awake, calling.clone());
+        watch_face(face, mouth.clone(), screen.replying.clone(), screen.looking.clone(), screen.looking_up.clone(), awake, calling.clone());
     }
     let mut status = Status {
         mind: mind.contract.model.clone(),

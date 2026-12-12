@@ -14,7 +14,7 @@ use ukoo_core::report::Read;
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Switch;
 use ukoo_core::{layout, notice, smaller, steps};
-use ukoo_protocol::Shows;
+use ukoo_protocol::{Face, Shows, ToClient};
 
 use crate::body::eyes::Eyes;
 use crate::body::show::Lookups;
@@ -174,6 +174,16 @@ fn reader_sent(sent: &mut tokio::sync::broadcast::Receiver<String>) -> Vec<(Stri
             let event: serde_json::Value = serde_json::from_str(&text).ok()?;
             let kind = event["type"].as_str().filter(|kind| ["book", "page", "open_book", "close_book"].contains(kind))?;
             Some((kind.to_string(), event["book"].as_i64()?))
+        })
+        .collect()
+}
+
+/// The faces the page was sent since last asked.
+fn faces_sent(sent: &mut tokio::sync::broadcast::Receiver<String>) -> Vec<Face> {
+    std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|text| match serde_json::from_str(&text) {
+            Ok(ToClient::State { state }) => Some(state),
+            _ => None,
         })
         .collect()
 }
@@ -550,9 +560,33 @@ async fn a_look_puts_its_photo_on_the_face_page() {
     let photo = room.folder.join("photo.jpg");
     std::fs::write(&photo, b"jpeg").unwrap();
     room.eyes = Some(Eyes::new("scripted", Some(photo)));
+    let mut sent = room.with_page().await;
     room.says("Show me a picture of me.").await;
     assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1);
     assert_eq!(room.kept()[1], (Speaker::Ukoo, "Let me look. A red cup.".to_string()));
+    assert!(faces_sent(&mut sent).contains(&Face::Looking), "the page says the camera is on");
+}
+
+#[tokio::test]
+async fn the_cameras_photo_shown_says_the_camera_is_on() {
+    let show = r#"{"say": "Here you go.", "do": [{"skill": "show", "kind": "camera"}]}"#;
+    let mut room = Room::new("camera-show", Abilities { see: true, show: true, ..Abilities::default() }, &[show]).await;
+    let photo = room.folder.join("photo.jpg");
+    std::fs::write(&photo, b"jpeg").unwrap();
+    room.eyes = Some(Eyes::new("scripted", Some(photo)));
+    let mut sent = room.with_page().await;
+    room.says("Show me what your camera sees.").await;
+    assert_eq!(room.screen.shown.load(Ordering::SeqCst), 1);
+    assert!(faces_sent(&mut sent).contains(&Face::Looking));
+}
+
+#[tokio::test]
+async fn a_lookup_shows_as_looking_it_up_never_as_the_camera() {
+    let mut room = Room::new("lookup-face", Abilities::default(), &[r#"{"say": "I couldn't get through just now.", "do": []}"#]).await;
+    let mut sent = room.with_page().await;
+    room.says("Look up the population of Lagos.").await;
+    let faces = faces_sent(&mut sent);
+    assert!(faces.contains(&Face::LookingUp) && !faces.contains(&Face::Looking), "{faces:?}");
 }
 
 #[tokio::test]

@@ -7,7 +7,10 @@ use ukoo_protocol::Face;
 pub struct Doing {
     pub calling: bool,
     pub speaking: bool,
+    /// The camera is on.
     pub looking: bool,
+    /// Online, looking something up.
+    pub looking_up: bool,
     pub replying: bool,
     pub awake: Option<bool>,
 }
@@ -20,6 +23,8 @@ impl Doing {
             Face::Speaking
         } else if self.looking {
             Face::Looking
+        } else if self.looking_up {
+            Face::LookingUp
         } else if self.replying {
             Face::Thinking
         } else {
@@ -38,9 +43,11 @@ mod tests {
 
     #[test]
     fn shows_the_face_that_matters_most() {
-        assert_eq!(Doing { calling: true, speaking: true, looking: true, replying: true, awake: Some(true) }.face(), Face::Calling);
+        let everything = Doing { calling: true, speaking: true, looking: true, looking_up: true, replying: true, awake: Some(true) };
+        assert_eq!(everything.face(), Face::Calling);
         assert_eq!(Doing { speaking: true, looking: true, replying: true, ..Doing::default() }.face(), Face::Speaking);
-        assert_eq!(Doing { looking: true, replying: true, ..Doing::default() }.face(), Face::Looking);
+        assert_eq!(Doing { looking: true, looking_up: true, replying: true, ..Doing::default() }.face(), Face::Looking, "the camera first");
+        assert_eq!(Doing { looking_up: true, replying: true, ..Doing::default() }.face(), Face::LookingUp);
         assert_eq!(Doing { replying: true, awake: Some(false), ..Doing::default() }.face(), Face::Thinking);
         assert_eq!(Doing { awake: Some(true), ..Doing::default() }.face(), Face::Listening);
         assert_eq!(Doing { awake: Some(false), ..Doing::default() }.face(), Face::Asleep);

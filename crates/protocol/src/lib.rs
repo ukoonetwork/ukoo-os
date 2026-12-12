@@ -877,7 +877,10 @@ pub enum Face {
     Idle,
     Listening,
     Thinking,
+    /// The camera is on.
     Looking,
+    /// Online, looking something up.
+    LookingUp,
     Speaking,
     Asleep,
     Calling,
@@ -1361,6 +1364,7 @@ mod tests {
                 r#"{"type":"studied","book":1,"kind":"quiz","pages":[1,34],"right":7,"of":10,"missed":[{"item":40,"text":"What does a price elasticity above one mean?","page":31}]}"#,
             ),
             (ToClient::State { state: Face::Listening }, r#"{"type":"state","state":"listening"}"#),
+            (ToClient::State { state: Face::LookingUp }, r#"{"type":"state","state":"looking_up"}"#),
             (
                 ToClient::MindNew {
                     name: "UFren 0.4".into(),

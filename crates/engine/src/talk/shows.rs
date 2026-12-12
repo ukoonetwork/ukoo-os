@@ -204,7 +204,12 @@ async fn show(parts: Parts<'_>, kind: ShowKind, query: Option<&str>) -> Result<S
     }
     let (card, what) = match (kind, query, rover) {
         (ShowKind::Camera, _, _) => match eyes {
-            Some(eyes) => (looked_up(eyes.snapshot().await, "My camera didn't work.".into())?, "the camera's photo".to_string()),
+            Some(eyes) => {
+                screen.looking(true);
+                let photo = eyes.snapshot().await;
+                screen.looking(false);
+                (looked_up(photo, "My camera didn't work.".into())?, "the camera's photo".to_string())
+            }
             None => return Err("My camera's off.".into()),
         },
         (ShowKind::Map, None, Some(rover)) => (rover.camp(), "the camp".to_string()),

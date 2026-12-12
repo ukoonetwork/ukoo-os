@@ -1,6 +1,6 @@
 //! Looking something up when asked, during the turn: the top pages on the web when this Mac has a web search, the web's
 //! news of the last week when it's about something recent; without one, the opening of the best Wikipedia page, and
-//! nothing for what's new. Asked at once and each given IN_TIME, with the face looking
+//! nothing for what's new. Asked at once and each given IN_TIME, with the face looking it up
 //! meanwhile. Only the words looked up leave the computer. What the words ask, where they're read and what the Mind
 //! reads of the answer are `ukoo-core`'s (`lookup`). Asked for a website by its address, it opens that page instead.
 
@@ -76,11 +76,11 @@ pub(super) async fn look_up(store: &Store, lookups: &Lookups, screen: &Screen, a
     }
 }
 
-/// What the site's own page says, with the face looking meanwhile. One that won't open or holds no words to read is
-/// looked up by its address instead.
+/// What the site's own page says, with the face looking it up meanwhile. One that won't open or holds no words to read
+/// is looked up by its address instead.
 async fn open(lookups: &Lookups, screen: &Screen, site: &Site, sources: Sources) -> Looked {
     screen.note(&format!("Opening {}…", site.address));
-    screen.looking(true);
+    screen.looking_up(true);
     let started = Instant::now();
     let page = in_time(lookups.page(&site.link)).await.map(|html| lookup::visited(site, &html));
     let outcome = match page {
@@ -94,13 +94,13 @@ async fn open(lookups: &Lookups, screen: &Screen, site: &Site, sources: Sources)
             fetch(lookups, &site.address, sources, screen).await
         }
     };
-    screen.looking(false);
+    screen.looking_up(false);
     screen.note(&format!("{} in {:.1} s.", what_came_back(&outcome), started.elapsed().as_secs_f64()));
     looked(&site.address, &outcome)
 }
 
-/// What `query` finds, with the face looking meanwhile; the weather isn't looked up, since the news has no forecast for
-/// where they are.
+/// What `query` finds, with the face looking it up meanwhile; the weather isn't looked up, since the news has no
+/// forecast for where they are.
 pub(super) async fn find(lookups: &Lookups, screen: &Screen, query: &str, sources: Sources) -> Looked {
     if lookup::forecast(query) {
         screen.note(&format!("Not looking up \"{query}\": a lookup doesn't know where you are."));
@@ -125,26 +125,26 @@ pub(super) async fn found(lookups: &Lookups, screen: &Screen, query: &str, sourc
     }
 }
 
-/// Fetches with the face looking meanwhile, and says on the screen what came back.
+/// Fetches with the face looking it up meanwhile, and says on the screen what came back.
 async fn shown(lookups: &Lookups, screen: &Screen, query: &str, sources: Sources) -> Outcome {
     screen.note(&format!("Looking up \"{query}\"…"));
-    screen.looking(true);
+    screen.looking_up(true);
     let started = Instant::now();
     let outcome = fetch(lookups, query, sources, screen).await;
-    screen.looking(false);
+    screen.looking_up(false);
     screen.note(&format!("{} in {:.1} s.", what_came_back(&outcome), started.elapsed().as_secs_f64()));
     outcome
 }
 
 /// The note for "tell me more" just after a lookup or a story Fren told: more of the page it came from, the one Fren's
-/// last words (`said_last`) told of, read in time, with the face looking meanwhile; or, as the error, the note saying it
-/// wouldn't open.
+/// last words (`said_last`) told of, read in time, with the face looking it up meanwhile; or, as the error, the note
+/// saying it wouldn't open.
 pub(super) async fn read_on(lookups: &Lookups, screen: &Screen, raised: &Raised, said_last: &str) -> Result<String, String> {
     screen.note(&format!("Reading more on \"{}\"…", raised.topic));
-    screen.looking(true);
+    screen.looking_up(true);
     let page =
         in_time(async { research::article(lookups, raised.page(said_last)).await.ok_or_else(|| anyhow!("no words on the page")) }).await;
-    screen.looking(false);
+    screen.looking_up(false);
     match page {
         Ok(page) if !page.trim().is_empty() => Ok(lookup::read_on(&raised.topic, &page)),
         _ => {

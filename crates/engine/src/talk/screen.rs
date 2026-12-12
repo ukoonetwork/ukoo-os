@@ -83,13 +83,14 @@ pub(super) fn paced(pace: i8) -> String {
     }
 }
 
-/// With a voice, the face follows the sound: speaking while there's any, looking while the camera's photo is described,
-/// thinking while a reply is being written.
+/// With a voice, the face follows the sound: speaking while there's any, looking while the camera's photo is taken and
+/// described, looking it up while a lookup is online, thinking while a reply is being written.
 pub(super) fn watch_face(
     page: Page,
     mouth: Arc<Mouth>,
     replying: Arc<AtomicBool>,
     looking: Arc<AtomicBool>,
+    looking_up: Arc<AtomicBool>,
     awake: Option<Arc<AtomicBool>>,
     calling: Arc<AtomicBool>,
 ) {
@@ -100,6 +101,7 @@ pub(super) fn watch_face(
                 calling: calling.load(Ordering::SeqCst),
                 speaking: mouth.busy(),
                 looking: looking.load(Ordering::SeqCst),
+                looking_up: looking_up.load(Ordering::SeqCst),
                 replying: replying.load(Ordering::SeqCst),
                 awake: awake.as_ref().map(|awake| awake.load(Ordering::SeqCst)),
             }
@@ -156,6 +158,8 @@ pub(super) struct Screen {
     pub(super) replying: Arc<AtomicBool>,
     /// While the camera's photo is taken and described.
     pub(super) looking: Arc<AtomicBool>,
+    /// While a lookup is online, so the page never says the camera is on for one.
+    pub(super) looking_up: Arc<AtomicBool>,
     /// How many things have been shown, so the camp's map stops moving once something else is.
     pub(super) shown: Arc<AtomicU64>,
     /// How many replies the page has been sent, the one it shows last, so what the voice says lights the right one.
@@ -176,6 +180,7 @@ impl Screen {
             page,
             replying: Arc::new(AtomicBool::new(false)),
             looking: Arc::new(AtomicBool::new(false)),
+            looking_up: Arc::new(AtomicBool::new(false)),
             shown: Arc::new(AtomicU64::new(0)),
             replies: Arc::new(AtomicU64::new(0)),
             lighting: Lighting::default(),
@@ -292,10 +297,18 @@ impl Screen {
         self.shown.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// For the camera only: the page says it's on.
     pub(super) fn looking(&self, on: bool) {
         self.looking.store(on, Ordering::SeqCst);
         if on {
             self.state(Face::Looking);
+        }
+    }
+
+    pub(super) fn looking_up(&self, on: bool) {
+        self.looking_up.store(on, Ordering::SeqCst);
+        if on {
+            self.state(Face::LookingUp);
         }
     }
 

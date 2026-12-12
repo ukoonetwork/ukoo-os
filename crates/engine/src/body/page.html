@@ -90,7 +90,7 @@
   body[data-face="asleep"] .pulse i { background: rgba(255, 236, 212, .14); }
   body[data-face="listening"] .pulse i:nth-child(n+3):nth-child(-n+5), body[data-face="calling"] .pulse i:nth-child(n+3):nth-child(-n+5) { background: rgba(255, 236, 212, .95); }
   body[data-face="listening"] .pulse i:nth-child(4), body[data-face="calling"] .pulse i:nth-child(4) { animation: breathe 1.4s ease-in-out infinite alternate; }
-  body[data-face="thinking"] .pulse i, body[data-face="looking"] .pulse i { animation: sweep 1.3s ease-in-out infinite; }
+  body[data-face="thinking"] .pulse i, body[data-face="looking"] .pulse i, body[data-face="looking_up"] .pulse i { animation: sweep 1.3s ease-in-out infinite; }
   body[data-face="speaking"] .pulse i { background: rgba(255, 236, 212, .9); animation: talk .42s ease-in-out infinite alternate; }
   /* The talk so far: your words in bone on the right, Fren's on the left by its glow, the reply being said large. */
   .thread { position: absolute; inset: var(--top) 0 calc(100px + env(safe-area-inset-bottom)); display: none; flex-direction: column; overflow-y: auto;
@@ -252,7 +252,7 @@
   body.mic-off:not([data-face="speaking"]) .mic .muted-icon { display: block; }
   .mic::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid transparent; }
   body[data-face="listening"] .mic::after { border-color: rgba(230, 220, 200, .55); animation: ring 1.8s ease-out infinite; }
-  body[data-face="thinking"] .mic::after, body[data-face="looking"] .mic::after { border-top-color: rgba(230, 220, 200, .85); animation: spin .9s linear infinite; }
+  body[data-face="thinking"] .mic::after, body[data-face="looking"] .mic::after, body[data-face="looking_up"] .mic::after { border-top-color: rgba(230, 220, 200, .85); animation: spin .9s linear infinite; }
   body[data-face="calling"] .mic { animation: call .5s ease-in-out infinite alternate; }
 
   .empty { margin: 0; color: var(--text2); font-size: 13.5px; text-align: center; }
@@ -2110,15 +2110,18 @@
   const devPanel = (open) => document.body.classList.toggle("dev-open", open);
   $("title").addEventListener("click", (e) => { if (e.altKey) devPanel(!document.body.classList.contains("dev-open")); });
 
-  // The field has five states: looking is busy like thinking, and calling waits for an answer like listening.
-  const FIELD = { looking: "thinking", calling: "listening" };
+  // The field has five states: looking (the camera) and looking it up are busy like thinking, and calling waits for an
+  // answer like listening.
+  const FIELD = { looking: "thinking", looking_up: "thinking", calling: "listening" };
+  // The camera's words are a promise: a lookup never shows them.
+  const HINTS = { looking: "The camera is on for a moment.", looking_up: "Looking it up online…" };
   function setState(state) {
     face.state = state;
     const shown = starting ? "asleep" : state;
     document.body.dataset.face = shown;
     $("field").dataset.state = FIELD[shown] ?? shown;
     $("hint").textContent = starting ? `Ready in about ${Math.max(1, Math.round(starting.left_ms / 1000))} s · ${STEPS[starting.step] ?? "starting"}`
-      : offline ? OFFLINE : state === "looking" ? "The camera is on for a moment." : "";
+      : offline ? OFFLINE : HINTS[state] ?? "";
     const speaking = state === "speaking";
     $("talk").setAttribute("aria-label", muted ? "Unmute" : speaking ? "Stop Fren talking" : micOff ? "Turn the microphone on and talk" : "Talk to Fren");
     $("talk").title = muted ? "Unmute (⇧⌘M)" : speaking ? "Stop (Esc)" : micOff ? "Microphone off: Talk turns it on (Space)"
@@ -4577,7 +4580,7 @@
   function readerState() {
     const dock = $("lib-dock"), play = $("lib-play");
     if (!play || dock.hidden) return;
-    const speaking = face.state === "speaking", listening = ["listening", "calling"].includes(face.state), thinking = ["thinking", "looking"].includes(face.state);
+    const speaking = face.state === "speaking", listening = ["listening", "calling"].includes(face.state), thinking = ["thinking", "looking", "looking_up"].includes(face.state);
     dock.dataset.doing = muted ? "muted" : speaking ? "speaking" : listening ? "listening" : thinking ? "thinking" : "idle";
     $("lib-doing").textContent = muted ? "Muted" : speaking ? (lib.qa?.reply === talk.n ? "Answering" : lib.mode === "teach" ? "Teaching" : "Reading")
       : listening ? "Listening" : thinking ? "Thinking" : "Stopped · ask anything";
