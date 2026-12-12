@@ -865,6 +865,19 @@ async fn a_lookup_said_with_none_chosen_is_asked_for_once() {
 }
 
 #[tokio::test]
+async fn a_check_asked_for_lets_the_minds_lookup_go_out() {
+    let replies = [
+        r#"{"say": "Let me look that up.", "do": [{"skill": "lookup", "query": "China tech news"}]}"#,
+        r#"{"say": "I couldn't get through just now.", "do": []}"#,
+    ];
+    let mut room = Room::new("lookup-check", Abilities::default(), &replies).await;
+    room.says("Can you help me check the latest news in China about tech?").await;
+    let asked = room.asked();
+    assert!(asked.last().unwrap().contains("look \"China tech news\" up online"), "{asked:?}");
+    assert_eq!(room.kept()[1], (Speaker::Ukoo, "Let me look that up. I couldn't get through just now.".to_string()));
+}
+
+#[tokio::test]
 async fn a_promise_to_look_up_what_nobody_asked_for_is_taken_back() {
     let replies = [r#"{"say": "Let me look that up.", "do": [{"skill": "lookup", "query": "distance to the moon"}]}"#];
     let mut room = Room::new("lookup-unasked", Abilities::default(), &replies).await;

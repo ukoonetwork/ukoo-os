@@ -128,6 +128,11 @@ const LEADS: &[&str] = &["you", "please", "pls", "just", "go", "and", "then", "f
 const RESEARCH: &[&str] = &["research", "do some research", "do research", "do a bit of research", "do a little research", "dig into"];
 // Beside LEADS, research is asked for together: "can we do some research…", "let's dig into…".
 const TOGETHER: &[&str] = &["we", "let's", "lets"];
+// Asked for, these let the Mind's own lookup go out, though the engine takes no topic from them: "check" can mean the
+// oven, and only the Mind can tell that "can you check the latest news in China" means online.
+const CHECKS: &[&str] = &["check", "find"];
+// Beside LEADS, a check asked for help with: "can you help me check…". "Me" alone isn't one: "let me check".
+const HELP: &[&str] = &["help me", "help us"];
 // "Look up" alone, or before where to look, is a job for a body: "look up at the sky", "look up here".
 const LOOK_UP: &[&str] = &["look up"];
 const BODY: &[&str] = &[
@@ -244,8 +249,9 @@ pub fn outright(said: &str) -> Option<Lookup> {
 /// Whether the words ask Fren to look something up, though maybe not in words the engine takes a topic from: with
 /// unasked lookups off, the Mind's own lookup goes out only then.
 pub fn asks_to_look(said: &str) -> bool {
-    let leads = [LEADS, TOGETHER].concat();
-    outright(said).is_some() || text::asked_after(&text::words(said), RESEARCH, &leads, ENDS, MOST_WORDS).is_some()
+    let words = text::words(said);
+    let asked = |phrases: &[&str], leads: &[&str]| text::asked_after(&words, phrases, leads, ENDS, MOST_WORDS).is_some();
+    outright(said).is_some() || asked(RESEARCH, &[LEADS, TOGETHER].concat()) || asked(CHECKS, &[LEADS, HELP].concat())
 }
 
 // Questions a small Mind answers from memory, and gets wrong: Once, UFren v5, which hadn't learned the `lookup`
@@ -614,6 +620,9 @@ mod tests {
             "Research that.",
             "Let's dig into the history of Lagos.",
             "Look up the tallest building in Africa.",
+            "Can you help me check the latest news in China about tech?",
+            "Check who won the match last night.",
+            "Please find the cheapest flight to Mombasa.",
         ] {
             assert!(asks_to_look(said), "{said}");
         }
@@ -622,6 +631,9 @@ mod tests {
             "My research on bees is done.",
             "I'm doing research on batteries.",
             "How far away is the moon?",
+            "Let me check the oven.",
+            "I'll check the news later.",
+            "I can't find my keys.",
         ] {
             assert!(!asks_to_look(said), "{said}");
         }

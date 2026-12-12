@@ -177,11 +177,17 @@ pub fn after(words: &[Word], phrases: &[&str], ends: &[&str], most: usize) -> Op
 }
 
 /// Like `after`, for a phrase said as a request: at the start of what's said or of a clause, or straight after one of
-/// `leads` ("can you", "please"). "Find out when the bus comes" asks; "I'll find out tomorrow" doesn't.
+/// `leads` ("can you", "please", "help me"). "Find out when the bus comes" asks; "I'll find out tomorrow" doesn't.
 pub fn asked_after(words: &[Word], phrases: &[&str], leads: &[&str], ends: &[&str], most: usize) -> Option<String> {
     let (first, next) = phrase_at(words, phrases)?;
-    let asks = first == 0 || words[first - 1].ends_clause || leads.contains(&words[first - 1].lower.as_str());
+    let asks = first == 0 || words[first - 1].ends_clause || leads.iter().any(|lead| led_by(&words[..first], lead));
     asks.then(|| topic_from(words, next, ends, most))
+}
+
+/// Whether the words end with `lead`, a word or a few: "help me".
+fn led_by(before: &[Word], lead: &str) -> bool {
+    let lead: Vec<&str> = lead.split(' ').collect();
+    before.len() >= lead.len() && before[before.len() - lead.len()..].iter().zip(&lead).all(|(word, lead)| word.lower == *lead)
 }
 
 /// Where the earliest of `phrases` is in the words, the longest of those starting there ("stop following the news on",
