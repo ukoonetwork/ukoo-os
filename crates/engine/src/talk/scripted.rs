@@ -872,15 +872,17 @@ async fn with_no_web_search_advice_is_asked_for_without_one() {
 
 #[tokio::test]
 async fn a_question_on_facts_goes_online_only_with_unasked_lookups_on() {
-    let question = "Who is the president of Ghana?";
-    let mut room = Room::new("unasked-off", Abilities::default(), &[OK]).await;
-    room.says(question).await;
-    assert!(!room.asked()[0].contains("up online"), "off until they switch it on: {:?}", room.asked());
+    // The second was once left to the Mind, which made up how the car flies.
+    for (n, question) in ["Who is the president of Ghana?", "How does Tesla's new flying Roadster actually fly?"].into_iter().enumerate() {
+        let mut room = Room::new(&format!("unasked-off-{n}"), Abilities::default(), &[OK]).await;
+        room.says(question).await;
+        assert!(!room.asked()[0].contains("up online"), "off until they switch it on: {:?}", room.asked());
 
-    let mut room = Room::new("unasked-on", Abilities::default(), &[OK]).await;
-    room.store.set_setting(lookup::UNASKED, "on").unwrap();
-    room.says(question).await;
-    assert!(room.asked()[0].contains("up online"), "{:?}", room.asked());
+        let mut room = Room::new(&format!("unasked-on-{n}"), Abilities::default(), &[OK]).await;
+        room.store.set_setting(lookup::UNASKED, "on").unwrap();
+        room.says(question).await;
+        assert!(room.asked()[0].contains("up online"), "{:?}", room.asked());
+    }
 }
 
 #[tokio::test]

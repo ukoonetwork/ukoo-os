@@ -301,6 +301,9 @@ const FACTS: &[&str] = &[
 ];
 // What's released, asked when: "Oh, it comes with the house?" asks nothing to look up.
 const RELEASES: &[&str] = &["come out", "comes out", "coming out"];
+// Beside RECENT, said of something named, it's newer than a small Mind knows: asked how Tesla's new flying Roadster flies,
+// UFren 0.3 made up propellers. Only as written, so "New York" isn't one.
+const NEW: &[&str] = &["new", "newer", "newest", "upcoming"];
 // What a question opens with, once what's said before it is off.
 const QUESTIONS: &[&str] = &[
     "who", "who's", "what", "what's", "which", "when", "when's", "where", "how", "is", "are", "was", "were", "does", "do", "did", "can",
@@ -315,16 +318,22 @@ const THEIRS: &[&str] = &["you're", "you've", "you'd", "you'll", "we're", "we've
 // Longer ones are more often talk than a question to look up.
 const MOST_QUESTION_WORDS: usize = 20;
 
-/// A question about something a small Mind gets wrong from memory (FACTS), looked up as asked: for a talk's question Exa
-/// found the law, where the Mind's few words found articles around it. Not one about them, the time or the weather, nor
-/// one that names nothing else ("Is that legal?").
+/// A question about something a small Mind gets wrong from memory (FACTS), or about something named that's new or
+/// recent, looked up as asked: for a talk's question Exa found the law, where the Mind's few words found articles around
+/// it. Not one about them, the time or the weather, nor one that names nothing else ("Is that legal?", "What's new?").
 pub fn fact(said: &str) -> Option<Lookup> {
     let question = |sentence: String| -> Option<Lookup> {
         let asked = unframed(&sentence);
         let words = text::words(&asked);
         let opening = words.first().map(|word| word.lower.as_str()).unwrap_or_default();
         let opens = QUESTIONS.contains(&opening);
-        let on_facts = text::holds_any(&words, FACTS) || (["when", "when's"].contains(&opening) && text::holds_any(&words, RELEASES));
+        // Written as a name past its first word, which is capitalised anyway: "Tesla's", "iPhone", "5G".
+        let written =
+            words.iter().skip(1).any(|word| names(&word.text) && word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()));
+        let fresh = words.iter().any(|word| NEW.contains(&word.text.as_str())) || text::holds_any(&words, RECENT);
+        let on_facts = text::holds_any(&words, FACTS)
+            || (["when", "when's"].contains(&opening) && text::holds_any(&words, RELEASES))
+            || (fresh && written);
         let theirs = words.iter().any(|word| personal(&word.text) || THEIRS.contains(&word.lower.as_str()));
         // A short word names something when it's written as a name: "the US", "AI".
         let named = words.iter().any(|word| {
@@ -710,6 +719,39 @@ mod tests {
             "Oh it comes with the house?",
             "And when administrations change, policies change.",
             "How much money this costs.",
+        ] {
+            assert_eq!(fact(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn looks_up_something_named_that_is_new_or_recent() {
+        let question = "How does Tesla's new flying Roadster actually fly?";
+        assert_eq!(fact(question), wide(question.trim_end_matches('?')), "answered from memory, wrongly, once");
+        for (said, query) in [
+            ("What can the new iPhone do?", "What can the new iPhone do"),
+            ("Hey Fren, how fast is Nvidia's newest chip?", "how fast is Nvidia's newest chip"),
+            ("Is the upcoming Avatar film any good?", "Is the upcoming Avatar film any good"),
+        ] {
+            assert_eq!(fact(said), wide(query), "{said}");
+        }
+        for (said, query) in [
+            ("What did Safaricom announce yesterday?", "What did Safaricom announce yesterday"),
+            ("Who scored for Arsenal last night?", "Who scored for Arsenal last night"),
+        ] {
+            assert_eq!(fact(said), news(query), "{said}");
+        }
+        // Nothing named, "New" as a name, about them or the time, or not a question.
+        for said in [
+            "What's new?",
+            "What's a good name for a new puppy?",
+            "Why do new shoes hurt?",
+            "Will it rain today?",
+            "Is New York expensive to live in?",
+            "Did you watch the new show on Netflix?",
+            "How was your day today?",
+            "What time does the Arsenal game start tonight?",
+            "Google released a new phone today.",
         ] {
             assert_eq!(fact(said), None, "{said}");
         }
