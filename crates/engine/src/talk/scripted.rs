@@ -886,6 +886,23 @@ async fn a_question_on_facts_goes_online_only_with_unasked_lookups_on() {
 }
 
 #[tokio::test]
+async fn someone_fren_knows_is_not_looked_up_as_news() {
+    let question = "Is Amara coming today?";
+    let mut room = Room::new("known-stranger", Abilities::default(), &[OK]).await;
+    room.store.set_setting(lookup::UNASKED, "on").unwrap();
+    room.says(question).await;
+    assert!(room.asked()[0].contains("up online"), "a name it doesn't know goes out: {:?}", room.asked());
+
+    let mut room = Room::new("known-friend", Abilities::default(), &[OK]).await;
+    room.store.set_setting(lookup::UNASKED, "on").unwrap();
+    let talk = room.store.start_conversation(now() - 3600).unwrap();
+    room.store.add_fact("fact", "Zuri's sister Amara is visiting.", "my sister Amara", talk, now() - 3600, &[1.0]).unwrap();
+    room.says(question).await;
+    assert!(!room.asked()[0].contains("up online"), "{:?}", room.asked());
+    assert_eq!(crate::talk::lookup::people(&room.store).unwrap(), ["Zuri", "Amara"]);
+}
+
+#[tokio::test]
 async fn a_lookup_the_mind_chose_is_looked_up_and_answered_from() {
     let replies = [
         r#"{"say": "Let me look that up.", "do": [{"skill": "lookup", "query": "physical AI"}]}"#,

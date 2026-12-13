@@ -106,7 +106,10 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     // With unasked lookups off, only words that ask in so many words go out.
     let unasked_ok = crate::talk::lookup::unasked(store)?;
     let looking = (topic.is_none() && matches!(mind.contract.body, contract::Body::Nothing))
-        .then(|| if unasked_ok { lookup::asked(said) } else { lookup::outright(said) })
+        .then(|| {
+            anyhow::Ok(if unasked_ok { lookup::asked_knowing(said, &crate::talk::lookup::people(store)?) } else { lookup::outright(said) })
+        })
+        .transpose()?
         .flatten();
     // A topic to follow or drop, or "anything new?", is the engine's to catch: the Mind has no skill for it.
     let heard =

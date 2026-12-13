@@ -663,6 +663,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What the facts nothing has replaced say.
+    pub fn fact_texts(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT text FROM facts WHERE kind = 'fact' AND replaced_by IS NULL")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether a rule told for the day is still on at `now`.
     pub fn rules_for_today(&self, now: i64) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM facts WHERE kind = 'preference' AND replaced_by IS NULL AND ends_at > ?1)";

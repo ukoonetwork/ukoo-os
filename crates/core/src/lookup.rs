@@ -219,7 +219,13 @@ const ASKING: &[&str] = &[
 
 /// What the words ask to look up, if anything: asked outright, or a question on facts a small Mind gets wrong.
 pub fn asked(said: &str) -> Option<Lookup> {
-    outright(said).or_else(|| fact(said))
+    asked_knowing(said, &[])
+}
+
+/// What `asked` looks up, where a name of someone they know (`people`) names nothing new: "Is Amara coming today?" is
+/// theirs, not the news.
+pub fn asked_knowing(said: &str, people: &[String]) -> Option<Lookup> {
+    outright(said).or_else(|| fact_knowing(said, people))
 }
 
 /// What the words ask in so many words to look up: "look up…", "check the news on…", an address to visit.
@@ -322,14 +328,25 @@ const MOST_QUESTION_WORDS: usize = 20;
 /// recent, looked up as asked: for a talk's question Exa found the law, where the Mind's few words found articles around
 /// it. Not one about them, the time or the weather, nor one that names nothing else ("Is that legal?", "What's new?").
 pub fn fact(said: &str) -> Option<Lookup> {
+    fact_knowing(said, &[])
+}
+
+fn fact_knowing(said: &str, people: &[String]) -> Option<Lookup> {
+    let known = |word: &str| {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric()).replace('\u{2019}', "'");
+        let bare = bare.strip_suffix("'s").unwrap_or(&bare);
+        people.iter().any(|name| name.eq_ignore_ascii_case(bare))
+    };
     let question = |sentence: String| -> Option<Lookup> {
         let asked = unframed(&sentence);
         let words = text::words(&asked);
         let opening = words.first().map(|word| word.lower.as_str()).unwrap_or_default();
         let opens = QUESTIONS.contains(&opening);
         // Written as a name past its first word, which is capitalised anyway: "Tesla's", "iPhone", "5G".
-        let written =
-            words.iter().skip(1).any(|word| names(&word.text) && word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()));
+        let written = words
+            .iter()
+            .skip(1)
+            .any(|word| names(&word.text) && word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()) && !known(&word.text));
         let fresh = words.iter().any(|word| NEW.contains(&word.text.as_str())) || text::holds_any(&words, RECENT);
         let on_facts = text::holds_any(&words, FACTS)
             || (["when", "when's"].contains(&opening) && text::holds_any(&words, RELEASES))
@@ -755,6 +772,17 @@ mod tests {
         ] {
             assert_eq!(fact(said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn someone_they_know_is_not_news() {
+        let people = ["Amara".to_string(), "Kofi".to_string()];
+        for said in ["Is Amara coming today?", "How's Kofi's new job going?", "Did Amara see the new place yesterday?"] {
+            assert!(fact(said).is_some(), "a name it doesn't know is looked up: {said}");
+            assert_eq!(asked_knowing(said, &people), None, "{said}");
+        }
+        assert_eq!(asked_knowing("Is Amara's new Tesla any good?", &people), wide("Is Amara's new Tesla any good"));
+        assert_eq!(asked_knowing("Look up Kofi Annan.", &people), asked("Look up Kofi Annan."), "asked outright, it looks");
     }
 
     #[test]

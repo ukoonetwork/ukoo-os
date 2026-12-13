@@ -51,6 +51,28 @@ pub fn unasked(store: &Store) -> Result<bool> {
     Ok(store.setting(UNASKED)?.as_deref() == Some("on"))
 }
 
+/// The people Fren knows: their own name and whoever a fact of theirs is about, "Amara" in "Amara works at…" or
+/// "Zuri's sister Amara…", so a question about one isn't looked up as news. A fact that opens on a thing ("Tesla makes
+/// their car.") keeps it home as well, rarely.
+pub fn people(store: &Store) -> Result<Vec<String>> {
+    let bare = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric()).replace('\u{2019}', "'");
+        word.strip_suffix("'s").unwrap_or(&word).to_string()
+    };
+    let named = |word: &String| word.chars().next().is_some_and(char::is_uppercase);
+    let mut people = Vec::new();
+    for fact in store.fact_texts()? {
+        let mut words = fact.split_whitespace();
+        let Some(first) = words.next() else { continue };
+        people.extend(Some(bare(first)).filter(named));
+        if first.ends_with("'s") || first.ends_with("\u{2019}s") {
+            people.extend(words.map(bare).find(named));
+        }
+    }
+    people.extend(store.setting(crate::talk::chatty::OWNER_NAME)?);
+    Ok(people)
+}
+
 /// What a running Fren looks things up with: the web searches as well, in the order `ukoo web` set, when this Mac's
 /// keychain holds their keys. A keychain that won't answer is said on the screen, and lookups go on without the web.
 pub(super) fn lookups(store: &Store, screen: &Screen) -> Result<Lookups> {
