@@ -87,11 +87,43 @@ impl Asked {
 /// the report?", "I'll write a report on it".
 pub fn asked(said: &str) -> Option<Asked> {
     let words = text::words(said);
-    words
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| REPORTS.contains(&word.lower.as_str()))
-        .find_map(|(at, _)| asked_at(&words, at).map(|from| topic(&words, from, at)))
+    words.iter().enumerate().find_map(|(at, word)| match word.lower.as_str() {
+        "research" => research(&words, at),
+        report if REPORTS.contains(&report) => asked_at(&words, at).map(|from| topic(&words, from, at)),
+        _ => None,
+    })
+}
+
+/// Research asked for on a topic, which is a report's job: "do detailed research on MPC wallets", "can you research MPC
+/// wallets": a lookup reads only a few snippets. With no topic after it ("let's do the research", "do some research
+/// online and tell me what's going on…") it's the Mind's lookup.
+fn research(words: &[Word], at: usize) -> Option<Asked> {
+    let on = words.get(at + 1).is_some_and(|next| ON.contains(&next.lower.as_str())) && !words[at].ends_clause;
+    let noun = on.then(|| asked_at(words, at).map(|from| topic(words, from, at))).flatten();
+    noun.or_else(|| researching(words, at).then(|| researched(words, at)).flatten())
+}
+
+/// Whether "research" at `at` is asked as a verb: "can you research", "please research", "I'd like you to research";
+/// not "do you research…" or "Research shows…".
+fn researching(words: &[Word], at: usize) -> bool {
+    let before = |back: usize| at.checked_sub(back).map(|i| words[i].lower.as_str());
+    match (before(2), before(1)) {
+        (Some(modal), Some("you")) => MODALS.contains(&modal),
+        (Some("you"), Some("to")) => true,
+        (_, Some(lead)) => lead != "you" && LEADS.contains(&lead),
+        _ => false,
+    }
+}
+
+/// What "research" as a verb at `at` is asked on: the rest of the clause, without an "on" or "into" opening it.
+fn researched(words: &[Word], at: usize) -> Option<Asked> {
+    let end = (at..words.len()).find(|&i| words[i].ends_clause).map_or(words.len(), |i| i + 1);
+    let mut rest = words.get(at + 1..end)?;
+    if rest.first().is_some_and(|word| ON.contains(&word.lower.as_str())) {
+        rest = &rest[1..];
+    }
+    let topic = kept_topic(rest.iter().take_while(|word| !ENDS.contains(&word.lower.as_str())).take(MOST_TOPIC).collect());
+    Some(Asked::On(topic))
 }
 
 /// What their answer to "on what?" names: "On drones with ROS, please." is "drones with ROS".
@@ -166,10 +198,46 @@ fn topic(words: &[Word], from: usize, at: usize) -> Asked {
     });
     match start {
         Some(on) => {
-            Asked::On(kept_topic(after[on + 1..].iter().take_while(|word| !ENDS.contains(&word.lower.as_str())).take(MOST_TOPIC).collect()))
+            let named = |after: &[Word]| {
+                kept_topic(after.iter().take_while(|word| !ENDS.contains(&word.lower.as_str())).take(MOST_TOPIC).collect())
+            };
+            let topic = named(&after[again(after, on) + 1..]);
+            match vague(&topic).then(|| later(words, end)).flatten() {
+                Some(later) => Asked::On(named(later)),
+                None => Asked::On(topic),
+            }
         }
         None => Asked::Kind(kept_topic(words[from.min(at)..at].iter().filter(|word| !KIND.contains(&word.lower.as_str())).collect())),
     }
+}
+
+// Words that name no topic of their own: "the technical implications", "more details".
+const VAGUE: &[&str] =
+    &["technical", "implications", "details", "detail", "stuff", "things", "aspects", "basics", "side", "more", "everything", "all", "of"];
+
+/// The "on" at `on`, or one said again just after it: speech recognition repeats a stretch now and then ("on the on the
+/// wallets").
+fn again(after: &[Word], on: usize) -> usize {
+    match after[on + 1..].iter().take(2).position(|word| ON.contains(&word.lower.as_str())) {
+        Some(next) => again(after, on + 1 + next),
+        None => on,
+    }
+}
+
+/// Whether a topic names nothing of its own: "the technical implications".
+fn vague(topic: &str) -> bool {
+    text::words(topic).iter().all(|word| [VAGUE, KIND, BACK].iter().any(|list| list.contains(&word.lower.as_str())))
+}
+
+/// What a later "on" or "about" in the same sentence names, from `from`: "…the technical implications, like what I need
+/// to know, and explain them to me about the MPC wallet."
+fn later(words: &[Word], from: usize) -> Option<&[Word]> {
+    let rest = words.get(from..)?;
+    let sentence = rest.iter().position(|word| word.ends_sentence).map_or(rest.len(), |i| i + 1);
+    let on = rest[..sentence].iter().position(|word| ON.contains(&word.lower.as_str()))?;
+    let after = &rest[on + 1..sentence];
+    let clause = after.iter().position(|word| word.ends_clause).map_or(after.len(), |i| i + 1);
+    Some(&after[..clause])
 }
 
 /// A topic's words as said, without a word said twice in a row, words it doesn't end on, or only words that point back.
@@ -859,6 +927,40 @@ mod tests {
             ("Could I get a write-up on the new tax rules?", on("the new tax rules")),
         ] {
             assert_eq!(asked(said), Some(wanted), "{said}");
+        }
+    }
+
+    #[test]
+    fn research_on_a_topic_is_asked_as_a_report() {
+        let on = |topic: &str| Some(Asked::On(topic.into()));
+        for (said, wanted) in [
+            // Said to Fren on 13 Dec, as speech recognition wrote them.
+            ("Can you do some research on the NPC wallets so you can teach me instead of using the CAD PDF?", on("the NPC wallets")),
+            ("Yeah, do more research on the on the wallets.", on("the wallets")),
+            (
+                "I need you to do detailed research on the technical implications, like what do I need to know, things that I need to \
+                 learn and understand, and explain them to me about the MPC wallet.",
+                on("the MPC wallet"),
+            ),
+            ("Can you research electric buses for me?", on("electric buses")),
+            ("Fren, research solar loans in Kenya.", on("solar loans in Kenya")),
+            ("I'd like you to research into how bees make honey.", on("how bees make honey")),
+            ("Please do a deep research about the history of Lagos.", on("the history of Lagos")),
+            ("Just research it.", on("")),
+        ] {
+            assert_eq!(asked(said), wanted, "{said}");
+        }
+        for said in [
+            "Alright, let's do the research then.",
+            "Just do some research online and tell me what's going on with physical AI.",
+            "Research shows that bees dance.",
+            "Do you research things before you answer?",
+            "I did some research on bees yesterday.",
+            "My research on bees is done.",
+            "I'm doing research on batteries.",
+            "I'll do some research on it tomorrow.",
+        ] {
+            assert_eq!(asked(said), None, "{said}");
         }
     }
 

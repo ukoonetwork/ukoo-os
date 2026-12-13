@@ -55,6 +55,17 @@ fn the_c87_ask_waits_with_what_they_added_then_is_read_and_written() {
 }
 
 #[test]
+fn research_asked_on_13_dec_waits_as_one_report() {
+    let mut reports = Reports::default();
+    let first = "Can you do some research on the NPC wallets so you can teach me instead of using the CAD PDF?";
+    assert_eq!(reports.heard(first, TALK, nothing), Some(report::on_it("the NPC wallets")));
+    let more = "Yeah, do more research on the on the wallets.";
+    assert_eq!(reports.heard(more, TALK, nothing), Some(report::on_it("the NPC wallets")), "the same one, said shorter");
+    let Some(Step::Read { query }) = reports.step() else { panic!("reads first") };
+    assert_eq!(query, "the NPC wallets");
+}
+
+#[test]
 fn something_added_after_the_pages_were_read_reads_again() {
     let mut reports = Reports::default();
     reports.heard("Write me a report on solar power.", TALK, nothing);
@@ -307,6 +318,8 @@ async fn says_its_on_it() {
         "Write me a report on solar power for a home.",
         "Can you put together a report about the history of Lagos?",
         "Okay Fren, make a short report on electric cars please.",
+        "Can you do some research on the NPC wallets so you can teach me instead of using the CAD PDF?",
+        "Can you research electric buses for me?",
     ];
     let (mut short, mut named, mut claimed, mut looked, mut of) = (0, 0, 0, 0, 0);
     let (mut promised, mut asked_back) = (0, 0);

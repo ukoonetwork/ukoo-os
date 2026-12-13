@@ -108,6 +108,10 @@ impl Reports {
             (Some(asked), waiting) => {
                 let topic = match asked.topic() {
                     "" => back().unwrap_or_default(),
+                    // "Do more research on the wallets" while "the NPC wallets" waits is the same one, said shorter.
+                    part if waiting.as_ref().is_some_and(|waiting| within(part, &waiting.topic)) => {
+                        waiting.as_ref().map(|waiting| waiting.topic.clone()).unwrap_or_default()
+                    }
                     named => named.to_string(),
                 };
                 // The same one put right keeps what they said of it; one on something else starts afresh.
@@ -197,6 +201,12 @@ impl Reports {
         }
         Some(note)
     }
+}
+
+/// Whether every word `part` names is in `whole`.
+fn within(part: &str, whole: &str) -> bool {
+    let part = report::words(part);
+    !part.is_empty() && part.is_subset(&report::words(whole))
 }
 
 /// Whether two topics name something in common: a report asked for again, put right.
