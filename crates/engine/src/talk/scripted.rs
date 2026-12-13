@@ -893,13 +893,30 @@ async fn someone_fren_knows_is_not_looked_up_as_news() {
     room.says(question).await;
     assert!(room.asked()[0].contains("up online"), "a name it doesn't know goes out: {:?}", room.asked());
 
-    let mut room = Room::new("known-friend", Abilities::default(), &[OK]).await;
+    // Known from a kept fact, or only from an earlier talk.
+    for (n, (fact, said)) in
+        [(Some("Zuri's sister Amara is visiting."), None), (None, Some("My sister Amara lands on Friday."))].into_iter().enumerate()
+    {
+        let mut room = Room::new(&format!("known-friend-{n}"), Abilities::default(), &[OK]).await;
+        room.store.set_setting(lookup::UNASKED, "on").unwrap();
+        let talk = room.store.start_conversation(now() - 3600).unwrap();
+        if let Some(fact) = fact {
+            room.store.add_fact("fact", fact, "my sister Amara", talk, now() - 3600, &[1.0]).unwrap();
+        }
+        if let Some(said) = said {
+            room.store.add_turn(talk, now() - 3600, Speaker::Person, said, None).unwrap();
+        }
+        room.says(question).await;
+        assert!(!room.asked()[0].contains("up online"), "{fact:?} {said:?}: {:?}", room.asked());
+    }
+
+    // A thing a fact opens on is still news.
+    let mut room = Room::new("known-thing", Abilities::default(), &[OK]).await;
     room.store.set_setting(lookup::UNASKED, "on").unwrap();
     let talk = room.store.start_conversation(now() - 3600).unwrap();
-    room.store.add_fact("fact", "Zuri's sister Amara is visiting.", "my sister Amara", talk, now() - 3600, &[1.0]).unwrap();
-    room.says(question).await;
-    assert!(!room.asked()[0].contains("up online"), "{:?}", room.asked());
-    assert_eq!(crate::talk::lookup::people(&room.store).unwrap(), ["Zuri", "Amara"]);
+    room.store.add_fact("fact", "Tesla makes their car.", "my Tesla", talk, now() - 3600, &[1.0]).unwrap();
+    room.says("How does Tesla's new flying Roadster actually fly?").await;
+    assert!(room.asked()[0].contains("up online"), "{:?}", room.asked());
 }
 
 #[tokio::test]

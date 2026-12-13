@@ -363,14 +363,18 @@ fn kept(app: &AppHandle) -> Value {
     fs::read(folder.join(SETTINGS)).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_else(|| json!({}))
 }
 
-/// Whether updates download and go in by themselves: off unless Settings turned it on.
+/// Whether updates download and go in by themselves: on unless Settings turned it off, so no one is left on an old one.
 fn auto(app: &AppHandle) -> bool {
-    kept(app)["auto"] == true
+    on_unless_off(&kept(app), "auto")
 }
 
 /// Whether Ukoo looks for an update once a day: on unless Settings turned it off.
 fn daily(app: &AppHandle) -> bool {
-    kept(app)["daily"] != false
+    on_unless_off(&kept(app), "daily")
+}
+
+fn on_unless_off(kept: &Value, name: &str) -> bool {
+    kept[name] != false
 }
 
 fn keep_setting(app: &AppHandle, name: &str, on: bool) -> Result<()> {
@@ -537,6 +541,14 @@ fn asked_by_page(app: &AppHandle, webview: &Webview) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_download_by_themselves_until_settings_turns_it_off() {
+        assert!(on_unless_off(&json!({}), "auto"), "a new install, or one from before Auto update was on by default");
+        assert!(on_unless_off(&json!({ "daily": false }), "auto"));
+        assert!(!on_unless_off(&json!({ "auto": false }), "auto"));
+        assert!(on_unless_off(&json!({ "auto": true }), "auto"));
+    }
 
     #[test]
     fn an_offer_carries_its_release_notes_to_the_page() {

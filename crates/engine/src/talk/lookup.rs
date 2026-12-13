@@ -51,25 +51,15 @@ pub fn unasked(store: &Store) -> Result<bool> {
     Ok(store.setting(UNASKED)?.as_deref() == Some("on"))
 }
 
-/// The people Fren knows: their own name and whoever a fact of theirs is about, "Amara" in "Amara works at…" or
-/// "Zuri's sister Amara…", so a question about one isn't looked up as news. A fact that opens on a thing ("Tesla makes
-/// their car.") keeps it home as well, rarely.
-pub fn people(store: &Store) -> Result<Vec<String>> {
-    let bare = |word: &str| {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric()).replace('\u{2019}', "'");
-        word.strip_suffix("'s").unwrap_or(&word).to_string()
-    };
-    let named = |word: &String| word.chars().next().is_some_and(char::is_uppercase);
-    let mut people = Vec::new();
-    for fact in store.fact_texts()? {
-        let mut words = fact.split_whitespace();
-        let Some(first) = words.next() else { continue };
-        people.extend(Some(bare(first)).filter(named));
-        if first.ends_with("'s") || first.ends_with("\u{2019}s") {
-            people.extend(words.map(bare).find(named));
+/// The names in `said` of someone they know, so a question about one isn't looked up as news: their own, and any
+/// their past words or kept facts call someone ("my sister Amara", "Amara is my best friend").
+pub fn people(store: &Store, said: &str) -> Result<Vec<String>> {
+    let mut people: Vec<String> = store.setting(crate::talk::chatty::OWNER_NAME)?.into_iter().collect();
+    for name in ukoo_core::lookup::written_names(said) {
+        if ukoo_core::lookup::someone(&name, &store.lines_naming(&name)?) {
+            people.push(name);
         }
     }
-    people.extend(store.setting(crate::talk::chatty::OWNER_NAME)?);
     Ok(people)
 }
 

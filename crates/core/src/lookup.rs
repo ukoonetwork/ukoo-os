@@ -332,21 +332,14 @@ pub fn fact(said: &str) -> Option<Lookup> {
 }
 
 fn fact_knowing(said: &str, people: &[String]) -> Option<Lookup> {
-    let known = |word: &str| {
-        let bare = word.trim_matches(|c: char| !c.is_alphanumeric()).replace('\u{2019}', "'");
-        let bare = bare.strip_suffix("'s").unwrap_or(&bare);
-        people.iter().any(|name| name.eq_ignore_ascii_case(bare))
-    };
+    let known = |word: &str| people.iter().any(|name| name.eq_ignore_ascii_case(bare_name(word)));
     let question = |sentence: String| -> Option<Lookup> {
         let asked = unframed(&sentence);
         let words = text::words(&asked);
         let opening = words.first().map(|word| word.lower.as_str()).unwrap_or_default();
         let opens = QUESTIONS.contains(&opening);
         // Written as a name past its first word, which is capitalised anyway: "Tesla's", "iPhone", "5G".
-        let written = words
-            .iter()
-            .skip(1)
-            .any(|word| names(&word.text) && word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()) && !known(&word.text));
+        let written = words.iter().skip(1).any(|word| written_as_a_name(word) && !known(&word.text));
         let fresh = words.iter().any(|word| NEW.contains(&word.text.as_str())) || text::holds_any(&words, RECENT);
         let on_facts = text::holds_any(&words, FACTS)
             || (["when", "when's"].contains(&opening) && text::holds_any(&words, RELEASES))
@@ -373,6 +366,118 @@ fn fact_knowing(said: &str, people: &[String]) -> Option<Lookup> {
         })
     };
     crate::manners::sentences(said).into_iter().rev().find_map(question)
+}
+
+/// The words of `said` written as names past a sentence's first, as bare names: "Tesla's" is "Tesla". Who they are
+/// decides whether a question about something new is news (`asked_knowing`).
+pub fn written_names(said: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for sentence in crate::manners::sentences(said) {
+        for word in text::words(&unframed(&sentence)).iter().skip(1).filter(|word| written_as_a_name(word)) {
+            let name = bare_name(&word.text).to_string();
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+    }
+    found
+}
+
+fn written_as_a_name(word: &text::Word) -> bool {
+    names(&word.text) && word.text.chars().any(|c| c.is_uppercase() || c.is_ascii_digit())
+}
+
+fn bare_name(word: &str) -> &str {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")).unwrap_or(word)
+}
+
+// Who someone is to a person: "my sister Amara", "Amara is my best friend". Pets are someone too.
+const RELATIONS: &[&str] = &[
+    "friend",
+    "friends",
+    "bestie",
+    "mate",
+    "sister",
+    "brother",
+    "sibling",
+    "mum",
+    "mom",
+    "mother",
+    "dad",
+    "father",
+    "parent",
+    "wife",
+    "husband",
+    "partner",
+    "girlfriend",
+    "boyfriend",
+    "fiance",
+    "fiancé",
+    "fiancee",
+    "fiancée",
+    "ex",
+    "son",
+    "daughter",
+    "kid",
+    "child",
+    "baby",
+    "cousin",
+    "aunt",
+    "auntie",
+    "uncle",
+    "niece",
+    "nephew",
+    "grandma",
+    "grandpa",
+    "grandmother",
+    "grandfather",
+    "granny",
+    "boss",
+    "manager",
+    "colleague",
+    "coworker",
+    "co-worker",
+    "flatmate",
+    "roommate",
+    "housemate",
+    "neighbour",
+    "neighbor",
+    "classmate",
+    "teacher",
+    "student",
+    "dog",
+    "cat",
+    "puppy",
+    "kitten",
+];
+// Between a relation and the name: "a friend called Kofi".
+const CALLED: &[&str] = &["called", "named"];
+// Before whose someone is: "Amara is my sister", "Amara is Zuri's best friend".
+const WHOSE: &[&str] = &["my", "our", "his", "her", "their", "your"];
+const INTRODUCES: &[&str] = &["meet"];
+
+/// Whether one of `lines` they said, or kept of what they said, calls `name` someone to them: "my sister Amara", "a
+/// friend called Kofi", "Amara is my best friend", "meet Amara". "Arsenal is Kofi's favourite team" doesn't.
+pub fn someone(name: &str, lines: &[String]) -> bool {
+    lines.iter().any(|line| {
+        let words = text::words(line);
+        let relation = |i: usize| words.get(i).is_some_and(|word| RELATIONS.contains(&word.lower.as_str()));
+        words.iter().enumerate().filter(|(_, word)| bare_name(&word.text).eq_ignore_ascii_case(name)).any(|(at, word)| {
+            let before = |back: usize| at.checked_sub(back).and_then(|i| words.get(i)).map(|word| word.lower.as_str());
+            let called_by = relation(at.wrapping_sub(1)) && !words[at - 1].ends_sentence
+                || before(1).is_some_and(|word| CALLED.contains(&word)) && relation(at.wrapping_sub(2))
+                || before(1).is_some_and(|word| INTRODUCES.contains(&word));
+            // "Amara is my sister", "Amara's my best friend", "Amara, Zuri's sister,".
+            let mut next = at + 1;
+            if !word.lower.ends_with("'s") && words.get(next).is_some_and(|word| ["is", "was"].contains(&word.lower.as_str())) {
+                next += 1;
+            }
+            let whose = words.get(next).is_some_and(|word| WHOSE.contains(&word.lower.as_str()) || word.lower.ends_with("'s"));
+            let is_someone = whose && (relation(next + 1) || relation(next + 2));
+            called_by || is_someone
+        })
+    })
 }
 
 /// A sentence from its question on: "Hey Fren, do you know if the US bans…" asks "the US bans…".
@@ -783,6 +888,36 @@ mod tests {
         }
         assert_eq!(asked_knowing("Is Amara's new Tesla any good?", &people), wide("Is Amara's new Tesla any good"));
         assert_eq!(asked_knowing("Look up Kofi Annan.", &people), asked("Look up Kofi Annan."), "asked outright, it looks");
+    }
+
+    #[test]
+    fn tells_someone_they_know_from_a_thing() {
+        let lines = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+        for (name, said) in [
+            ("Amara", "My sister Amara is visiting next week."),
+            ("Kofi", "I had lunch with a friend called Kofi."),
+            ("Wanjiru", "My boss, Wanjiru, wants the report by Friday."),
+            ("Amara", "Amara is my best friend from school."),
+            ("Amara", "Amara's my cousin."),
+            ("Amara", "Amara is Zuri's sister."),
+            ("Zawadi", "Zuri's daughter Zawadi turns five on 20 November."),
+            ("Rex", "Our dog Rex ate my shoe."),
+            ("Kofi", "Fren, meet Kofi."),
+        ] {
+            assert!(someone(name, &lines(&[said])), "{name} in {said:?}");
+        }
+        for (name, said) in [
+            ("Tesla", "Tesla makes their car."),
+            ("Arsenal", "Arsenal is Kofi's favourite team."),
+            ("Tesla", "My friend drives a Tesla."),
+            ("Apple", "Apple is my dad's favourite company."),
+            ("Amara", "I asked about Amara."),
+            ("Kofi", "I met my friend. Kofi Annan was on TV."),
+        ] {
+            assert!(!someone(name, &lines(&[said])), "{name} in {said:?}");
+        }
+        assert_eq!(written_names("Hey Fren, is Amara's new Tesla any good?"), ["Amara", "Tesla"]);
+        assert_eq!(written_names("What's new?"), Vec::<String>::new());
     }
 
     #[test]

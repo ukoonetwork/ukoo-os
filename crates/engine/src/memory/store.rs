@@ -663,10 +663,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// What the facts nothing has replaced say.
-    pub fn fact_texts(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare("SELECT text FROM facts WHERE kind = 'fact' AND replaced_by IS NULL")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+    /// The newest of what they said, and of the facts nothing has replaced, holding `name` (as a word or not).
+    pub fn lines_naming(&self, name: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT text FROM (
+                 SELECT text, created_at AS at FROM facts WHERE kind = 'fact' AND replaced_by IS NULL AND instr(lower(text), lower(?1))
+                 UNION ALL
+                 SELECT text, at FROM turns WHERE speaker = 'person' AND instr(lower(text), lower(?1))
+             ) ORDER BY at DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([name], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

@@ -106,11 +106,13 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     // With unasked lookups off, only words that ask in so many words go out.
     let unasked_ok = crate::talk::lookup::unasked(store)?;
     let looking = (topic.is_none() && matches!(mind.contract.body, contract::Body::Nothing))
-        .then(|| {
-            anyhow::Ok(if unasked_ok { lookup::asked_knowing(said, &crate::talk::lookup::people(store)?) } else { lookup::outright(said) })
-        })
-        .transpose()?
+        .then(|| if unasked_ok { lookup::asked(said) } else { lookup::outright(said) })
         .flatten();
+    // Who's named is read only for a question already going out: "Is Amara coming today?" isn't news when Amara is their sister.
+    let looking = match looking {
+        Some(_) if unasked_ok => lookup::asked_knowing(said, &crate::talk::lookup::people(store, said)?),
+        looking => looking,
+    };
     // A topic to follow or drop, or "anything new?", is the engine's to catch: the Mind has no skill for it.
     let heard =
         if in_company || topic.is_some() || looking.is_some() { None } else { research::heard(store, said, seen.reading.as_ref(), at)? };
