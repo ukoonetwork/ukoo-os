@@ -4,6 +4,10 @@ A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren 
 
 **Status:** early, and used by very few people so far. It runs on Macs with Apple silicon, and on Windows PCs, where it's newer and less tried. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
 
+Fren on a Mac, in one take: a talk, a lesson from a document in its Library, then a search of its memory.
+
+https://github.com/user-attachments/assets/9a9f335c-2d8e-478d-9aaf-6eaf6189edf5
+
 ## What Fren does
 
 - **Talks by voice** (a robot's, a woman's or a man's) or by typing, and keeps a conversation going the way a friend would.
