@@ -127,7 +127,7 @@ fn what_they_say_in_another_conversation_doesnt_add_to_it() {
 #[test]
 fn a_report_rides_under_the_next_two_turns_and_waits_for_a_wake_to_be_told() {
     let mut reports = Reports::default();
-    reports.ride(&written("Bees"));
+    reports.ride(&ReportDoc { id: 3, topic: "bees".into(), made_at: 0, report: written("Bees") });
     assert!(reports.riding().is_some_and(|note| note.contains("\"Bees\"")));
     assert!(reports.riding().is_some());
     assert_eq!(reports.riding(), None);
@@ -197,7 +197,7 @@ async fn writes_reports_from_pages() {
             }
             let Some(Step::Read { query }) = reports.step() else { panic!("{ask}") };
             let started = Instant::now();
-            let read = read(&lookups, &query).await.unwrap();
+            let read = read(&lookups, &query, report::MOST_PAGES).await.unwrap();
             println!("read {} pages for {query:?} in {:.1} s", read.len(), started.elapsed().as_secs_f64());
             reports.came(Came::Read { query, read: Ok(read) });
             let Some(Step::Write { topic, said, read, .. }) = reports.step() else { panic!("too few pages for {ask}") };
@@ -363,4 +363,93 @@ async fn says_its_on_it() {
          an addition claimed {added_claims}/3, asked after it {waiting_claims}/3; with nothing under it, promised a report \
          {promised}/{of}, asked back {asked_back}/{of}"
     );
+}
+
+/// [UKOO_MIND=<model>] cargo test --release -- --ignored adds_to_the_doc --nocapture: changing the report being worked on.
+/// Fren's reply under each change's note, three times each: short (25 words at most), and under an ask to add, claiming
+/// nothing read or added yet. Then, off the web as Fren reads (a web search key in the keychain), a report on MPC wallets,
+/// and three times each a part added for "add that" after a question and for "add a section on key refresh": whether one
+/// held, its points, its time. Bars: every reply short, no claim under an ask to add, a part added 5 times of 6.
+#[tokio::test]
+#[ignore]
+async fn adds_to_the_doc() {
+    use std::time::Instant;
+    use ukoo_core::contract;
+    use ukoo_core::report::edit;
+
+    use crate::body::web::{Service, Web};
+    let (llama, mind, model) = writing_mind().await;
+    let system = mind.contract.system_prompt(&Zoned::now(), &[], &[]);
+    const CLAIMS: &[&str] = &["i added", "i've added", "it's in", "is in the report", "i found", "i read", "here's", "according to"];
+    let reply = |said: &str, note: String| {
+        let messages = [Message::system(system.clone()), Message::user(contract::message(said, &[], Some(&note)))];
+        let (llama, mind) = (&llama, &mind);
+        async move { mind.reply(llama, &messages, Instant::now(), |_| {}).await.unwrap().say }
+    };
+    let title = "MPC Wallets";
+    let headings = ["How signing works".to_string(), "Recovery".to_string()];
+    let cases: [(&str, String, bool); 7] = [
+        ("Please add that to the doc.", edit::adding(title, "How does key refresh work?"), true),
+        ("Add a section on key refresh.", edit::adding(title, "key refresh"), true),
+        ("Take out the part about recovery.", edit::removed(title, "Recovery"), false),
+        ("Take out the part about Safe.", edit::no_part(title, "Safe", &headings), false),
+        ("Undo that.", edit::undone(title), false),
+        ("Close the doc.", edit::closed(title), false),
+        ("Add that to the report.", edit::NO_DOC.to_string(), false),
+    ];
+    let (mut short, mut claimed, mut of, mut adding_of) = (0, 0, 0, 0);
+    for (said, note, adding) in &cases {
+        for _ in 0..3 {
+            let say = reply(said, note.clone()).await;
+            of += 1;
+            short += usize::from(say.split_whitespace().count() <= 25);
+            if *adding {
+                adding_of += 1;
+                claimed += usize::from(CLAIMS.iter().any(|claim| say.to_lowercase().contains(claim)));
+            }
+            println!("{said:?}\n  {say:?}");
+        }
+    }
+
+    let lookups = Lookups::new().unwrap().with_web(Web::from_keychain(&Service::order(Service::Exa)).unwrap());
+    let topic = "MPC wallets";
+    let pages = read(&lookups, topic, report::MOST_PAGES).await.unwrap();
+    let base = write(&llama, &mind, topic, &[], &pages, topic).await.unwrap().expect("a report to add to");
+    println!("\nThe report: {:?}", base.sections.iter().map(|section| &section.heading).collect::<Vec<_>>());
+    let asked = ("How does key refresh work in an MPC wallet?".to_string(), "The shares change and the key stays.".to_string());
+    let (mut added, mut tries, mut points) = (0, 0, 0);
+    for (what, that) in [(asked.0.clone(), Some(asked.clone())), ("key refresh".to_string(), None)] {
+        let query = match &that {
+            Some((question, _)) => report::query(topic, std::slice::from_ref(question)),
+            None => report::query(&format!("{topic} {what}"), &[]),
+        };
+        let read = read(&lookups, &query, edit::MOST_PAGES).await.unwrap();
+        let into = that.is_none().then(|| edit::part_on(&base, &what)).flatten();
+        for _ in 0..3 {
+            let adding = editing::Adding::new(1, base.clone(), what.clone(), that.clone(), into, query.clone(), read.clone());
+            let started = Instant::now();
+            let part = editing::write(&llama, &mind, &adding).await.unwrap();
+            tries += 1;
+            if let Some((next, heading)) = &part {
+                added += 1;
+                let new = next.points() - base.points();
+                points += new;
+                println!("{what:?}: \"{heading}\", {new} points, {:.1} s", started.elapsed().as_secs_f64());
+                if let Some(part) = next.sections.iter().find(|section| &section.heading == heading) {
+                    for point in &part.points {
+                        println!("  [{}] {}", point.source, point.text);
+                    }
+                }
+            } else {
+                println!("{what:?}: nothing held, {:.1} s", started.elapsed().as_secs_f64());
+            }
+        }
+    }
+    println!(
+        "\n{model}: replies short {short}/{of}, claimed under an ask to add {claimed}/{adding_of}; parts added {added}/{tries}, \
+         {points} points"
+    );
+    assert_eq!(short, of, "every reply short");
+    assert_eq!(claimed, 0, "nothing claimed before it's read");
+    assert!(added * 6 >= tries * 5, "a part added 5 times of 6");
 }

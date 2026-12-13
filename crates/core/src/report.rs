@@ -11,6 +11,8 @@ use ukoo_protocol::{ReportPoint, ReportSection, ReportSource};
 
 use crate::text::{self, Word};
 
+pub mod edit;
+
 // What's asked for.
 const REPORTS: &[&str] = &["report", "reports", "write-up", "writeup"];
 // Verbs that make one: "write me a report", "do a report on that", "compile a report".
@@ -595,23 +597,7 @@ pub fn checked(written: &str, topic: &str, read: &[Read], looked_up: &str) -> Op
         if heading.is_empty() || !headings.insert(heading.to_lowercase()) {
             continue;
         }
-        let mut points: Vec<(String, usize)> = Vec::new();
-        for point in section.points.into_iter().take(MOST_POINTS) {
-            let text = sentence(&point.text);
-            let mine = words(&text);
-            if text.is_empty() || said.iter().any(|other| similar(&mine, other)) {
-                continue;
-            }
-            let Some(source) = source_for(&mine, &numbers(&text), point.source, &pages) else { continue };
-            said.push(mine);
-            points.push((text, source));
-        }
-        if points.is_empty() {
-            continue;
-        }
-        let lead = sentence(&section.lead);
-        let known: HashSet<String> = all_words.iter().cloned().chain(points.iter().flat_map(|(text, _)| words(text))).collect();
-        let lead = if keeps_lead(&lead, &points, &known, &pages) { lead } else { String::new() };
+        let Some((lead, points)) = held(section, &pages, &all_words, &mut said, MOST_POINTS) else { continue };
         sections.push((heading, lead, points));
     }
     if sections.len() < FEWEST_SECTIONS || sections.iter().map(|(_, _, points)| points.len()).sum::<usize>() < FEWEST_POINTS {
@@ -644,6 +630,35 @@ pub fn checked(written: &str, topic: &str, read: &[Read], looked_up: &str) -> Op
     let title = written.title.trim().trim_matches('#').trim().to_string();
     let title = if title.is_empty() { capital(topic) } else { title };
     Some(Report { title, sections, sources, looked_up: looked_up.to_string(), read: read.len() })
+}
+
+/// A section's opening and points held to the pages, as `checked` holds them, the pages numbered from 1; `said` holds
+/// the points already kept, so a repeat goes. None when no point holds.
+fn held(
+    section: WrittenSection,
+    pages: &[(HashSet<String>, HashSet<String>)],
+    all_words: &HashSet<String>,
+    said: &mut Vec<HashSet<String>>,
+    most: usize,
+) -> Option<(String, Vec<(String, usize)>)> {
+    let mut points: Vec<(String, usize)> = Vec::new();
+    for point in section.points.into_iter().take(most) {
+        let text = sentence(&point.text);
+        let mine = words(&text);
+        if text.is_empty() || said.iter().any(|other| similar(&mine, other)) {
+            continue;
+        }
+        let Some(source) = source_for(&mine, &numbers(&text), point.source, pages) else { continue };
+        said.push(mine);
+        points.push((text, source));
+    }
+    if points.is_empty() {
+        return None;
+    }
+    let lead = sentence(&section.lead);
+    let known: HashSet<String> = all_words.iter().cloned().chain(points.iter().flat_map(|(text, _)| words(text))).collect();
+    let lead = if keeps_lead(&lead, &points, &known, pages) { lead } else { String::new() };
+    Some((lead, points))
 }
 
 /// The page a point comes from, numbered from 1: the one it names, unless another's words match it much better, and

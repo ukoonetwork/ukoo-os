@@ -537,6 +537,78 @@ async fn a_report_asked_for_is_written_in_a_pause_then_kept_told_and_shown() {
 }
 
 #[tokio::test]
+async fn the_report_being_worked_on_is_added_to_cut_undone_and_closed() {
+    use ukoo_core::report::edit;
+    let replies = [
+        r#"{"say": "Workers fan their wings to cool it.", "do": []}"#,
+        r#"{"say": "Okay: I'll add that to the report.", "do": []}"#,
+        r#"{"heading": "Keeping cool", "lead": "", "points": [
+            {"text": "Workers fan their wings and spread water to cool the hive.", "source": 1}]}"#,
+        r#"{"say": "Done, the hive part is out.", "do": []}"#,
+        r#"{"say": "It's back as it was.", "do": []}"#,
+        r#"{"say": "Closed.", "do": []}"#,
+        r#"{"say": "No report is open.", "do": []}"#,
+    ];
+    let mut room = Room::new("editing", Abilities::default(), &replies).await;
+    room.says("How does a hive stay cool?").await;
+    let talk = room.seen.conversation.unwrap();
+    let id = room.store.keep_report(talk, "how bees make honey", &bees_report(), 100).unwrap();
+    docs::open(&room.store, &room.screen, &mut room.seen, id).unwrap();
+
+    room.says("Add that to the doc.").await;
+    assert!(room.asked()[1].contains(&edit::adding("How Bees Make Honey", "How does a hive stay cool?")), "{}", room.asked()[1]);
+    let Some(Step::ReadMore { query }) = room.seen.reports.step() else { panic!("it reads first, in a pause") };
+    assert!(query.starts_with("how bees make honey") && query.contains("cool"), "{query}");
+    let read = vec![Read {
+        title: "Cool".into(),
+        site: "example.org".into(),
+        link: "https://example.org/cool".into(),
+        text: "Workers fan their wings and spread water to cool the hive. ".repeat(6),
+    }];
+    assert!(room.seen.reports.came(Came::ReadMore { query, read: Ok(read) }).is_none(), "read, it waits to be written");
+    let step = room.seen.reports.step().unwrap();
+    let came = report::when_quiet(&room.lookups, &room.llama, &room.mind, &room.screen, 0, step).await;
+    let mut seen = std::mem::take(&mut room.seen);
+    report::came(room.parts(), &mut seen, came, true).unwrap();
+    room.seen = seen;
+    let sections = |room: &Room| match room.store.kept(id).unwrap() {
+        Some(Kept::Report(doc)) => doc.report.sections.iter().map(|section| section.heading.clone()).collect::<Vec<_>>(),
+        _ => panic!("a report"),
+    };
+    assert_eq!(sections(&room), ["Nectar", "The hive", "Keeping cool"]);
+    assert_eq!(room.kept().last(), Some(&(Speaker::Ukoo, edit::added("Keeping cool"))), "said, and kept with the talk");
+
+    room.says("Take out the part about the hive.").await;
+    assert!(room.asked()[3].contains(&edit::removed("How Bees Make Honey", "The hive")), "{}", room.asked()[3]);
+    assert_eq!(sections(&room), ["Nectar", "Keeping cool"]);
+    room.says("Undo that.").await;
+    assert!(room.asked()[4].contains(&edit::undone("How Bees Make Honey")), "{}", room.asked()[4]);
+    assert_eq!(sections(&room), ["Nectar", "The hive", "Keeping cool"]);
+    room.says("Close the doc.").await;
+    assert!(room.asked()[5].contains(&edit::closed("How Bees Make Honey")), "{}", room.asked()[5]);
+    room.says("Add that to the doc.").await;
+    assert!(room.asked()[6].contains(edit::NO_DOC), "{}", room.asked()[6]);
+    assert_eq!(room.seen.reports.step(), None, "nothing waits");
+}
+
+fn bees_report() -> ukoo_core::report::Report {
+    use ukoo_protocol::{ReportPoint, ReportSection, ReportSource};
+    let part = |heading: &str, text: &str, source| ReportSection {
+        heading: heading.into(),
+        lead: String::new(),
+        points: vec![ReportPoint { text: text.into(), source }],
+    };
+    let source = |name: &str| ReportSource { title: name.into(), site: "example.org".into(), link: format!("https://example.org/{name}") };
+    ukoo_core::report::Report {
+        title: "How Bees Make Honey".into(),
+        sections: vec![part("Nectar", "Bees turn nectar into honey.", 1), part("The hive", "A hive holds one queen.", 2)],
+        sources: vec![source("Honey"), source("Hive")],
+        looked_up: "how bees make honey".into(),
+        read: 2,
+    }
+}
+
+#[tokio::test]
 async fn smaller_steps_asked_for_go_under_their_step() {
     let plan = r#"{"say": "For your bakery: 1. Bake three recipes this week. 2. Price them by Friday. 3. Find a stall by May.", "do": []}"#;
     let parts = r#"{"say": "Start here: 1. List what bakeries nearby charge. 2. Work out what each loaf costs you. 3. Price a little under them.", "do": []}"#;

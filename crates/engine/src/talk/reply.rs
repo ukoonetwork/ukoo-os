@@ -443,8 +443,9 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if subject.is_some() && !may {
         screen.note("Not looked up: nobody asked, and looking things up without asking is off.");
         reply.actions.retain(|skill| !matches!(skill, Skill::Lookup { .. }));
-        // A report asked for reads up when the talk pauses, so its promise to look is kept.
-        if promises_a_lookup(&reply.say) && ukoo_core::report::asked(said).is_none() {
+        // A report asked for, or a part for one, reads up when the talk pauses, so its promise to look is kept.
+        let reads_later = ukoo_core::report::asked(said).is_some() || ukoo_core::report::edit::asked(said).is_some();
+        if promises_a_lookup(&reply.say) && !reads_later {
             say_after(parts, looking::NOT_LOOKED_UP);
             reply.say = format!("{} {}", reply.say.trim(), looking::NOT_LOOKED_UP);
             took_back = true;

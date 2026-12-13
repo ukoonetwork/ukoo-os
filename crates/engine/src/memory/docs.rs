@@ -20,6 +20,8 @@ use crate::memory::store::Store;
 pub const PLAN: &str = "plan";
 /// What a kept report is.
 pub const REPORT: &str = "report";
+// Where a report's body keeps it as it was before its last change, for an undo.
+const BEFORE: &str = "before";
 
 const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS docs (
@@ -294,6 +296,38 @@ impl Store {
             params![conversation, REPORT, topic, serde_json::to_string(report)?, at],
         )?;
         Ok(self.conn().last_insert_rowid())
+    }
+
+    /// Changes kept report `id`, keeping it as it was so the change can be undone. Whether there was one to change.
+    pub fn change_report(&self, id: i64, report: &Report) -> Result<bool> {
+        let Some(mut before) = self.report_body(id)? else { return Ok(false) };
+        before.remove(BEFORE);
+        self.keep_report_body(id, report, Value::Object(before))
+    }
+
+    /// Puts kept report `id` back as it was before its last change, keeping the one undone so undoing again redoes it.
+    /// The report as it is now; none when it was never changed.
+    pub fn undo_report(&self, id: i64) -> Result<Option<Report>> {
+        let Some(mut now) = self.report_body(id)? else { return Ok(None) };
+        let Some(before) = now.remove(BEFORE) else { return Ok(None) };
+        let report: Report = serde_json::from_value(before).context("the report before its last change")?;
+        self.keep_report_body(id, &report, Value::Object(now))?;
+        Ok(Some(report))
+    }
+
+    fn report_body(&self, id: i64) -> Result<Option<Map<String, Value>>> {
+        let body: Option<String> = self
+            .docs_table()?
+            .query_row("SELECT body FROM docs WHERE id = ?1 AND kind = ?2", params![id, REPORT], |row| row.get(0))
+            .optional()?;
+        Ok(body.and_then(|body| serde_json::from_str(&body).ok()))
+    }
+
+    fn keep_report_body(&self, id: i64, report: &Report, before: Value) -> Result<bool> {
+        let mut body = serde_json::to_value(report)?;
+        body[BEFORE] = before;
+        let changed = self.docs_table()?.execute("UPDATE docs SET body = ?1 WHERE id = ?2", params![body.to_string(), id])?;
+        Ok(changed == 1)
     }
 
     /// The documents kept, newest first. One whose body no longer reads is left out.
@@ -586,6 +620,24 @@ mod tests {
             looked_up: "bees".into(),
             read: 5,
         }
+    }
+
+    #[test]
+    fn a_changed_report_can_be_undone_and_redone() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(100).unwrap();
+        let kept = store.keep_report(talk, "bees", &report("Bees"), 300).unwrap();
+        assert_eq!(store.undo_report(kept).unwrap(), None, "never changed");
+        assert!(store.change_report(kept, &report("Bees and honey")).unwrap());
+        let now = |store: &Store| match store.kept(kept).unwrap() {
+            Some(Kept::Report(doc)) => doc.report.title,
+            _ => panic!("a report"),
+        };
+        assert_eq!(now(&store), "Bees and honey");
+        assert!(store.change_report(kept, &report("Bees, honey and wax")).unwrap());
+        assert_eq!(store.undo_report(kept).unwrap().unwrap().title, "Bees and honey", "one change back");
+        assert_eq!(store.undo_report(kept).unwrap().unwrap().title, "Bees, honey and wax", "undone again, it's redone");
+        assert!(!store.change_report(kept + 1, &report("None")).unwrap(), "no such report");
     }
 
     #[test]
