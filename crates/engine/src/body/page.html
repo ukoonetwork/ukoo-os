@@ -87,7 +87,7 @@
   /* Clip, not hidden: a button focused in a panel still sliding in scrolled the whole window sideways. */
   .win { position: fixed; inset: 0; overflow: clip; background: var(--bg); }
 
-  /* The top bar: Ukoo, then quick controls, the conversation, Memory and Settings, and Mute on its own. */
+  /* The top bar: Ukoo, then the Library, Docs, Memory and Settings, and volume and Mute on their own. */
   .top { position: absolute; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 10px;
     padding: 0 14px 0 18px; z-index: 7; }
   /* In the Ukoo app the window's buttons sit where app/src/main.rs's traffic_light_position puts them: the title keeps their gap and line. */
@@ -359,12 +359,16 @@
     .drow .where { display: none; }
   }
 
-  /* Quick controls: the Mind, the voice, its speed and its volume. */
+  /* The volume pop, under its button, and the Mind, voice and speed controls in Settings. */
   .pop { position: absolute; top: calc(var(--top) + 4px); width: 330px; max-width: calc(100% - 16px); padding: 16px 16px 12px; border-radius: 18px;
     z-index: 8; background: rgb(var(--panel-rgb) / .92); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%);
     box-shadow: 0 24px 60px -16px rgb(0 0 0 / calc(.85 * var(--shade))), inset 0 0 0 .5px rgb(var(--hair-rgb) / .14); }
   .lab { display: flex; justify-content: space-between; align-items: baseline; font-size: 8.5px; color: var(--text2); margin: 14px 2px 8px; }
   .pop > .lab:first-child { margin-top: 0; }
+  #vol-pop { width: 260px; }
+  .row .sel { flex: none; width: 260px; }
+  .row .vseg, .row .tune { flex: none; width: 240px; }
+  @media (max-width: 640px) { .row:has(.sel, .vseg, .tune) { flex-wrap: wrap; } .row .sel, .row .vseg, .row .tune { width: 100%; } }
   .lab b { font: 500 12px var(--ui); letter-spacing: 0; text-transform: none; color: var(--text); }
   .sel { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 11px;
     background: var(--fill); box-shadow: inset 0 0 0 .5px rgb(var(--hair-rgb) / .1); font-size: 13.5px; }
@@ -1505,15 +1509,15 @@
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>
         <span class="mem-word">Memory</span>
       </button>
-      <button class="tb" id="controls-toggle" type="button" aria-label="Quick controls: Mind, voice, speed and volume" aria-expanded="false" aria-controls="controls">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
-      </button>
       <button class="tb" id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-pressed="false" aria-controls="settings">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
       </button>
     </div>
     <!-- Stopping without muting is the dock's button while Fren talks, Space, Esc, ⌘. or "stop". -->
     <div class="tgroup glass" id="mute-group" hidden>
+      <button class="tb" id="vol-toggle" type="button" aria-label="Volume" title="Volume" aria-expanded="false" aria-controls="vol-pop">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+      </button>
       <button class="tb" id="mute" type="button" aria-pressed="false">
         <svg class="i on" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
         <svg class="i off" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16"/></svg>
@@ -1715,41 +1719,14 @@
 
   <div class="wnew" id="upd-dlg" hidden><div class="box" id="upd-dlg-box" role="dialog" aria-modal="true" aria-labelledby="upd-dlg-title"></div></div>
 
-  <div class="pop" id="controls" role="dialog" aria-label="Quick controls" hidden>
-    <div class="lab mono">Mind</div>
-    <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
-      <select id="mind-pick" aria-label="Mind"></select></label>
-    <p class="note" id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</p>
-    <div id="voice-controls">
-      <div class="lab mono">Voice</div>
-      <div class="vseg" id="voice-pick" role="group" aria-label="Voice"></div>
-      <div class="lab mono">Speed<b id="speed-out">Normal</b></div>
-      <div class="ticked"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-        <input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"></div>
-      <div class="ends"><span>Slower</span><span>Faster</span></div>
-      <div class="lab mono">Volume<b id="volume-out">–</b></div>
-      <div class="slide">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/></svg>
-        <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
-      </div>
-      <div class="lab mono">Chatty</div>
-      <div class="vseg" id="chatty-pick" role="group" aria-label="Chatty mode">
-        <button type="button" data-on="false" aria-pressed="true">Off</button>
-        <button type="button" data-on="true" aria-pressed="false">On</button>
-      </div>
-      <p class="note" id="chatty-note">Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.</p>
-      <div id="mic-controls" hidden>
-        <div class="lab mono">Microphone</div>
-        <div class="vseg" id="mic-pick" role="group" aria-label="Microphone">
-          <button type="button" data-on="true" aria-pressed="true">On</button>
-          <button type="button" data-on="false" aria-pressed="false">Off</button>
-        </div>
-        <p class="note" id="mic-note"></p>
-      </div>
+  <!-- Volume, the one thing changed mid-conversation; the rest of how Fren sounds is in Settings, How Fren talks. -->
+  <div class="pop" id="vol-pop" role="dialog" aria-label="Volume" hidden>
+    <div class="lab mono">Volume<b id="volume-out">–</b></div>
+    <div class="slide">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/></svg>
+      <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
     </div>
-    <p class="note" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
-    <button class="more" id="more-settings" type="button">More in Settings…</button>
   </div>
 
   <div class="pop" id="mind-switch" role="dialog" aria-labelledby="mind-switch-title" hidden>
@@ -1806,6 +1783,35 @@
       <section data-pane="talk" hidden aria-labelledby="pane-talk">
         <h2 class="pane" id="pane-talk">How Fren talks</h2>
         <p class="intro">You can also just tell Fren, like “be more sarcastic”.</p>
+        <h3 class="ghead">Mind</h3>
+        <p class="gdesc" id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</p>
+        <div class="grp">
+          <div class="row"><div class="txt"><h4>Thinks with</h4><p>Switches until Fren restarts</p></div>
+            <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
+              <select id="mind-pick" aria-label="Mind"></select></label></div>
+        </div>
+        <div id="voice-controls">
+          <h3 class="ghead">Voice</h3>
+          <div class="grp">
+            <div class="row"><div class="txt"><h4>Voice</h4></div>
+              <div class="vseg" id="voice-pick" role="group" aria-label="Voice"></div></div>
+            <div class="row"><div class="txt"><h4>Speed</h4><p id="speed-out">Normal</p></div>
+              <div class="tune"><div class="ticked"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                <input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"></div>
+                <div class="ends"><span>Slower</span><span>Faster</span></div></div></div>
+            <div class="row"><div class="txt"><h4>Chatty</h4><p id="chatty-note">Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.</p></div>
+              <div class="vseg" id="chatty-pick" role="group" aria-label="Chatty mode">
+                <button type="button" data-on="false" aria-pressed="true">Off</button>
+                <button type="button" data-on="true" aria-pressed="false">On</button>
+              </div></div>
+            <div class="row" id="mic-controls" hidden><div class="txt"><h4>Microphone</h4><p id="mic-note"></p></div>
+              <div class="vseg" id="mic-pick" role="group" aria-label="Microphone">
+                <button type="button" data-on="true" aria-pressed="true">On</button>
+                <button type="button" data-on="false" aria-pressed="false">Off</button>
+              </div></div>
+          </div>
+        </div>
+        <p class="gdesc" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
         <h3 class="ghead">Style</h3>
         <div class="grp" data-engine>
           <div class="row"><div class="txt"><h4 id="sarcasm-title">Sarcasm</h4><p>Dry and playful. Never cruel, and never when you’re having a hard time</p></div>
@@ -1964,9 +1970,9 @@
   }
   $("docs-toggle").addEventListener("click", () => docsOpen(!docsShown()));
 
-  // Quick controls, under their button.
+  // Volume, under its button beside Mute.
   function controls(open) {
-    const button = $("controls-toggle"), pop = $("controls");
+    const button = $("vol-toggle"), pop = $("vol-pop");
     pop.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
     if (open) {
@@ -1974,8 +1980,8 @@
       pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
     }
   }
-  $("controls-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls($("controls").hidden); });
-  $("controls").addEventListener("click", (e) => e.stopPropagation());
+  $("vol-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls($("vol-pop").hidden); });
+  $("vol-pop").addEventListener("click", (e) => e.stopPropagation());
   document.addEventListener("click", () => controls(false));
 
   // Settings: asked for as they open, so the size is the size now; a change shows at once and the engine's answer settles it.
@@ -2084,7 +2090,6 @@
   showTheme();
   $("settings-toggle").addEventListener("click", () => (settingsShown() ? settingsOpen(false) : openSettings()));
   $("set-back").addEventListener("click", () => settingsOpen(false));
-  $("more-settings").addEventListener("click", openSettings);
   $("keep-speech").addEventListener("click", () => set("keep_speech", !settings.keep_speech));
   $("voice-guard").addEventListener("click", () => set("voice_guard", !settings.voice_guard));
   $("only-me").addEventListener("click", () => set("only_me", !settings.only_me));
@@ -3884,9 +3889,9 @@
     }
     const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
     if (studyKeys(e, typing)) return;
-    // Esc closes the quick controls first; then it stops Fren talking, and when it isn't, closes what's shown.
+    // Esc closes the volume first; then it stops Fren talking, and when it isn't, closes what's shown.
     if (e.key === "Escape") {
-      if (!$("controls").hidden) controls(false);
+      if (!$("vol-pop").hidden) controls(false);
       else if (libEscape()) return;
       else if (memEscape()) return;
       else if (docsShown()) docsOpen(false);
