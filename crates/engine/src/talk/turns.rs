@@ -257,7 +257,7 @@ const CHATTY_MUTED: &str = "Muted, so no chatty mode: keeping you company needs 
 const CHATTY_UNHEARD: &str = "No microphone, so no chatty mode: keeping you company needs its hearing.";
 const CHATTY_OFF: &str = "Chatty mode off.";
 const STILL_MUTED: &str = "Still muted: Unmute in the window or the menu bar, or ⇧⌘M, lets it hear and speak again.";
-const MIC_IS_OFF: &str = "Only the microphone is off: Talk, or Microphone On in Quick controls or the menu bar, turns it on.";
+const MIC_IS_OFF: &str = "Only the microphone is off: Talk, or Microphone On in Settings or the menu bar, turns it on.";
 const CHATTY_MIC_OFF: &str = "The microphone is off, so no chatty mode: keeping you company needs its hearing.";
 
 /// What's off: the microphone alone, so Fren still speaks and reads aloud, or its voice too.
