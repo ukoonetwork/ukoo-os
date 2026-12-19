@@ -87,7 +87,7 @@
   /* Clip, not hidden: a button focused in a panel still sliding in scrolled the whole window sideways. */
   .win { position: fixed; inset: 0; overflow: clip; background: var(--bg); }
 
-  /* The top bar: Ukoo, then quick controls, the conversation, Memory and Settings, and Mute on its own. */
+  /* The top bar: Ukoo, then the Library, Docs, Memory and Settings, and volume and Mute on their own. */
   .top { position: absolute; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 10px;
     padding: 0 14px 0 18px; z-index: 7; }
   /* In the Ukoo app the window's buttons sit where app/src/main.rs's traffic_light_position puts them: the title keeps their gap and line. */
@@ -359,12 +359,16 @@
     .drow .where { display: none; }
   }
 
-  /* Quick controls: the Mind, the voice, its speed and its volume. */
+  /* The volume pop, under its button, and the Mind, voice and speed controls in Settings. */
   .pop { position: absolute; top: calc(var(--top) + 4px); width: 330px; max-width: calc(100% - 16px); padding: 16px 16px 12px; border-radius: 18px;
     z-index: 8; background: rgb(var(--panel-rgb) / .92); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%);
     box-shadow: 0 24px 60px -16px rgb(0 0 0 / calc(.85 * var(--shade))), inset 0 0 0 .5px rgb(var(--hair-rgb) / .14); }
   .lab { display: flex; justify-content: space-between; align-items: baseline; font-size: 8.5px; color: var(--text2); margin: 14px 2px 8px; }
   .pop > .lab:first-child { margin-top: 0; }
+  #vol-pop { width: 260px; }
+  .row .sel { flex: none; width: 260px; }
+  .row .vseg, .row .tune { flex: none; width: 240px; }
+  @media (max-width: 640px) { .row:has(.sel, .vseg, .tune) { flex-wrap: wrap; } .row .sel, .row .vseg, .row .tune { width: 100%; } }
   .lab b { font: 500 12px var(--ui); letter-spacing: 0; text-transform: none; color: var(--text); }
   .sel { position: relative; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border-radius: 11px;
     background: var(--fill); box-shadow: inset 0 0 0 .5px rgb(var(--hair-rgb) / .1); font-size: 13.5px; }
@@ -462,35 +466,130 @@
     color: var(--text2); text-align: left; }
   .more:hover { color: var(--text); }
 
-  /* Settings as a view over the stage, laid out like ChatGPT's: a plain list of pages down the side, and on a page, a
-     big title, then headed groups of rows: a name, one muted line, and the control on the right. */
-  .setv { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; grid-template-columns: 236px minmax(0, 1fr); background: var(--bg); }
+  /* Settings as a view over the stage, in Quiet Field: a rail with a search and five pages, and on a page a small mono
+     kicker, a thin title, a card that shows the page at a glance, then mono-headed groups of rows: an icon, a name,
+     one muted line, and the control on the right. */
+  .setv { position: absolute; inset: var(--top) 0 0 0; z-index: 4; display: none; grid-template-columns: 248px minmax(0, 1fr); background: var(--bg);
+    --mint: #c8eee0; --lilac: #d8d0f4; --peach: #f8dcd0; }
+  :root[data-mode="light"] .setv { --mint: #388a74; --lilac: #6e60ba; --peach: #c06e56; }
   body.set-open .setv { display: grid; }
   body.set-open .stage, body.set-open .dockwrap { visibility: hidden; }
-  .srail { display: flex; flex-direction: column; gap: 2px; padding: 18px 12px; background: var(--rail); }
-  .srail .back { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; color: var(--text2); }
-  .srail .back:hover { color: var(--text); }
-  .srail h1 { margin: 18px 10px 6px; font: 400 13px var(--ui); color: var(--text3); }
-  .srail [data-pane] { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 8px; text-align: left; font-size: 14.5px; color: var(--text-soft); }
-  .srail [data-pane]:hover { background: rgb(var(--fg-rgb) / .05); }
-  .srail [data-pane][aria-pressed="true"] { background: rgb(var(--fg-rgb) / .09); color: var(--text); }
-  .srail .i { width: 16px; height: 16px; color: var(--text3); }
+  .srail { display: flex; flex-direction: column; gap: 2px; padding: 16px 14px 18px; background: var(--rail); box-shadow: inset -1px 0 0 var(--line); overflow-y: auto; }
+  .srail .back { align-self: flex-start; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 6px; border-radius: 15px; font-size: 13px; color: var(--text2); }
+  .srail .back:hover { color: var(--text); background: var(--fill); }
+  .srail .back .i { width: 15px; height: 15px; }
+  .srail h1 { margin: 22px 10px 14px; font: 300 26px/1.1 var(--ui); letter-spacing: -.03em; color: var(--text); }
+  .sfind { display: flex; align-items: center; gap: 8px; height: 36px; margin: 0 0 14px; padding: 0 11px; border-radius: 11px; background: var(--fill);
+    box-shadow: inset 0 0 0 .5px rgb(var(--hair-rgb) / .08); color: var(--text3); }
+  .sfind:focus-within { box-shadow: inset 0 0 0 1.5px rgb(var(--bone-rgb) / .45); }
+  .sfind .i { width: 14px; height: 14px; }
+  .sfind input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 13px; color: var(--text); }
+  .srail [data-pane] { display: flex; align-items: center; gap: 11px; height: 40px; padding: 0 8px; border-radius: 12px; text-align: left; font-size: 14px; color: var(--text2); }
+  .srail [data-pane]:hover { background: rgb(var(--fg-rgb) / .045); color: var(--text); }
+  .srail [data-pane][aria-pressed="true"] { background: rgb(var(--fg-rgb) / .08); color: var(--text); font-weight: 500; }
+  .srail .nic { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; }
+  .srail [aria-pressed="true"] .nic { background: rgb(var(--fg-rgb) / .08); }
+  .srail .i { width: 16px; height: 16px; stroke-width: 1.6; }
   .srail .lbl { white-space: nowrap; }
   .srail em { margin-left: auto; font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
-  .spane { min-width: 0; overflow-y: auto; padding: 44px 48px 90px; scrollbar-width: thin; }
-  .spane > section { max-width: 720px; margin: 0 auto; }
-  .spane .pane { margin: 0; font: 400 28px/1.2 var(--ui); letter-spacing: -.01em; }
-  .spane .intro { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--text2); }
-  .ghead { margin: 36px 0 12px; font-size: 15.5px; font-weight: 500; color: var(--text); }
-  .gdesc { margin: -6px 0 12px; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
-  .grp { border-radius: 14px; background: var(--group); box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .08); }
-  .row { position: relative; display: flex; align-items: center; gap: 10px 20px; min-height: 64px; padding: 13px 18px; }
-  .row + .row::before, .words li + li::before { content: ""; position: absolute; top: 0; left: 18px; right: 18px; height: 1px; background: rgb(var(--fg-rgb) / .07); }
+  .sfoot { margin: auto 6px 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 1.45; color: var(--text2); }
+  .sfoot .mono { display: block; margin-bottom: 4px; font-size: 8.5px; color: var(--text3); }
+  .spane { min-width: 0; overflow-y: auto; padding: 40px 56px 96px; scrollbar-width: thin; }
+  .spane > section { max-width: 700px; margin: 0 auto; }
+  .spane .kick { margin: 0 0 12px; font-size: 9px; color: var(--text3); }
+  .spane .pane { margin: 0; font: 300 34px/1.08 var(--ui); letter-spacing: -.035em; }
+  .spane .intro { margin: 10px 0 0; max-width: 580px; font-size: 14px; line-height: 1.5; color: var(--text2); }
+  .ghead { margin: 34px 2px 10px; font: 500 9.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--text3); }
+  .gdesc { margin: -2px 2px 12px; font-size: 13px; line-height: 1.45; color: var(--text2); }
+  .grp { border-radius: 16px; background: var(--group); box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .07); }
+  .row { position: relative; display: flex; align-items: center; gap: 10px 16px; min-height: 64px; padding: 13px 18px; }
+  .row + .row::before { content: ""; position: absolute; top: 0; left: 66px; right: 18px; height: 1px; background: rgb(var(--fg-rgb) / .07); }
+  .words li + li::before { content: ""; position: absolute; top: 0; left: 18px; right: 18px; height: 1px; background: rgb(var(--fg-rgb) / .07); }
+  .row .ric { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: rgb(var(--fg-rgb) / .055); color: var(--text2); }
+  .row .ric .i { width: 16px; height: 16px; stroke-width: 1.6; }
   .row .txt { flex: 1; min-width: 0; }
-  .row h4 { margin: 0; font-size: 14.5px; font-weight: 500; line-height: 1.35; color: var(--text); }
-  .row p { margin: 3px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--text2); }
+  .row h4 { margin: 0; font-size: 14px; font-weight: 500; line-height: 1.35; color: var(--text); }
+  .row p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text2); }
   .row.said { min-height: 0; margin: 0; font-size: 13.5px; color: var(--text); }
   .row .said { color: var(--text); }
+  /* The card at the top of a page. */
+  .hero { position: relative; margin-top: 28px; display: flex; align-items: center; gap: 22px; padding: 16px; border-radius: 20px; background: var(--group);
+    box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .07); }
+  .hero.stack { flex-direction: column; align-items: stretch; gap: 16px; padding: 18px 20px; }
+  .hero .hline { display: flex; align-items: center; gap: 18px; }
+  .hero .well { flex: none; display: grid; place-items: center; width: 260px; height: 96px; border-radius: 14px; overflow: hidden; background: var(--rail);
+    box-shadow: inset 0 0 0 .5px rgb(var(--hair-rgb) / .06); color: var(--text2); }
+  .hero .well.sm { width: 104px; height: 54px; }
+  .hero .well .i { width: 22px; height: 22px; stroke-width: 1.5; }
+  .hero .face.mini { width: 100%; height: 100%; min-width: 0; aspect-ratio: auto; }
+  .hero h3 { margin: 0; font-size: 15px; font-weight: 500; }
+  .hero .hline p { margin: 3px 0 0; font-size: 13px; line-height: 1.45; color: var(--text2); }
+  .hero .k { margin: 0 0 8px; font-size: 8.5px; color: var(--text3); }
+  .hero .htxt { flex: 1; min-width: 0; display: block; min-height: 0; padding: 0; }
+  .hero .htxt .sel { width: 100%; max-width: 320px; }
+  .hero .hnote { margin: 8px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text2); }
+  .hero.upd-now { gap: 18px; }
+  .hero.upd-now .txt { flex: 1; min-width: 0; }
+  .hero.upd-now h4 { margin: 0; font: 300 20px/1.25 var(--ui); letter-spacing: -.015em; }
+  .hero.upd-now h4 b { font-weight: 400; }
+  .hero.upd-now h4 small { display: block; margin: 3px 0 0; font: 400 12.5px var(--ui); letter-spacing: 0; color: var(--text2); }
+  .hero.upd-now .bar { left: 20px; max-width: calc(100% - 40px); }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding-top: 14px; border-top: 1px solid var(--line); }
+  .stats > div + div { padding-left: 16px; border-left: 1px solid var(--line); }
+  .stats .mono { margin: 0; font-size: 8.5px; color: var(--text3); }
+  .stats b { display: block; margin-top: 6px; font-size: 14px; font-weight: 400; }
+  .stats kbd { display: inline-block; margin-top: 7px; padding: 3px 8px; border-radius: 6px; font: 500 10.5px var(--mono); box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .16); }
+  .bars { display: flex !important; align-items: center; justify-content: center; gap: 5px; }
+  .bars i { width: 4px; border-radius: 2px; background: rgb(var(--fg-rgb) / .16); }
+  .bars i:nth-child(1), .bars i:nth-child(7) { height: 6px; }
+  .bars i:nth-child(2) { height: 12px; background: var(--mint); } .bars i:nth-child(3) { height: 22px; background: var(--mint); }
+  .bars i:nth-child(4) { height: 30px; background: var(--lilac); } .bars i:nth-child(5) { height: 20px; background: var(--peach); }
+  .bars i:nth-child(6) { height: 11px; background: var(--peach); }
+  /* The voices as cards; the one Fren speaks with lights up. */
+  .vcards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; min-height: 0; padding: 0; margin-bottom: 12px; }
+  .vcards button { display: flex; flex-direction: column; gap: 12px; padding: 12px; border-radius: 16px; text-align: left; background: var(--group);
+    box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .07); transition: box-shadow .15s; }
+  .vcards button:hover:not(:disabled) { box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .2); }
+  .vcards button[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--text); }
+  .vcards .vwave { display: flex; align-items: center; justify-content: center; gap: 4px; height: 56px; border-radius: 11px; background: var(--rail); }
+  .vcards .vwave i { width: 4px; border-radius: 2px; background: rgb(var(--fg-rgb) / .18); }
+  .vcards .vwave i:nth-child(1), .vcards .vwave i:nth-child(7) { height: 8px; } .vcards .vwave i:nth-child(2), .vcards .vwave i:nth-child(6) { height: 16px; }
+  .vcards .vwave i:nth-child(3), .vcards .vwave i:nth-child(5) { height: 26px; } .vcards .vwave i:nth-child(4) { height: 34px; }
+  .vcards button:nth-child(2) .vwave i:nth-child(3) { height: 18px; } .vcards button:nth-child(3) .vwave i:nth-child(2n) { height: 10px; }
+  .vcards [aria-pressed="true"] .vwave i:nth-child(-n+2) { background: var(--mint); } .vcards [aria-pressed="true"] .vwave i:nth-child(n+3):nth-child(-n+5) { background: var(--lilac); }
+  .vcards [aria-pressed="true"] .vwave i:nth-child(n+6) { background: var(--peach); }
+  .vcards .vfoot { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
+  .vcards .vname { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; }
+  .vcards .vstate { display: block; margin-top: 3px; font-size: 8px; color: var(--text3); }
+  .vcards .vstate::before { content: "Use"; }
+  .vcards [aria-pressed="true"] .vstate::before { content: "In use"; }
+  .vcards .vplay { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 15px; background: var(--fill); }
+  .vcards .vplay .i { width: 10px; height: 10px; fill: currentColor; stroke: none; }
+  /* Themes as small windows: day on paper, night on graphite, System half of each. */
+  .themes { display: flex; flex-wrap: wrap; gap: 16px; min-height: 0; padding: 0; }
+  .themes button { display: flex; flex-direction: column; gap: 12px; text-align: left; }
+  .tprev { display: flex; width: 200px; height: 136px; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px rgb(var(--fg-rgb) / .16); transition: box-shadow .15s; }
+  .themes button:hover .tprev { box-shadow: 0 0 0 1px rgb(var(--fg-rgb) / .32); }
+  .themes [aria-checked="true"] .tprev { box-shadow: 0 0 0 2px var(--text); }
+  .tprev > span { position: relative; flex: 1; overflow: hidden; --ink: 18 19 22; background: #f4f3f0 radial-gradient(rgb(var(--ink) / .12) .8px, transparent 1.3px) 0 0 / 9px 9px;
+    --e1: #388a74; --e2: #c06e56; --pill: #ffffff; }
+  .tprev > .night { --ink: 244 243 240; background-color: #121316; --e1: #c8eee0; --e2: #f8dcd0; --pill: #1f2024; }
+  .tprev i { position: absolute; display: block; }
+  .tprev .lights { left: 10px; top: 10px; width: 30px; height: 6px; background: radial-gradient(circle, rgb(var(--ink) / .25) 2.6px, transparent 3px) 0 0 / 12px 6px; }
+  .tprev .eyes { top: 46px; width: 84px; height: 30px; background: radial-gradient(closest-side, var(--e1), transparent) 0 0 / 34px 30px no-repeat,
+    radial-gradient(closest-side, var(--e2), transparent) 100% 0 / 34px 30px no-repeat; opacity: .85; }
+  .tprev > span:first-child .eyes { right: -42px; } .tprev > span:last-child .eyes { left: -42px; }
+  .tprev .dock { bottom: 16px; width: 92px; height: 14px; border-radius: 7px; background: var(--pill); box-shadow: 0 0 0 .5px rgb(var(--ink) / .12); }
+  .tprev > span:first-child .dock { right: -46px; } .tprev > span:last-child .dock { left: -46px; }
+  .themes .tname { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text2); }
+  .themes .tname::before { content: ""; width: 14px; height: 14px; border-radius: 7px; box-shadow: inset 0 0 0 1.5px rgb(var(--fg-rgb) / .3); }
+  .themes [aria-checked="true"] .tname { color: var(--text); }
+  .themes [aria-checked="true"] .tname::before { box-shadow: inset 0 0 0 4px var(--text); }
+  /* Search: every page at once, with only the rows that match. */
+  .spane.finding > section { margin-bottom: 8px; }
+  .spane.finding .hero:not(.gset), .spane.finding .hero.stack, .spane.finding .intro, .spane.finding .kick, .spane.finding .gdesc, .spane.finding .gset.miss, .spane.finding .row.miss { display: none !important; }
+  .spane.finding .pane { font-size: 24px; margin-top: 18px; }
+  .nomatch { max-width: 700px; margin: 40px auto 0; font-size: 14px; color: var(--text2); }
   .warn { display: flex; align-items: flex-start; gap: 10px; margin: 10px 0 0; padding: 12px 16px; border-radius: 12px; font-size: 13.5px; line-height: 1.45;
     background: rgb(var(--warn-rgb) / .07); box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / .3); color: var(--text); }
   .warn .i { width: 17px; height: 17px; margin-top: 1px; color: var(--warn); }
@@ -505,8 +604,8 @@
   .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 10px; font-size: 14px; white-space: nowrap;
     background: rgb(var(--fg-rgb) / .05); box-shadow: inset 0 0 0 1px rgb(var(--fg-rgb) / .12); }
   .btn:hover:not(:disabled) { background: rgb(var(--fg-rgb) / .1); }
-  .btn.red { color: #ff6b6b; background: rgba(255, 66, 69, .1); box-shadow: none; }
-  .btn.red:hover:not(:disabled) { background: rgba(255, 66, 69, .16); }
+  .btn.red { color: var(--warn); background: rgb(var(--warn-rgb) / .1); box-shadow: none; }
+  .btn.red:hover:not(:disabled) { background: rgb(var(--warn-rgb) / .16); }
   .btn.main { background: var(--bone); color: var(--onbone); font-weight: 600; box-shadow: none; }
   .btn.main:hover:not(:disabled) { background: var(--bone-hi); }
   .words { list-style: none; margin: 0; padding: 0; }
@@ -546,8 +645,12 @@
   @media (max-width: 760px) {
     .setv { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
     .srail { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 12px; }
-    .srail h1 { display: none; }
+    .srail h1, .sfoot { display: none; }
+    .sfind { flex-basis: 100%; margin: 6px 0 4px; }
+    .srail [data-pane] .nic { display: none; }
     .spane { padding: 24px 16px 90px; }
+    .hero, .hero .hline { flex-direction: column; align-items: stretch; }
+    .hero .well { width: 100%; }
     .row { flex-wrap: wrap; }
   }
   .setv button:focus-visible { outline: 1.5px solid rgb(var(--bone-rgb) / .55); outline-offset: 2px; }
@@ -1505,15 +1608,15 @@
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>
         <span class="mem-word">Memory</span>
       </button>
-      <button class="tb" id="controls-toggle" type="button" aria-label="Quick controls: Mind, voice, speed and volume" aria-expanded="false" aria-controls="controls">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/></svg>
-      </button>
       <button class="tb" id="settings-toggle" type="button" aria-label="Settings" title="Settings" aria-pressed="false" aria-controls="settings">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
     </div>
     <!-- Stopping without muting is the dock's button while Fren talks, Space, Esc, ⌘. or "stop". -->
     <div class="tgroup glass" id="mute-group" hidden>
+      <button class="tb" id="vol-toggle" type="button" aria-label="Volume" title="Volume" aria-expanded="false" aria-controls="vol-pop">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+      </button>
       <button class="tb" id="mute" type="button" aria-pressed="false">
         <svg class="i on" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
         <svg class="i off" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16"/></svg>
@@ -1715,41 +1818,14 @@
 
   <div class="wnew" id="upd-dlg" hidden><div class="box" id="upd-dlg-box" role="dialog" aria-modal="true" aria-labelledby="upd-dlg-title"></div></div>
 
-  <div class="pop" id="controls" role="dialog" aria-label="Quick controls" hidden>
-    <div class="lab mono">Mind</div>
-    <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
-      <select id="mind-pick" aria-label="Mind"></select></label>
-    <p class="note" id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</p>
-    <div id="voice-controls">
-      <div class="lab mono">Voice</div>
-      <div class="vseg" id="voice-pick" role="group" aria-label="Voice"></div>
-      <div class="lab mono">Speed<b id="speed-out">Normal</b></div>
-      <div class="ticked"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-        <input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"></div>
-      <div class="ends"><span>Slower</span><span>Faster</span></div>
-      <div class="lab mono">Volume<b id="volume-out">–</b></div>
-      <div class="slide">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/></svg>
-        <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
-      </div>
-      <div class="lab mono">Chatty</div>
-      <div class="vseg" id="chatty-pick" role="group" aria-label="Chatty mode">
-        <button type="button" data-on="false" aria-pressed="true">Off</button>
-        <button type="button" data-on="true" aria-pressed="false">On</button>
-      </div>
-      <p class="note" id="chatty-note">Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.</p>
-      <div id="mic-controls" hidden>
-        <div class="lab mono">Microphone</div>
-        <div class="vseg" id="mic-pick" role="group" aria-label="Microphone">
-          <button type="button" data-on="true" aria-pressed="true">On</button>
-          <button type="button" data-on="false" aria-pressed="false">Off</button>
-        </div>
-        <p class="note" id="mic-note"></p>
-      </div>
+  <!-- Volume, the one thing changed mid-conversation; the rest of how Fren sounds is in Settings, How Fren talks. -->
+  <div class="pop" id="vol-pop" role="dialog" aria-label="Volume" hidden>
+    <div class="lab mono">Volume<b id="volume-out">–</b></div>
+    <div class="slide">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/></svg>
+      <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
     </div>
-    <p class="note" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
-    <button class="more" id="more-settings" type="button">More in Settings…</button>
   </div>
 
   <div class="pop" id="mind-switch" role="dialog" aria-labelledby="mind-switch-title" hidden>
@@ -1766,108 +1842,186 @@
     <nav class="srail" id="set-rail" aria-label="Settings">
       <button class="back" id="set-back" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>Back to Fren</button>
       <h1>Settings</h1>
-      <button type="button" data-pane="privacy" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg><span class="lbl">Privacy</span></button>
-      <button type="button" data-pane="talk" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5v-3.5H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5z"/></svg><span class="lbl">How Fren talks</span></button>
-      <button type="button" data-pane="look" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg><span class="lbl">Appearance</span></button>
-      <button type="button" data-pane="mac" aria-pressed="false" id="rail-mac"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg><span class="lbl">Ukoo on this <span data-device>Mac</span></span><em id="rail-mac-says"></em></button>
+      <label class="sfind"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="set-find" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false"></label>
+      <button type="button" data-pane="fren" aria-pressed="true"><span class="nic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="6"/><path d="M9 12h.01M15 12h.01" stroke-width="3"/></svg></span><span class="lbl">Fren</span></button>
+      <button type="button" data-pane="listening" aria-pressed="false"><span class="nic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span class="lbl">Listening</span></button>
+      <button type="button" data-pane="privacy" aria-pressed="false"><span class="nic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></span><span class="lbl">Memory and privacy</span></button>
+      <button type="button" data-pane="look" aria-pressed="false"><span class="nic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></span><span class="lbl">Appearance</span></button>
+      <button type="button" data-pane="mac" aria-pressed="false" id="rail-mac"><span class="nic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg></span><span class="lbl">This <span data-device>Mac</span></span><em id="rail-mac-says"></em></button>
+      <p class="sfoot"><span class="mono">Ukoo OS</span>Runs on this <span data-device>Mac</span>. What Fren hears stays here.</p>
     </nav>
     <div class="spane" id="set-pane">
-      <section data-pane="privacy" aria-labelledby="pane-privacy">
-        <h2 class="pane" id="pane-privacy">Privacy</h2>
-        <p class="intro">Everything Fren knows stays on this <span data-device>Mac</span>, encrypted. Its key is in the keychain, and an export is the only copy.</p>
-        <h3 class="ghead">Who Fren listens to</h3>
-        <div class="grp" data-engine>
-          <div class="row"><div class="txt"><h4 id="guard-title">Only my voice</h4><p>What Fren remembers about you answers only your voice or your typing</p></div>
-            <button class="sw" id="voice-guard" type="button" role="switch" aria-checked="true" aria-labelledby="guard-title"></button></div>
-          <div class="row"><div class="txt"><h4 id="only-me-title">Only answer me</h4><p>Anyone else, a TV saying “Hey Fren” included, is heard and dropped</p></div>
-            <button class="sw" id="only-me" type="button" role="switch" aria-checked="false" aria-labelledby="only-me-title"></button></div>
+      <section data-pane="fren" aria-labelledby="pane-fren">
+        <p class="kick mono">Settings · 01</p>
+        <h2 class="pane" id="pane-fren">Fren</h2>
+        <p class="intro">Who Fren thinks with and how Fren sounds. You can also just tell Fren, like “be more sarcastic”.</p>
+        <div class="gset hero">
+          <div class="well"><div class="face mini" data-state="idle" aria-hidden="true"></div></div>
+          <div class="htxt row">
+            <p class="mono k">Thinks with</p>
+            <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
+              <select id="mind-pick" aria-label="Mind"></select></label>
+            <p class="hnote"><span id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</span> Switches until Fren restarts.</p>
+          </div>
         </div>
-        <p class="warn" id="guard-off" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg><span>Anyone who talks to Fren can hear what it remembers about you, and what they say is kept as yours.</span></p>
-        <p class="warn" id="only-me-on" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg><span>Lines too short to tell they’re yours, like “How are you?”, are dropped too. Say a little more, or type.</span></p>
-        <h3 class="ghead">Kept speech</h3>
-        <div class="grp" data-engine>
-          <div class="row"><div class="txt"><h4 id="keep-title">Keep speech</h4><p>The sound of what’s said to Fren, so it can learn your voice. It never leaves this computer</p></div>
-            <button class="sw" id="keep-speech" type="button" role="switch" aria-checked="false" aria-labelledby="keep-title"></button></div>
-          <div class="row"><div class="txt"><h4 id="keep-for-title">How long</h4><p>Keep my voice keeps yours to learn from; others’ goes after 30 days</p></div>
-            <div class="seg" id="keep-for" role="radiogroup" aria-labelledby="keep-for-title"><button type="button" role="radio" aria-checked="false" data-for="month">30 days</button><button type="button" role="radio" aria-checked="false" data-for="my_voice">Keep my voice</button></div></div>
-          <div class="row" id="forget-ask"><div class="txt"><h4>Delete kept speech</h4><p><span id="kept-size">–</span>. The words stay in Fren’s memory</p></div>
-            <button class="btn red" id="forget-speech" type="button">Delete</button></div>
-          <div class="row" id="forget-sure" hidden><div class="txt"><h4>Delete all kept speech?</h4><p>It can’t be brought back</p></div>
-            <button class="btn red" id="forget-yes" type="button">Delete</button><button class="btn" id="forget-no" type="button">Cancel</button></div>
+        <div id="voice-controls">
+          <div class="gset">
+            <h3 class="ghead">Voice</h3>
+            <div class="vcards row" id="voice-pick" role="group" aria-label="Voice"></div>
+            <div class="grp">
+              <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16a8 8 0 0 1 16 0"/><path d="M12 16l4-5"/></svg></span><div class="txt"><h4>Speed</h4><p id="speed-out">Normal</p></div>
+                <div class="tune"><div class="ticked"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                  <input id="speed" type="range" min="-3" max="3" step="1" aria-label="Speed"></div>
+                  <div class="ends"><span>Slower</span><span>Faster</span></div></div></div>
+            </div>
+          </div>
         </div>
-        <h3 class="ghead">Camera and web</h3>
-        <div class="grp" data-engine>
-          <div class="row"><div class="txt"><h4 id="sight-title">Camera</h4><p>One photo when you ask about what’s around, described and not kept. Works from Fren’s next start</p></div>
-            <button class="sw" id="sight" type="button" role="switch" aria-checked="false" aria-labelledby="sight-title"></button></div>
-          <div class="row"><div class="txt"><h4 id="lookups-title">Look things up without asking</h4><p>Fren looks up facts and advice even when you didn’t ask. Only the search words leave this computer</p></div>
-            <button class="sw" id="look-up-unasked" type="button" role="switch" aria-checked="false" aria-labelledby="lookups-title"></button></div>
+        <p class="gdesc" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
+        <div class="gset">
+          <h3 class="ghead">Style</h3>
+          <div class="grp" data-engine>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 6.6 6.6 1.9-6.6 1.9-1.9 6.6-1.9-6.6L3.5 12l6.6-1.9z"/></svg></span><div class="txt"><h4 id="sarcasm-title">Sarcasm</h4><p>Dry and playful. Never cruel, and never when you’re having a hard time</p></div>
+              <button class="sw" id="sarcasm" type="button" role="switch" aria-checked="false" aria-labelledby="sarcasm-title"></button></div>
+          </div>
+        </div>
+        <div class="gset">
+          <h3 class="ghead">Words you taught</h3>
+          <p class="gdesc">Fren hears and says these your way. Spell one to it (“It’s spelled Z, U, R, I”), type it, or say how it’s said.</p>
+          <div class="grp" data-engine>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5h6A1.5 1.5 0 0 1 12 6.5V20a1.5 1.5 0 0 0-1.5-1.5h-6zM19.5 5h-6A1.5 1.5 0 0 0 12 6.5V20a1.5 1.5 0 0 1 1.5-1.5h6z"/></svg></span><div class="txt"><h4 id="words-count">None yet</h4><p id="words-some" hidden></p></div>
+              <button class="btn" id="words-manage" type="button" aria-haspopup="dialog" hidden>Manage</button></div>
+          </div>
         </div>
       </section>
-      <section data-pane="talk" hidden aria-labelledby="pane-talk">
-        <h2 class="pane" id="pane-talk">How Fren talks</h2>
-        <p class="intro">You can also just tell Fren, like “be more sarcastic”.</p>
-        <h3 class="ghead">Style</h3>
-        <div class="grp" data-engine>
-          <div class="row"><div class="txt"><h4 id="sarcasm-title">Sarcasm</h4><p>Dry and playful. Never cruel, and never when you’re having a hard time</p></div>
-            <button class="sw" id="sarcasm" type="button" role="switch" aria-checked="false" aria-labelledby="sarcasm-title"></button></div>
+      <section data-pane="listening" hidden aria-labelledby="pane-listening">
+        <p class="kick mono">Settings · 02</p>
+        <h2 class="pane" id="pane-listening">Listening</h2>
+        <p class="intro">When Fren listens, and who it answers.</p>
+        <div class="gset hero stack">
+          <div class="hline">
+            <div class="well sm bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div><h3>Listening on this <span data-device>Mac</span></h3><p>Fren hears you here, and what it hears stays here.</p></div>
+          </div>
+          <div class="stats">
+            <div><p class="mono">Wake</p><kbd>Hey Fren</kbd></div>
+            <div><p class="mono">Talk</p><kbd>Hold Space</kbd></div>
+            <div><p class="mono">Mute</p><kbd>⇧⌘M</kbd></div>
+          </div>
         </div>
-        <h3 class="ghead">Words you taught</h3>
-        <p class="gdesc">Fren hears and says these your way. Spell one to it (“It’s spelled Z, U, R, I”), type it, or say how it’s said.</p>
-        <div class="grp" data-engine>
-          <div class="row"><div class="txt"><h4 id="words-count">None yet</h4><p id="words-some" hidden></p></div>
-            <button class="btn" id="words-manage" type="button" aria-haspopup="dialog" hidden>Manage</button></div>
+        <div class="gset" id="listen-controls">
+          <h3 class="ghead">Microphone</h3>
+          <div class="grp">
+            <div class="row" id="mic-controls" hidden><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><div class="txt"><h4 id="mic-title">Microphone</h4><p id="mic-note"></p></div>
+              <button class="sw" id="mic-sw" type="button" role="switch" aria-checked="true" aria-labelledby="mic-title"></button></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h11v8H9l-3.5 3v-3H4z"/><path d="M18 9h2v8h-1.5v2.5L16 17h-4"/></svg></span><div class="txt"><h4 id="chatty-title">Chatty</h4><p id="chatty-note">Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.</p></div>
+              <button class="sw" id="chatty-sw" type="button" role="switch" aria-checked="false" aria-labelledby="chatty-title"></button></div>
+          </div>
+        </div>
+        <div class="gset">
+          <h3 class="ghead">Who Fren answers</h3>
+          <div class="grp" data-engine>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5"/></svg></span><div class="txt"><h4 id="guard-title">Only my voice</h4><p>What Fren remembers about you answers only your voice or your typing</p></div>
+              <button class="sw" id="voice-guard" type="button" role="switch" aria-checked="true" aria-labelledby="guard-title"></button></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 9a4.5 4.5 0 0 1 9 0c0 3-3 3.8-3 6.8a3 3 0 0 1-5.4 1.8"/><path d="M10.5 9.5a1.5 1.5 0 0 1 3 0"/></svg></span><div class="txt"><h4 id="only-me-title">Only answer me</h4><p>Anyone else, a TV saying “Hey Fren” included, is heard and dropped</p></div>
+              <button class="sw" id="only-me" type="button" role="switch" aria-checked="false" aria-labelledby="only-me-title"></button></div>
+          </div>
+          <p class="warn" id="guard-off" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg><span>Anyone who talks to Fren can hear what it remembers about you, and what they say is kept as yours.</span></p>
+          <p class="warn" id="only-me-on" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg><span>Lines too short to tell they’re yours, like “How are you?”, are dropped too. Say a little more, or type.</span></p>
+        </div>
+      </section>
+      <section data-pane="privacy" hidden aria-labelledby="pane-privacy">
+        <p class="kick mono">Settings · 03</p>
+        <h2 class="pane" id="pane-privacy">Memory and privacy</h2>
+        <p class="intro">Everything Fren knows stays on this <span data-device>Mac</span>, encrypted. Its key is in the keychain, and an export is the only copy.</p>
+        <div class="gset hero stack">
+          <div class="hline">
+            <div class="well sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></div>
+            <div><h3>Fren lives on this <span data-device>Mac</span></h3><p>Only the search words leave, and only when Fren looks something up.</p></div>
+          </div>
+          <div class="stats">
+            <div><p class="mono">Kept speech</p><b id="st-kept">–</b></div>
+            <div><p class="mono">Camera</p><b id="st-camera">–</b></div>
+            <div><p class="mono">Lookups</p><b id="st-lookups">–</b></div>
+          </div>
+        </div>
+        <div class="gset">
+          <h3 class="ghead">Kept speech</h3>
+          <div class="grp" data-engine>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2M7.5 8v8M12 4.5v15M16.5 8v8M21 12h-2"/></svg></span><div class="txt"><h4 id="keep-title">Keep speech</h4><p>The sound of what’s said to Fren, so it can learn your voice. It never leaves this computer</p></div>
+              <button class="sw" id="keep-speech" type="button" role="switch" aria-checked="false" aria-labelledby="keep-title"></button></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2.2"/></svg></span><div class="txt"><h4 id="keep-for-title">How long</h4><p>Keep my voice keeps yours to learn from; others’ goes after 30 days</p></div>
+              <div class="seg" id="keep-for" role="radiogroup" aria-labelledby="keep-for-title"><button type="button" role="radio" aria-checked="false" data-for="month">30 days</button><button type="button" role="radio" aria-checked="false" data-for="my_voice">Keep my voice</button></div></div>
+            <div class="row" id="forget-ask"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12.5M9.5 7V4.5h5V7"/></svg></span><div class="txt"><h4>Delete kept speech</h4><p><span id="kept-size">–</span>. The words stay in Fren’s memory</p></div>
+              <button class="btn red" id="forget-speech" type="button">Delete</button></div>
+            <div class="row" id="forget-sure" hidden><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12.5M9.5 7V4.5h5V7"/></svg></span><div class="txt"><h4>Delete all kept speech?</h4><p>It can’t be brought back</p></div>
+              <button class="btn red" id="forget-yes" type="button">Delete</button><button class="btn" id="forget-no" type="button">Cancel</button></div>
+          </div>
+        </div>
+        <div class="gset">
+          <h3 class="ghead">Camera and web</h3>
+          <div class="grp" data-engine>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.2"/></svg></span><div class="txt"><h4 id="sight-title">Camera</h4><p>One photo when you ask about what’s around, described and not kept. Works from Fren’s next start</p></div>
+              <button class="sw" id="sight" type="button" role="switch" aria-checked="false" aria-labelledby="sight-title"></button></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5M12 3.5C9.7 5.9 8.6 8.7 8.6 12s1.1 6.1 3.4 8.5"/></svg></span><div class="txt"><h4 id="lookups-title">Look things up without asking</h4><p>Fren looks up facts and advice even when you didn’t ask. Only the search words leave this computer</p></div>
+              <button class="sw" id="look-up-unasked" type="button" role="switch" aria-checked="false" aria-labelledby="lookups-title"></button></div>
+          </div>
         </div>
       </section>
       <section data-pane="look" hidden aria-labelledby="pane-look">
+        <p class="kick mono">Settings · 04</p>
         <h2 class="pane" id="pane-look">Appearance</h2>
-        <p class="intro">System follows your computer’s setting, so Ukoo is light by day and dark at night when your computer is.</p>
-        <h3 class="ghead">Theme</h3>
-        <div class="grp">
-          <div class="row"><div class="txt"><h4 id="theme-title">Light or dark</h4><p>Kept on this computer</p></div>
-            <div class="seg" id="theme" role="radiogroup" aria-labelledby="theme-title">
-              <button type="button" role="radio" aria-checked="true" data-theme="system">System</button>
-              <button type="button" role="radio" aria-checked="false" data-theme="light">Light</button>
-              <button type="button" role="radio" aria-checked="false" data-theme="dark">Dark</button>
-            </div></div>
+        <p class="intro">System follows your computer’s setting, so Ukoo is light by day and dark at night when your computer is. Kept on this computer.</p>
+        <div class="gset">
+          <h3 class="ghead" id="theme-title">Theme</h3>
+          <div class="themes row" id="theme" role="radiogroup" aria-labelledby="theme-title">
+            <button type="button" role="radio" aria-checked="true" data-theme="system"><span class="tprev"><span class="day"><i class="lights"></i><i class="eyes"></i><i class="dock"></i></span><span class="night"><i class="eyes"></i><i class="dock"></i></span></span><span class="tname">System</span></button>
+            <button type="button" role="radio" aria-checked="false" data-theme="light"><span class="tprev"><span class="day"><i class="lights"></i><i class="eyes"></i><i class="dock"></i></span><span class="day"><i class="eyes"></i><i class="dock"></i></span></span><span class="tname">Light</span></button>
+            <button type="button" role="radio" aria-checked="false" data-theme="dark"><span class="tprev"><span class="night"><i class="lights"></i><i class="eyes"></i><i class="dock"></i></span><span class="night"><i class="eyes"></i><i class="dock"></i></span></span><span class="tname">Dark</span></button>
+          </div>
         </div>
       </section>
       <section data-pane="mac" hidden aria-labelledby="pane-mac">
-        <h2 class="pane" id="pane-mac">Ukoo on this <span data-device>Mac</span></h2>
-        <p class="intro">Updates, the Minds Fren thinks with, and help.</p>
-        <div id="updates" hidden>
+        <p class="kick mono">Settings · 05</p>
+        <h2 class="pane" id="pane-mac">This <span data-device>Mac</span></h2>
+        <p class="intro">Updates, the Minds Fren thinks with, help, and taking Ukoo off this <span data-device>Mac</span>.</p>
+        <div class="gset" id="updates" hidden>
+          <div class="hero upd-now">
+            <div class="well sm"><div class="face mini" data-state="idle" aria-hidden="true"></div></div>
+            <div class="txt"><p class="mono k">Ukoo OS</p><h4 id="upd-now" aria-live="polite"></h4></div>
+            <button class="btn" id="upd-check" type="button">Check for updates</button><i class="bar" id="upd-now-bar"></i>
+          </div>
           <h3 class="ghead">Updates</h3>
           <div class="grp">
-            <div class="row upd-now"><div class="txt"><h4 id="upd-now" aria-live="polite"></h4></div><button class="btn" id="upd-check" type="button">Check for updates</button><i class="bar" id="upd-now-bar"></i></div>
-            <div class="row"><div class="txt"><h4 id="update-daily-title">Check for new updates daily</h4></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4v4h-4"/></svg></span><div class="txt"><h4 id="update-daily-title">Check for new updates daily</h4></div>
               <button class="sw" id="update-daily" type="button" role="switch" aria-checked="true" aria-labelledby="update-daily-title"></button></div>
-            <div class="row"><div class="txt"><h4 id="update-auto-title">Auto install updates</h4></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg></span><div class="txt"><h4 id="update-auto-title">Auto install updates</h4></div>
               <button class="sw" id="update-auto" type="button" role="switch" aria-checked="true" aria-labelledby="update-auto-title"></button></div>
           </div>
         </div>
-        <div id="minds-set" hidden>
+        <div class="gset" id="minds-set" hidden>
           <h3 class="ghead">Minds</h3>
           <p class="gdesc">The AI models Fren can think with. Your memory stays the same whichever thinks, and new ones never download by themselves.</p>
           <div class="grp" data-engine>
-            <div class="row"><div class="txt"><h4 id="minds-using"></h4><p id="minds-some"></p></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></span><div class="txt"><h4 id="minds-using"></h4><p id="minds-some"></p></div>
               <button class="btn" id="minds-manage" type="button" aria-haspopup="dialog" hidden>Manage</button></div>
           </div>
         </div>
-        <div id="logs-set" hidden>
+        <div class="gset" id="logs-set" hidden>
           <h3 class="ghead">Help</h3>
           <div class="grp">
-            <div class="row"><div class="txt"><h4>Export logs</h4><p>A zip of last week’s logs to send to support@ukoo.network. Nothing anyone said is in it, and nothing is sent by itself</p>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z"/><path d="M3.5 7.5 12 11.5l8.5-4M12 11.5v9"/></svg></span><div class="txt"><h4>Export logs</h4><p>A zip of last week’s logs to send to support@ukoo.network. Nothing anyone said is in it, and nothing is sent by itself</p>
               <p class="said" id="logs-said" aria-live="polite" hidden></p></div>
               <button class="btn" id="logs-go" type="button">Export</button></div>
           </div>
         </div>
-        <div id="uninstall" hidden>
+        <div class="gset" id="uninstall" hidden>
           <h3 class="ghead">Uninstall</h3>
           <div class="grp">
-          <div class="row"><div class="txt"><h4 id="uninstall-keep-title">Keep Fren’s memory</h4><p>Talks, voice and Library stay for when you install Ukoo again</p></div>
-            <button class="sw" id="uninstall-keep" type="button" role="switch" aria-checked="true" aria-labelledby="uninstall-keep-title"></button></div>
-            <div class="row" id="uninstall-ask"><div class="txt"><h4>Uninstall Ukoo</h4><p>Takes the app off this computer, with the voice, hearing and AI models it downloaded</p></div>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10v17l-5-3.5-5 3.5z"/></svg></span><div class="txt"><h4 id="uninstall-keep-title">Keep Fren’s memory</h4><p>Talks, voice and Library stay for when you install Ukoo again</p></div>
+              <button class="sw" id="uninstall-keep" type="button" role="switch" aria-checked="true" aria-labelledby="uninstall-keep-title"></button></div>
+            <div class="row" id="uninstall-ask"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12h7"/></svg></span><div class="txt"><h4>Uninstall Ukoo</h4><p>Takes the app off this computer, with the voice, hearing and AI models it downloaded</p></div>
               <button class="btn red" id="uninstall-start" type="button">Uninstall…</button></div>
-            <div class="row" id="uninstall-sure" hidden><div class="txt"><h4 id="uninstall-question"></h4></div>
+            <div class="row" id="uninstall-sure" hidden><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12h7"/></svg></span><div class="txt"><h4 id="uninstall-question"></h4></div>
               <button class="btn red" id="uninstall-yes" type="button"></button><button class="btn" id="uninstall-no" type="button">Cancel</button></div>
             <p class="row said" id="uninstall-said" aria-live="polite" hidden></p>
             <ul class="left" id="uninstall-left" hidden></ul>
@@ -1875,6 +2029,7 @@
           </div>
         </div>
       </section>
+      <p class="nomatch" id="set-none" hidden>No setting matches that.</p>
     </div>
     <div class="sdlg" id="words-dlg" hidden>
       <div class="box" role="dialog" aria-modal="true" aria-labelledby="words-dlg-title">
@@ -1964,9 +2119,9 @@
   }
   $("docs-toggle").addEventListener("click", () => docsOpen(!docsShown()));
 
-  // Quick controls, under their button.
+  // Volume, under its button beside Mute.
   function controls(open) {
-    const button = $("controls-toggle"), pop = $("controls");
+    const button = $("vol-toggle"), pop = $("vol-pop");
     pop.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
     if (open) {
@@ -1974,8 +2129,8 @@
       pop.style.left = `${Math.max(8, Math.min(at.right - pop.offsetWidth + 40, innerWidth - pop.offsetWidth - 8))}px`;
     }
   }
-  $("controls-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls($("controls").hidden); });
-  $("controls").addEventListener("click", (e) => e.stopPropagation());
+  $("vol-toggle").addEventListener("click", (e) => { e.stopPropagation(); controls($("vol-pop").hidden); });
+  $("vol-pop").addEventListener("click", (e) => e.stopPropagation());
   document.addEventListener("click", () => controls(false));
 
   // Settings: asked for as they open, so the size is the size now; a change shows at once and the engine's answer settles it.
@@ -1994,6 +2149,9 @@
     for (const button of $("keep-for").children) button.setAttribute("aria-checked", String(button.dataset.for === settings?.keep_speech_for));
     const bytes = settings?.kept_speech_bytes, size = SIZES.find(([from]) => bytes >= from);
     $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} kept now` : "Nothing kept yet";
+    $("st-kept").textContent = off ? "–" : size ? size[1](bytes) : "Nothing";
+    $("st-camera").textContent = off ? "–" : settings.sight ? "On" : "Off";
+    $("st-lookups").textContent = off ? "–" : settings.look_up_unasked ? "Without asking" : "When you ask";
     $("guard-off").hidden = off || settings.voice_guard !== false;
     $("only-me-on").hidden = off || !settings.only_me;
   }
@@ -2069,11 +2227,42 @@
     document.body.classList.toggle("set-open", open);
     $("settings-toggle").setAttribute("aria-pressed", String(open));
   }
+  let paneNow = "fren";
   function settingsPane(name) {
+    paneNow = name;
+    $("set-find").value = "";
+    findSetting();
     for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.setAttribute("aria-pressed", String(button.dataset.pane === name));
-    for (const pane of $("set-pane").children) pane.hidden = pane.dataset.pane !== name;
+    for (const pane of $("set-pane").querySelectorAll(":scope > section")) pane.hidden = pane.dataset.pane !== name;
+    $("set-pane").scrollTop = 0;
   }
   for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.addEventListener("click", () => settingsPane(button.dataset.pane));
+  // Search: every page at once, each with only its rows that match; a cleared search goes back to the page.
+  function findSetting() {
+    const words = $("set-find").value.trim().toLowerCase(), pane = $("set-pane");
+    pane.classList.toggle("finding", !!words);
+    let found = false;
+    for (const section of pane.querySelectorAll(":scope > section")) {
+      if (words) section.hidden = false;
+      let hits = 0;
+      for (const set of section.querySelectorAll(".gset")) {
+        let hit = 0;
+        for (const row of set.querySelectorAll(".row")) {
+          const match = !words || row.textContent.toLowerCase().includes(words) || set.querySelector(".ghead")?.textContent.toLowerCase().includes(words);
+          row.classList.toggle("miss", !match);
+          if (match && !row.hidden && !row.closest("[hidden]")) hit++;
+        }
+        set.classList.toggle("miss", !hit);
+        hits += hit;
+      }
+      section.hidden = words ? !hits : section.dataset.pane !== paneNow;
+      found ||= hits > 0;
+    }
+    $("set-none").hidden = !words || found;
+    if (words) for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.setAttribute("aria-pressed", "false");
+    else for (const button of $("set-rail").querySelectorAll("[data-pane]")) button.setAttribute("aria-pressed", String(button.dataset.pane === paneNow));
+  }
+  $("set-find").addEventListener("input", findSetting);
   // Appearance: System, Light or Dark. The script in the head applies it and says so with "ukoo-mode".
   function showTheme() {
     for (const button of $("theme").querySelectorAll("[data-theme]")) button.setAttribute("aria-checked", String(button.dataset.theme === document.documentElement.dataset.theme));
@@ -2084,7 +2273,6 @@
   showTheme();
   $("settings-toggle").addEventListener("click", () => (settingsShown() ? settingsOpen(false) : openSettings()));
   $("set-back").addEventListener("click", () => settingsOpen(false));
-  $("more-settings").addEventListener("click", openSettings);
   $("keep-speech").addEventListener("click", () => set("keep_speech", !settings.keep_speech));
   $("voice-guard").addEventListener("click", () => set("voice_guard", !settings.voice_guard));
   $("only-me").addEventListener("click", () => set("only_me", !settings.only_me));
@@ -2210,10 +2398,8 @@
     $("mute").setAttribute("aria-label", on ? "Unmute: Fren hears and speaks again, Shift-Command-M" : "Mute: Fren stops talking and hears nothing, Shift-Command-M");
     $("mute").title = on ? "Unmute (⇧⌘M)" : "Mute (⇧⌘M)";
     $("mute-word").textContent = on ? "Unmute" : "Mute";
-    for (const button of $("mic-pick").children) {
-      button.setAttribute("aria-pressed", String(button.dataset.on === String(!mic)));
-      button.disabled = on;
-    }
+    $("mic-sw").setAttribute("aria-checked", String(!mic));
+    $("mic-sw").disabled = on;
     $("mic-note").textContent = on ? "Muted: unmute Fren to choose." : "Off, Fren hears nothing, its name included, and still talks and reads aloud. Talk turns it on again.";
     $("said").placeholder = on ? (phone.matches ? "Muted. Type to Fren." : "Muted. Type to Fren, or press Unmute to talk.")
       : mic ? (phone.matches ? "Microphone off. Type to Fren." : "Microphone off. Type to Fren, or press Talk to turn it on.")
@@ -2225,19 +2411,14 @@
   const toggleMute = () => send({ type: muted ? "unmute" : "mute" });
   // Chatty mode as Fren's status says it is, switched as if asked for. Muted or not hearing, Fren can't keep anyone company.
   function showChatty(on) {
-    for (const button of $("chatty-pick").children) {
-      button.setAttribute("aria-pressed", String(button.dataset.on === String(on)));
-      button.disabled = (muted || micOff) && button.dataset.on === "true";
-    }
+    $("chatty-sw").setAttribute("aria-checked", String(on));
+    $("chatty-sw").disabled = (muted || micOff) && !on;
     $("chatty-note").textContent = muted ? "Muted: unmute Fren to turn chatty mode on." : micOff ? "Microphone off: turn it on for chatty mode."
       : "Fren keeps the conversation going. No answer, a goodbye, Stop or a restart ends it.";
   }
-  for (const button of $("chatty-pick").children) {
-    button.addEventListener("click", () => send({ type: "chatty", on: button.dataset.on === "true" }));
-  }
-  for (const button of $("mic-pick").children) {
-    button.addEventListener("click", () => send({ type: "mic", on: button.dataset.on === "true" }));
-  }
+  // Each switch asks for the other way round from what it shows; Fren's status then sets it.
+  $("chatty-sw").addEventListener("click", () => send({ type: "chatty", on: $("chatty-sw").getAttribute("aria-checked") !== "true" }));
+  $("mic-sw").addEventListener("click", () => send({ type: "mic", on: $("mic-sw").getAttribute("aria-checked") !== "true" }));
 
   // The bar fills as the time so far over itself and the time left, easing to each new second.
   function showStarting(event) {
@@ -3252,8 +3433,11 @@
       group.replaceChildren(...voices.map((name) => {
         const button = Object.assign(document.createElement("button"), { type: "button" });
         button.dataset.voice = name;
-        button.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
-        button.append(name[0].toUpperCase() + name.slice(1));
+        button.innerHTML = '<span class="vwave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="vfoot"><span class="vname"></span>'
+          + '<span class="vplay" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></span></span>';
+        const label = name[0].toUpperCase() + name.slice(1);
+        button.querySelector(".vname").append(label, Object.assign(document.createElement("span"), { className: "vstate mono" }));
+        button.setAttribute("aria-label", label);
         button.addEventListener("click", () => send({ type: "voice", name }));
         return button;
       }));
@@ -3275,7 +3459,7 @@
   // Shown only with a voice; a status leaves alone a slider that's being moved.
   function showTunes(event) {
     const on = event.speed != null && event.volume != null;
-    $("voice-controls").hidden = !on;
+    $("voice-controls").hidden = $("listen-controls").hidden = !on;
     $("voice-off").hidden = on;
     if (!on) return;
     for (const [name, words] of Object.entries(tunes)) {
@@ -3884,9 +4068,9 @@
     }
     const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
     if (studyKeys(e, typing)) return;
-    // Esc closes the quick controls first; then it stops Fren talking, and when it isn't, closes what's shown.
+    // Esc closes the volume first; then it stops Fren talking, and when it isn't, closes what's shown.
     if (e.key === "Escape") {
-      if (!$("controls").hidden) controls(false);
+      if (!$("vol-pop").hidden) controls(false);
       else if (libEscape()) return;
       else if (memEscape()) return;
       else if (docsShown()) docsOpen(false);
