@@ -34,7 +34,7 @@ Fren listens for its name, turns what it hears into words, and thinks with a Min
 
 ## What stays on your computer
 
-- The memory is one encrypted file (SQLCipher), its key in the system's keychain, or the Credential Manager on Windows. `ukoo memory` exports, imports and forgets it.
+- The memory is one encrypted file (SQLCipher), its key in the system's keychain, or the Credential Manager on Windows. On Linux, where a robot starts with nobody logged in, the key is a file in `~/.ukoo/keys` that only your user can read: it keeps the memory from the computer's other users, not from someone who takes its disk. `ukoo memory` exports, imports and forgets it.
 - Recordings of what's said are kept only if you switch them on, and then they include everyone in the room. They go after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
 - What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. There's no telemetry.
@@ -49,7 +49,7 @@ Without a key, a lookup reads the opening of Wikipedia's best page. With a key f
 security add-generic-password -s "Ukoo OS web search" -a web -w
 ```
 
-On Windows it goes in the Credential Manager as a generic credential named `Ukoo OS web search:web` (or `:brave`). `ukoo web` says which keys it finds and which search goes first.
+On Windows it goes in the Credential Manager as a generic credential named `Ukoo OS web search:web` (or `:brave`). On Linux it's a file only you can read, `~/.ukoo/keys/web` (or `brave`): run `(umask 077; mkdir -p ~/.ukoo/keys && cat > ~/.ukoo/keys/web)`, paste the key, then press Enter and Ctrl-D. `ukoo web` says which keys it finds and which search goes first.
 
 ## Build and run
 
@@ -99,7 +99,7 @@ open target/app/release/bundle/macos/Ukoo.app
 ### Windows and Linux
 
 - On Windows, CI builds the installer: [windows.yml](.github/workflows/windows.yml) shows each step, from the libraries to the installer.
-- On Linux, the engine builds and passes its tests, as CI checks on Ubuntu 24.04, but Fren doesn't run there yet: `ukoo setup` knows only Macs and Windows PCs.
+- On Linux, `ukoo` builds on Ubuntu 22.04 or later, on Intel and AMD or 64-bit ARM processors, as CI checks on Ubuntu 24.04 and, on ARM, 22.04. Fren runs with 8 GB of memory or more, on Ubuntu 22.04 or later on Intel and AMD and on 24.04 or later on ARM, since llama.cpp's ARM build needs it: on a Jetson Orin that's JetPack 7.2, on a Raspberry Pi 5 Raspberry Pi OS Trixie, though nothing has run on either yet. Export the `SHERPA_ONNX_LIB_DIR` line `cargo xtask fetch` prints before building. `ukoo setup` gets llama.cpp's Linux build, which runs the Mind on the processor, and the same models as on a Mac. `ukoo talk` doesn't open the face page there: it's at the address it prints.
 
 ## Checks
 
