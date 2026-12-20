@@ -703,7 +703,7 @@ mod tests {
         let fonts: Vec<&str> = PAGE.split("url(").skip(1).filter_map(|rest| rest.split(')').next()).collect();
         assert!(fonts.len() == 8 && fonts.iter().all(|font| served(font)), "{fonts:?}");
         assert!(!PAGE.contains("<link"), "no stylesheet from another site");
-        assert_eq!((inline_scripts(PAGE).count(), POLICY.matches("'sha256-").count()), (2, 2));
+        assert_eq!((inline_scripts(PAGE).count(), POLICY.matches("'sha256-").count()), (3, 3));
     }
 
     /// Sends `head` and `body` to the page's server: the status it answers with, and what reached the chat.
