@@ -137,56 +137,52 @@ fn close(lower: &[&str]) -> bool {
     })
 }
 
-/// The note under an ask to add to the report `title`, written at the next pause.
-pub fn adding(title: &str, what: &str) -> String {
-    format!(
-        "(You'll read up on \"{what}\" and add it to the report \"{title}\" when the talk pauses, and tell them when it's in. \
-         Nothing is read yet, so say only something like \"Okay: I'll add that to the report.\")"
-    )
+/// What Fren says to "add that". The engine says each of these: the Mind ran long or worded them wrong.
+pub const ADDING_THAT: &str = "Okay, I'll read up on that and add it to the report.";
+
+/// What Fren says to "add a section on…".
+pub fn adding(what: &str) -> String {
+    format!("Okay, I'll read up on {what} and add it to the report.")
 }
 
-/// The note under an ask to change a report when none is open.
-pub const NO_DOC: &str = "(No report is open to change. Say they can ask to see one, like \"show me the report on…\", or ask for a \
-                          new one, in a few words.)";
+/// What Fren says to a change asked for when no report is open.
+pub const NO_DOC: &str = "No report is open. Ask me to show you one, or to research something new.";
 
-/// The note once a part is taken out.
-pub fn removed(title: &str, heading: &str) -> String {
-    format!("(You took the part \"{heading}\" out of the report \"{title}\". It's on the screen. Say so in a few words.)")
+/// What Fren says once a part is taken out.
+pub fn removed(heading: &str) -> String {
+    format!("I took \"{heading}\" out of the report.")
 }
 
-/// The note when the report has no part on what they named, with the parts it has.
-pub fn no_part(title: &str, what: &str, headings: &[String]) -> String {
-    format!(
-        "(The report \"{title}\" has no part on \"{what}\". Its parts are: {}. Say so and name them, in a few words.)",
-        headings.iter().map(|heading| format!("\"{heading}\"")).collect::<Vec<_>>().join(", ")
-    )
+/// What Fren says when the report has no part on what they named, with the parts it has.
+pub fn no_part(what: &str, headings: &[String]) -> String {
+    let quoted: Vec<String> = headings.iter().map(|heading| format!("\"{heading}\"")).collect();
+    let parts = match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    format!("The report has no part on {what}. Its parts are {parts}.")
 }
 
-/// The note when the part they'd take out is all the report has.
-pub fn only_part(title: &str) -> String {
-    format!("(That part is all the report \"{title}\" has, so you left it in. Say so in a few words.)")
-}
+/// What Fren says when the part they'd take out is all the report has.
+pub const ONLY_PART: &str = "That's the only part the report has, so I left it in.";
 
-/// The note once the last change is undone.
-pub fn undone(title: &str) -> String {
-    format!("(You put the report \"{title}\" back as it was before the last change. It's on the screen. Say so in a few words.)")
-}
+/// What Fren says once the last change is undone.
+pub const UNDONE: &str = "I put the report back as it was before that change.";
 
-/// The note when there's no change to undo.
-pub const NOTHING_TO_UNDO: &str = "(There's no change to the report to undo. Say so plainly, in a few words.)";
+/// What Fren says when there's no change to undo.
+pub const NOTHING_TO_UNDO: &str = "There's no change to the report to undo.";
 
-/// The note once the report is put away.
-pub fn closed(title: &str) -> String {
-    format!("(You closed the report \"{title}\": nothing more goes into it unless they open it again. Say so in a few words.)")
-}
+/// What Fren says once the report is put away.
+pub const CLOSED: &str = "I closed the report. Nothing more goes into it unless you open it again.";
 
 /// What Fren says once a part is added, in the engine's words.
 pub fn added(heading: &str) -> String {
     format!("I added \"{heading}\" to the report. It's on the screen.")
 }
 
-/// The note under "add that" when nothing was asked and answered yet.
-pub const NOTHING_TO_ADD: &str = "(Nothing was asked and answered yet to add to the report. Ask what they want added, in a few words.)";
+/// What Fren says to "add that" when nothing was asked and answered yet.
+pub const NOTHING_TO_ADD: &str = "What should I add? Ask me about it first, then say \"add that\".";
 
 /// The most pages read for a part, and the fewest worth writing one from.
 pub const MOST_PAGES: usize = 4;

@@ -44,6 +44,7 @@ use crate::talk::library;
 use crate::talk::lookup::{self as looking, Looked, answer_note, look_up, promises_a_lookup, put_right};
 use crate::talk::notes::{Under, Words, under_their_words};
 use crate::talk::people;
+use crate::talk::report;
 use crate::talk::screen::{Screen, clock, paced};
 use crate::talk::settings;
 use crate::talk::shows;
@@ -255,6 +256,12 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
             return said_for_them(parts, seen, said, &line, conversation, &now);
         }
     }
+    // A change to the report being worked on is the engine's to make and to say: the Mind's words for it ran long.
+    if earlier.is_none()
+        && let Some(line) = report::edited(parts, seen, said, conversation)?
+    {
+        return said_for_them(parts, seen, said, &line, conversation, &now);
+    }
     // What they ask of the Library is the engine's to do: a note, a quiz answered, a document opened by name.
     if earlier.is_none()
         && let Some(answered) = library::asked(parts, seen, said).await?
@@ -443,8 +450,8 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if subject.is_some() && !may {
         screen.note("Not looked up: nobody asked, and looking things up without asking is off.");
         reply.actions.retain(|skill| !matches!(skill, Skill::Lookup { .. }));
-        // A report asked for, or a part for one, reads up when the talk pauses, so its promise to look is kept.
-        let reads_later = ukoo_core::report::asked(said).is_some() || ukoo_core::report::edit::asked(said).is_some();
+        // A report asked for reads up when the talk pauses, so its promise to look is kept.
+        let reads_later = ukoo_core::report::asked(said).is_some();
         if promises_a_lookup(&reply.say) && !reads_later {
             say_after(parts, looking::NOT_LOOKED_UP);
             reply.say = format!("{} {}", reply.say.trim(), looking::NOT_LOOKED_UP);

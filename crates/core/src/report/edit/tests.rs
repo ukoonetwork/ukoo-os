@@ -131,6 +131,13 @@ fn taking_a_part_out_drops_the_sources_only_it_named() {
 }
 
 #[test]
+fn a_part_not_there_is_answered_with_the_parts_there_are() {
+    let headings = ["Signing".to_string(), "Recovery".to_string(), "Costs".to_string()];
+    assert_eq!(no_part("Safe", &headings), "The report has no part on Safe. Its parts are \"Signing\", \"Recovery\" and \"Costs\".");
+    assert_eq!(no_part("Safe", &headings[..1]), "The report has no part on Safe. Its parts are \"Signing\".");
+}
+
+#[test]
 fn the_adding_call_reads_what_they_asked_and_not_as_fact_what_they_were_told() {
     let asked = ("How does recovery work?".to_string(), "No server is needed.".to_string());
     let prompt = to_add(&report(), "", Some(&asked), None, &[page("a", "Words.")]);
