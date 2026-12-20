@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use ukoo_core::lookup::Page;
+use ukoo_core::lookup::{Found, Page};
 use ukoo_protocol::{Card, Shows};
 
 use crate::body::web::Web;
@@ -32,6 +32,8 @@ pub struct Lookups {
     http: reqwest::Client,
     pages: reqwest::Client,
     web: Option<Web>,
+    /// What every lookup finds, in evals that replay saved ones.
+    canned: Option<Found>,
 }
 
 impl Lookups {
@@ -43,7 +45,7 @@ impl Lookups {
             _ => attempt.stop(),
         });
         let pages = reqwest::Client::builder().user_agent(PLAIN_AGENT).timeout(Duration::from_secs(6)).redirect(stays_out).build()?;
-        Ok(Self { http, pages, web: None })
+        Ok(Self { http, pages, web: None, canned: None })
     }
 
     /// The same, asking the web as well when there's a web search.
@@ -63,7 +65,18 @@ impl Lookups {
         let client = || -> Result<reqwest::Client> {
             Ok(reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9")?).timeout(Duration::from_secs(1)).build()?)
         };
-        Ok(Self { http: client()?, pages: client()?, web: None })
+        Ok(Self { http: client()?, pages: client()?, web: None, canned: None })
+    }
+
+    /// Lookups that all find `found`, so evals replay a saved lookup with no network.
+    #[cfg(test)]
+    pub fn canned(found: Found) -> Result<Self> {
+        Ok(Self { canned: Some(found), ..Self::unreachable()? })
+    }
+
+    /// What every lookup finds, when these replay a saved one.
+    pub fn canned_find(&self) -> Option<&Found> {
+        self.canned.as_ref()
     }
 
     /// A web page's HTML, for its words: research mode's stories and pages read aloud, through the pages client. Anything

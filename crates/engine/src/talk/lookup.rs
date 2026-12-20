@@ -227,6 +227,9 @@ pub(super) fn answer_note(say: &str, looked: &Looked) -> Option<String> {
 /// What `query` finds in the sources its kind of lookup reads (`Sources::reads`), asked at once. A source that fails is
 /// said on the screen, and what the others gave still counts.
 pub(super) async fn fetch(lookups: &Lookups, query: &str, sources: Sources, screen: &Screen) -> Outcome {
+    if let Some(found) = lookups.canned_find() {
+        return lookup::outcome(found.clone(), false);
+    }
     let reads = lookup::reads(lookups.web().is_some());
     let wikipedia = async { if reads.wikipedia { in_time(lookups.intro(&lookup::keywords(query))).await } else { Ok(None) } };
     let web = async {

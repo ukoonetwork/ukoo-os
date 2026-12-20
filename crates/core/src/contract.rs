@@ -788,13 +788,33 @@ pub fn history_start(messages: &[Message]) -> usize {
 /// turn to turn, so the Mind's server still reads only what's new.
 pub fn history(messages: &[Message]) -> Vec<Message> {
     let start = history_start(messages);
-    match messages.iter().rposition(steps::lists_steps).filter(|&at| at < start) {
+    let kept = match messages.iter().rposition(steps::lists_steps).filter(|&at| at < start) {
         Some(at) => {
             let from = start_within(messages, HISTORY_CHARS.saturating_sub(messages[at].content.len()));
             std::iter::once(&messages[at]).chain(&messages[from..]).cloned().collect()
         }
         None => messages[start..].to_vec(),
+    };
+    unanswered_kept(kept)
+}
+
+/// How many of their lines in a row, with no reply between them, the Mind reads.
+pub const UNANSWERED_KEPT: usize = 2;
+
+/// Each run of their lines that got no reply cut to its last UNANSWERED_KEPT: ten lines a song in the room left
+/// unanswered once made the small Mind say them all back, and steered its next lookup.
+fn unanswered_kept(messages: Vec<Message>) -> Vec<Message> {
+    let mut kept: Vec<Message> = Vec::with_capacity(messages.len());
+    let mut run = 0;
+    for message in messages {
+        run = if message.role == "user" { run + 1 } else { 0 };
+        if run > UNANSWERED_KEPT {
+            let at = kept.len() - UNANSWERED_KEPT;
+            kept.remove(at);
+        }
+        kept.push(message);
     }
+    kept
 }
 
 /// Where the history starts so it holds `chars` at most, a block at a time.
@@ -959,6 +979,18 @@ mod tests {
         assert_eq!(starts, [0, 0, 0, 8, 8, 16, 24]);
         assert_eq!(history_start(&messages(16, 1_000)), 8);
         assert_eq!(history_start(&messages(4, 5_000)), 4);
+    }
+
+    #[test]
+    fn a_run_of_unanswered_lines_keeps_its_last_two() {
+        let said = |n: usize| Message::user(format!("line {n}"));
+        let mut messages = vec![Message::user("hi".into()), Message::assistant("hello".into())];
+        messages.extend((1..=10).map(said));
+        let read = history(&messages);
+        let contents: Vec<&str> = read.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents, ["hi", "hello", "line 9", "line 10"]);
+        let answered = vec![said(1), said(2), Message::assistant("ok".into()), said(3)];
+        assert_eq!(history(&answered).len(), 4, "two in a row stay");
     }
 
     #[test]

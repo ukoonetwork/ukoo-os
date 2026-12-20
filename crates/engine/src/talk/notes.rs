@@ -7,7 +7,7 @@ use jiff::Zoned;
 use ukoo_core::contract;
 use ukoo_core::count;
 use ukoo_core::lookup;
-use ukoo_core::manners::said_last;
+use ukoo_core::manners::{self, said_last};
 use ukoo_core::music;
 use ukoo_core::referral;
 use ukoo_core::research::Raised;
@@ -62,6 +62,8 @@ pub(super) struct Under {
     pub(super) planned: bool,
     /// They wanted smaller steps for a step of the plan on the page: the plan and the step, from 1, the reply's go under.
     pub(super) smaller: Option<(i64, usize)>,
+    /// What an earlier turn told or found, under their words again: the reply mustn't read it out.
+    pub(super) carried: Option<String>,
 }
 
 /// The memories recalled for their words and the engine's notes under them. An opening, a lookup, research mode, the
@@ -161,9 +163,14 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     };
     // A story Fren told stays with the next turns, so "tell me more" gets the note instead of a guess. What was read on
     // takes its place, since it says there's no more to know.
-    let riding =
-        if topic.is_none() && heard.is_none() && looked.is_none() { seen.reading.as_mut().and_then(Raised::this_turn) } else { None };
+    // A hello or thanks gets none of it, and keeps it for the line after: under "hi fren" the Mind said its answer again.
+    let riding = if topic.is_none() && heard.is_none() && looked.is_none() && !manners::only_pleasantries(said) {
+        seen.reading.as_mut().and_then(Raised::this_turn)
+    } else {
+        None
+    };
     let riding = riding.filter(|_| !matches!(reading_on, Some(Ok(_))));
+    let carried = riding.clone();
     let more_note = (more && reading_on.is_none()).then(|| contract::MORE_NOTE.to_string());
     let plan_note = plan.then(|| steps::NOTE.to_string());
     // Asked for a number of things, they get that many: with "keep your answers short" kept and a question asked back,
@@ -259,7 +266,7 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     });
     let found = found.flatten().filter(|_| !unasked);
     let smaller = smaller.map(|(doc, step, _)| (doc, step));
-    Ok(Under { recall, notes, follows, offered, looked_up, found, planned: plan, smaller })
+    Ok(Under { recall, notes, follows, offered, looked_up, found, planned: plan, smaller, carried })
 }
 
 /// What the coach makes of their words: an answer to a plan Fren just brought up, a change to one just set, the time
