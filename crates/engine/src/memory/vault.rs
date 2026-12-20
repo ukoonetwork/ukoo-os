@@ -9,6 +9,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -23,6 +24,8 @@ use crate::talk::chat;
 
 /// The setting that says every file beside the memory is sealed; a migration cut short leaves it unset.
 const SEALED: &str = "files_sealed";
+/// Long enough to ride out a lock a just-started process still holds; a running chat holds it for good.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// What forgetting everything deletes beside the memory file. `evals/` is developer data and stays.
 const BESIDE: [&str; 4] = ["keywords", "speech", "sessions", "library"];
 /// The suffix of what an import builds before swapping it in.
@@ -441,7 +444,7 @@ pub fn open_with(db: &Path, keys: &dyn Keys, own: bool) -> Result<Store> {
     let store = match encrypted(db)? {
         Some(true) => Store::open_with(db, Some(&keys.get()?.ok_or_else(|| missing_key(db))?))?,
         None => Store::open_with(db, Some(&kept_key(keys)?))?,
-        Some(false) => match chat::lock(db) {
+        Some(false) => match chat::lock_within(db, LOCK_WAIT) {
             Ok(_held) => {
                 let key = kept_key(keys)?;
                 eprintln!("Encrypting {}'s memory (once)…", contract::NAME);
@@ -456,7 +459,7 @@ pub fn open_with(db: &Path, keys: &dyn Keys, own: bool) -> Result<Store> {
     };
     if store.files().is_some_and(|files| files.sealed())
         && store.setting(SEALED)?.is_none()
-        && let Ok(_held) = chat::lock(db)
+        && let Ok(_held) = chat::lock_within(db, LOCK_WAIT)
     {
         seal_plain_files(&store)?;
         store.set_setting(SEALED, "yes")?;
@@ -793,15 +796,6 @@ mod tests {
         drop(open_with(&db, &keys, false).unwrap());
         assert_eq!(encrypted(&db).unwrap(), Some(false));
         drop(held);
-        // A closed file's lock can outlast it for a moment (on Windows, or in a process another test just started).
-        let free = (0..100).any(|_| {
-            let taken = chat::lock(&db).is_ok();
-            if !taken {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            taken
-        });
-        assert!(free, "the lock comes free");
         drop(open_with(&db, &keys, false).unwrap());
         assert_eq!(encrypted(&db).unwrap(), Some(true));
         assert_ne!(fs::read(&sound).unwrap(), plain);
