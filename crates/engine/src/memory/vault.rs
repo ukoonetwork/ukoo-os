@@ -1,5 +1,5 @@
-//! The memory at rest: the key that encrypts it, kept in the macOS keychain; sealing the files kept
-//! beside it; encrypting a memory written before there was a key; and forgetting everything.
+//! The memory at rest: the key that encrypts it, kept in the system's keychain (a private file on Linux); sealing the
+//! files kept beside it; encrypting a memory written before there was a key; and forgetting everything.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ pub(crate) fn random(bytes: &mut [u8]) {
     crate::windows::random(bytes)
 }
 
-/// Bytes from Linux's random generator, for check.sh and the evals on a rented GPU.
+/// Bytes from Linux's random generator.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn random(bytes: &mut [u8]) {
     use std::io::Read;
@@ -229,20 +229,23 @@ pub trait Keys {
 }
 
 const SERVICE: &str = "Ukoo OS memory";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const SECURITY: &str = "/usr/bin/security";
 // What `security` exits with when the keychain has no such entry.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const NOT_FOUND: i32 = 44;
 /// Where the key is kept, as the person is told.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub const KEY_STORE: &str = "this Mac's keychain";
 #[cfg(windows)]
 pub const KEY_STORE: &str = "this computer's Credential Manager";
+#[cfg(target_os = "linux")]
+pub const KEY_STORE: &str = "~/.ukoo/keys";
 
-/// The memory's key in the macOS keychain or, on Windows, the Credential Manager. On the Mac it's read and written through Apple's `security` tool rather than by ukoo itself,
-/// so a rebuilt ukoo isn't a stranger to the keychain. `UKOO_KEYCHAIN` names another
-/// keychain file, to try ukoo out without touching the real key.
+/// The memory's key in the macOS keychain, Windows' Credential Manager or, on Linux, a file in ~/.ukoo/keys. On the Mac
+/// it's read and written through Apple's `security` tool rather than by ukoo itself, so a rebuilt ukoo isn't a stranger
+/// to the keychain. `UKOO_KEYCHAIN` names another keychain file (on Linux, another folder), to try ukoo out without
+/// touching the real key.
 pub struct Keychain {
     account: String,
     file: Option<PathBuf>,
@@ -250,10 +253,12 @@ pub struct Keychain {
 
 impl Keychain {
     pub fn new() -> Keychain {
-        Keychain { account: account(crate::own_home().as_deref()), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
+        // Linux keeps the keys in the home's own folder, so another home's key is apart already.
+        let home = if cfg!(target_os = "linux") { None } else { crate::own_home() };
+        Keychain { account: account(home.as_deref()), file: std::env::var_os("UKOO_KEYCHAIN").map(PathBuf::from) }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     fn security(&self, verb: &str) -> Command {
         let mut command = Command::new(SECURITY);
         command.args([verb, "-s", SERVICE, "-a", &self.account]);
@@ -262,7 +267,7 @@ impl Keychain {
 
     /// Deletes another secret Ukoo OS keeps where the memory's key is, such as the web search's key; one that isn't there
     /// isn't an error. `UKOO_KEYCHAIN` keeps it off the real ones, as it does the memory's key.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     pub fn forget(&self, service: &str, account: &str) -> Result<()> {
         let output = Command::new(SECURITY)
             .args(["delete-generic-password", "-s", service, "-a", account])
@@ -281,7 +286,7 @@ impl Keychain {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 impl Keys for Keychain {
     fn get(&self) -> Result<Option<MemoryKey>> {
         let output = self.security("find-generic-password").arg("-w").args(&self.file).output().context("running security")?;
@@ -381,7 +386,7 @@ pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<St
 
 /// Another secret the keychain keeps for Ukoo OS, such as the web search's key (README.md, Looking things up); none when it has no such
 /// entry. Read through `security` as the memory's key is.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
     let output =
         Command::new(SECURITY).args(["find-generic-password", "-s", service, "-a", account, "-w"]).output().context("running security")?;
@@ -393,6 +398,58 @@ pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<St
         }
         Some(NOT_FOUND) => Ok(None),
         _ => bail!("the keychain didn't give \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
+    }
+}
+
+/// A desktop's keyring needs someone logged in, which a robot that starts at boot hasn't, so on Linux each key is a file
+/// only its user can read, named after its account, as an SSH key is kept. It guards against the computer's other users,
+/// not against someone who takes its disk.
+#[cfg(target_os = "linux")]
+impl Keychain {
+    fn folder(&self) -> PathBuf {
+        self.file.clone().unwrap_or_else(|| crate::ukoo_folder().join("keys"))
+    }
+
+    pub fn forget(&self, _service: &str, account: &str) -> Result<()> {
+        remove_file(&self.folder().join(account))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Keys for Keychain {
+    fn get(&self) -> Result<Option<MemoryKey>> {
+        let Some(text) = read_secret(&self.folder().join(&self.account))? else { return Ok(None) };
+        Ok(Some(MemoryKey::from_hex(&text)?))
+    }
+
+    fn put(&self, key: &MemoryKey) -> Result<()> {
+        let folder = self.folder();
+        fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
+        set_mode(&folder, 0o700)?;
+        write_whole(&folder.join(&self.account), key.hex().as_bytes(), true)?;
+        match self.get()? {
+            Some(kept) if kept.same(key) => Ok(()),
+            _ => bail!("{} didn't keep the memory's key", folder.display()),
+        }
+    }
+
+    fn delete(&self) -> Result<()> {
+        remove_file(&self.folder().join(&self.account))
+    }
+}
+
+/// Another secret Ukoo OS keeps, such as the web search's key: the file in ~/.ukoo/keys named after its account.
+#[cfg(target_os = "linux")]
+pub(crate) fn secret(_service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+    read_secret(&crate::ukoo_folder().join("keys").join(account))
+}
+
+#[cfg(target_os = "linux")]
+fn read_secret(path: &Path) -> Result<Option<Zeroizing<String>>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(Zeroizing::new(Zeroizing::new(text).trim().to_string()))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
@@ -847,7 +904,7 @@ mod tests {
     /// Apple's `security`, in a throwaway keychain file, never the login keychain.
     #[test]
     #[ignore]
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     fn keeps_a_key_in_a_keychain_file() {
         /// Deleted however the test ends.
         struct Throwaway(PathBuf);
@@ -870,5 +927,28 @@ mod tests {
         keychain.delete().unwrap();
         assert!(keychain.get().unwrap().is_none());
         keychain.delete().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn keeps_a_key_in_a_file_only_its_user_can_read() {
+        let folder = test_folder("keys");
+        let keys = folder.join("keys");
+        let keychain = Keychain { account: ACCOUNT.to_string(), file: Some(keys.clone()) };
+        assert!(keychain.get().unwrap().is_none());
+        let (first, second) = (MemoryKey::new(), MemoryKey::new());
+        keychain.put(&first).unwrap();
+        assert!(keychain.get().unwrap().unwrap().same(&first));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&keys), mode(&keys.join(ACCOUNT))), (0o700, 0o600));
+        keychain.put(&second).unwrap();
+        assert!(keychain.get().unwrap().unwrap().same(&second), "a new key replaces the old");
+        fs::write(keys.join("web"), "a web key\n").unwrap();
+        keychain.forget("Ukoo OS web search", "web").unwrap();
+        assert!(!keys.join("web").exists());
+        keychain.delete().unwrap();
+        assert!(keychain.get().unwrap().is_none());
+        keychain.delete().unwrap();
+        fs::remove_dir_all(folder).ok();
     }
 }

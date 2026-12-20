@@ -166,10 +166,18 @@ async fn get_one(
     fetch::unpack(&archive, download, &root.join(download.to)).await
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn machine_check() -> Result<Vec<String>> {
     let memory: u64 = sysctl("hw.memsize")?.parse().context("can't tell how much memory this Mac has")?;
     Ok(plan::check_mac(std::env::consts::ARCH, &sysctl("kern.osproductversion")?, memory))
+}
+
+#[cfg(target_os = "linux")]
+fn machine_check() -> Result<Vec<String>> {
+    let memory = crate::mind::budget::total_memory().context("can't tell how much memory this computer has")?;
+    let getconf = std::process::Command::new("/usr/bin/getconf").arg("GNU_LIBC_VERSION").output();
+    let glibc = getconf.ok().and_then(|output| plan::glibc(&String::from_utf8_lossy(&output.stdout)));
+    Ok(plan::check_linux(std::env::consts::ARCH, memory, glibc))
 }
 
 #[cfg(windows)]
@@ -278,7 +286,7 @@ fn ask(question: &str) -> Result<bool> {
     Ok(!matches!(answer.trim().to_lowercase().as_str(), "n" | "no"))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn sysctl(name: &str) -> Result<String> {
     let output = std::process::Command::new("/usr/sbin/sysctl").args(["-n", name]).output().context("running sysctl")?;
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())

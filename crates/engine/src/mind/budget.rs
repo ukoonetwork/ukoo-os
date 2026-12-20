@@ -84,18 +84,18 @@ pub fn free_percent() -> Option<u32> {
 }
 
 #[cfg(target_os = "macos")]
-fn total_memory() -> Option<u64> {
+pub(crate) fn total_memory() -> Option<u64> {
     let output = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
 #[cfg(windows)]
-fn total_memory() -> Option<u64> {
+pub(crate) fn total_memory() -> Option<u64> {
     crate::windows::memory().ok().map(|(total, _)| total)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn total_memory() -> Option<u64> {
+pub(crate) fn total_memory() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb: u64 = info.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some(kb * 1024)

@@ -1,4 +1,4 @@
-//! `cargo xtask fetch`: sherpa-onnx's libraries, its build without speech synthesis, into models/, each archive checked
+//! `cargo xtask fetch`: sherpa-onnx's libraries, its build without speech synthesis where there is one, into models/, each archive checked
 //! against its SHA-256; the engine links them, so a fresh clone runs this before its first build.
 //!
 //! `cargo xtask pack`: the Ukoo app and its DMG, on a Mac, with the engine inside as `ukoo serve`'s program and the two
@@ -21,6 +21,8 @@ fn archive() -> Result<(&'static str, &'static str), String> {
     match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => Ok(("osx-arm64-shared-no-tts-lib", "f3e0cbd86cc3f38dad30c97921b40e9a8bcc6f2c943777eb76ad77176993e417")),
         ("linux", "x86_64") => Ok(("linux-x64-shared-no-tts-lib", "bf2d998c8b07012cd5098f3b92673bc1333fd9b927767d7cb664be8190d8bc0b")),
+        // ARM64 has no build without speech synthesis, so espeak-ng (GPL-3.0, which AGPL allows) is inside, never called.
+        ("linux", "aarch64") => Ok(("linux-aarch64-shared-cpu-lib", "fb98b80628a383909bf83626daca2e0d0ffc93bf1f7d222eaaa4282b388f072f")),
         ("windows", "x86_64") => {
             Ok(("win-x64-shared-MD-Release-no-tts-lib", "b90992b888710715d613a4fedcd75d5b4db294ef64f3194e4f77ea0a8b387441"))
         }
