@@ -133,10 +133,10 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
     Ok(())
 }
 
-/// Unpacks a downloaded archive with macOS's tar into a folder beside `place`, then moves the folder it holds into
+/// Unpacks a downloaded archive with the system's tar into a folder beside `place`, then moves the folder it holds into
 /// place, or the files when it holds no folder of that name (PDFium's), so a stopped run never leaves half of one there.
 /// The archive is deleted after.
-/// The tar that comes with the system: macOS's, or Windows' own since Windows 10, which unpacks zips too.
+/// The tar that comes with the system: macOS's, Linux's, or Windows' own since Windows 10, which unpacks zips too.
 #[cfg(not(windows))]
 const TAR: &str = "/usr/bin/tar";
 #[cfg(windows)]
@@ -177,15 +177,27 @@ fn unpacked_files(folder: &Path, inside: &'static [(&'static str, &'static str)]
 }
 
 /// Unzips `zip` into `into` with macOS's ditto, which keeps an app's signature as it was.
+#[cfg(not(target_os = "linux"))]
 pub async fn unzip(zip: &Path, into: &Path) -> Result<()> {
     std::fs::create_dir_all(into)?;
     // ditto keeps what a Mac app needs (its links and attributes); Windows' tar is enough there.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let status = tokio::process::Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(zip).arg(into).status().await?;
     #[cfg(windows)]
     let status = tokio::process::Command::new(TAR).arg("-xf").arg(zip).arg("-C").arg(into).status().await?;
     ensure!(status.success(), "couldn't unzip {}", zip.display());
     Ok(())
+}
+
+/// Unzips `zip` into `into` with the reader the Library opens Word files with, since Linux's tar can't; each file keeps
+/// its mode, so a program stays one.
+#[cfg(target_os = "linux")]
+pub async fn unzip(zip: &Path, into: &Path) -> Result<()> {
+    std::fs::create_dir_all(into)?;
+    let (archive, folder) = (zip.to_path_buf(), into.to_path_buf());
+    tokio::task::spawn_blocking(move || zip::ZipArchive::new(std::fs::File::open(archive)?)?.extract(folder))
+        .await?
+        .with_context(|| format!("couldn't unzip {}", zip.display()))
 }
 
 #[cfg(test)]

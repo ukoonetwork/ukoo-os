@@ -14,12 +14,16 @@ mod corrected;
 mod docs;
 pub(crate) mod dropped;
 #[cfg(test)]
+mod echo_talk;
+#[cfg(test)]
 mod examples;
 mod gather;
 #[cfg(test)]
 mod holds_up;
 pub(crate) mod library;
 mod lookup;
+#[cfg(test)]
+mod lookup_pages;
 pub mod meeting;
 mod memories;
 mod notes;

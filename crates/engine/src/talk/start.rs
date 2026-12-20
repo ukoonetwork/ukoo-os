@@ -34,10 +34,10 @@ use crate::mind::pick;
 use crate::setup::minds;
 use crate::setup::plan::With;
 use crate::talk::chat::{Args, MUTED, Seen, VOICE_SPEED, VOICE_VOLUME, lock, remembered};
-use crate::talk::library;
 use crate::talk::screen::{Screen, Status, clock, draw_starting, paced, watch_face, watch_saying};
 use crate::talk::trace::Trace;
 use crate::talk::turns::Muted;
+use crate::talk::{library, sarcasm};
 
 /// How Fren runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,11 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     let screen = Screen::new(page, voice);
     // What the start holds decides how long it takes: summaries to write first, and a Mind out of memory to load.
     store.end_if_silent(Timestamp::now().as_second())?;
+    match sarcasm::forget_switch_once(store, Timestamp::now().as_second()) {
+        Ok(true) => screen.note("Sarcasm is off: its switch is out of Settings until it's ready."),
+        Ok(false) => {}
+        Err(e) => screen.note(&format!("The sarcasm switch's rule couldn't be forgotten: {e:#}")),
+    }
     let waiting = store.unsummarized()?.len();
     let profile = waiting == 0 && store.setting(upkeep::PROFILE)?.is_none() && store.counts()?.1 > 0;
     let model = starting_mind(args, store, llama)?;
@@ -128,25 +133,7 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
         face.brakes(rover.brake());
     }
     llama.has(embedder)?;
-    // Sight is the computer's camera, so it's for Fren with no body; a body looks with its own.
-    let (eyes, sight) = match (&body, eyes::is_on(store)? || args.photo.is_some()) {
-        (_, false) => (None, "off: `ukoo sight on` turns it on".to_string()),
-        (Body::Rover { .. }, true) => (None, "off while a body is connected".to_string()),
-        (Body::Nothing, true) => match llama.has(&args.eyes) {
-            Ok(_) if args.photo.is_some() || !crate::setup::ffmpeg_missing() => {
-                (Some(Eyes::new(&args.eyes, args.photo.clone())), format!("the camera, described by {} when Fren looks", args.eyes))
-            }
-            // Sight was turned on before its parts came: they come now, in the background, rather than at every first run.
-            _ => {
-                tokio::spawn(async move {
-                    if let Err(e) = crate::setup::get_parts(With::SIGHT, true).await {
-                        eprintln!("couldn't get sight's parts: {e:#}");
-                    }
-                });
-                (None, "getting ready: its download runs now, and it works from the next start".to_string())
-            }
-        },
-    };
+    let (eyes, sight) = sight(store, llama, args, &body)?;
 
     let (conversations, facts) = store.counts()?;
     screen.line(&format!("{} · Ukoo OS · mind {model}", contract::NAME));
@@ -232,6 +219,9 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     if let Some(offer) = minds::offer(&crate::ukoo_folder(), &mind.contract.model) {
         screen.to_page(offer);
     }
+    if let Some(page) = screen.page.clone() {
+        tokio::spawn(minds::look_and_offer(page, mind.contract.model.clone()));
+    }
     let voices = audio.voices(store, &screen).await?;
     loading.finish(&screen, store)?;
     let trace = Trace::start(db, std::env::var_os("UKOO_TRACE").is_some());
@@ -260,6 +250,29 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
         voices,
         trace,
         muted,
+    })
+}
+
+/// Fren's eyes, if it has any, and a line saying what sight is. Sight is the computer's camera, so it's for Fren with no
+/// body; a body looks with its own.
+fn sight(store: &Store, llama: &Client, args: &Args, body: &Body) -> Result<(Option<Eyes>, String)> {
+    Ok(match (body, eyes::is_on(store)? || args.photo.is_some()) {
+        (_, false) => (None, "off: `ukoo sight on` turns it on".to_string()),
+        (Body::Rover { .. }, true) => (None, "off while a body is connected".to_string()),
+        (Body::Nothing, true) => match llama.has(&args.eyes) {
+            Ok(_) if args.photo.is_some() || !crate::setup::ffmpeg_missing() => {
+                (Some(Eyes::new(&args.eyes, args.photo.clone())), format!("the camera, described by {} when Fren looks", args.eyes))
+            }
+            // Sight was turned on before its parts came: they come now, in the background, rather than at every first run.
+            _ => {
+                tokio::spawn(async move {
+                    if let Err(e) = crate::setup::get_parts(With::SIGHT, true).await {
+                        eprintln!("couldn't get sight's parts: {e:#}");
+                    }
+                });
+                (None, "getting ready: its download runs now, and it works from the next start".to_string())
+            }
+        },
     })
 }
 

@@ -1854,7 +1854,7 @@
       <section data-pane="fren" aria-labelledby="pane-fren">
         <p class="kick mono">Settings · 01</p>
         <h2 class="pane" id="pane-fren">Fren</h2>
-        <p class="intro">Who Fren thinks with and how Fren sounds. You can also just tell Fren, like “be more sarcastic”.</p>
+        <p class="intro">Who Fren thinks with and how Fren sounds. You can also just tell Fren, like “keep your answers short”.</p>
         <div class="gset hero">
           <div class="well"><div class="face mini" data-state="idle" aria-hidden="true"></div></div>
           <div class="htxt row">
@@ -1877,13 +1877,6 @@
           </div>
         </div>
         <p class="gdesc" id="voice-off" hidden>Fren is typing only: no voice to tune.</p>
-        <div class="gset">
-          <h3 class="ghead">Style</h3>
-          <div class="grp" data-engine>
-            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 6.6 6.6 1.9-6.6 1.9-1.9 6.6-1.9-6.6L3.5 12l6.6-1.9z"/></svg></span><div class="txt"><h4 id="sarcasm-title">Sarcasm</h4><p>Dry and playful. Never cruel, and never when you’re having a hard time</p></div>
-              <button class="sw" id="sarcasm" type="button" role="switch" aria-checked="false" aria-labelledby="sarcasm-title"></button></div>
-          </div>
-        </div>
         <div class="gset">
           <h3 class="ghead">Words you taught</h3>
           <p class="gdesc">Fren hears and says these your way. Spell one to it (“It’s spelled Z, U, R, I”), type it, or say how it’s said.</p>
@@ -2145,7 +2138,6 @@
     $("only-me").setAttribute("aria-checked", String(!!settings?.only_me));
     $("look-up-unasked").setAttribute("aria-checked", String(!!settings?.look_up_unasked));
     $("sight").setAttribute("aria-checked", String(!!settings?.sight));
-    $("sarcasm").setAttribute("aria-checked", String(!!settings?.sarcasm));
     for (const button of $("keep-for").children) button.setAttribute("aria-checked", String(button.dataset.for === settings?.keep_speech_for));
     const bytes = settings?.kept_speech_bytes, size = SIZES.find(([from]) => bytes >= from);
     $("kept-size").textContent = off ? "–" : size ? `${size[1](bytes)} kept now` : "Nothing kept yet";
@@ -2278,12 +2270,6 @@
   $("only-me").addEventListener("click", () => set("only_me", !settings.only_me));
   $("look-up-unasked").addEventListener("click", () => set("look_up_unasked", !settings.look_up_unasked));
   $("sight").addEventListener("click", () => set("sight", !settings.sight));
-  // Its own message, not a `set`: the engine keeps it as a rule, as if asked for.
-  $("sarcasm").addEventListener("click", () => {
-    settings.sarcasm = !settings.sarcasm;
-    showSettings();
-    send({ type: "sarcasm", on: settings.sarcasm });
-  });
   for (const button of $("keep-for").children) button.addEventListener("click", () => set("keep_speech_for", button.dataset.for));
   $("forget-speech").addEventListener("click", () => { sure(true); $("forget-no").focus(); });
   $("forget-no").addEventListener("click", () => sure(false));
@@ -3408,9 +3394,10 @@
   }
   // For everyone: Fren's own Mind and the larger one, never by their makers' names. Any other is the developer's.
   const KNOWN = [
-    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2", note: "The earlier one made for Fren. Your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3-1.7b"), name: "UFren 0.3 · 1.7B", badge: true, note: "Made for Fren, smaller and quicker, for computers with less memory. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3 · 4B", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
     { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
   const known = (name) => KNOWN.find((mind) => mind.is(name));
@@ -3789,7 +3776,7 @@
   function showMindNew(event) {
     if (event.type === "mind_new") mindNew = { ...event, state: "available" };
     // A page opened mid-download hears only how far it is.
-    else if (!mindNew) mindNew = { file: event.file, name: event.file.replace(/^ufren-([\d.]+).*$/, "UFren $1"), using: mindUsing, state: "available" };
+    else if (!mindNew) mindNew = { file: event.file, name: event.file.replace(/^ufren-([\d.]+)-([\d.]+)b$/, "UFren $1 · $2B").replace(/^ufren-([\d.]+)$/, "UFren $1"), using: mindUsing, state: "available" };
     if (event.type === "mind_download") Object.assign(mindNew, { state: "downloading", percent: event.percent });
     if (event.type === "mind_ready") mindNew.state = "ready";
     const box = $("mnew");

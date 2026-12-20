@@ -12,7 +12,7 @@ mod site;
 
 pub use found::{
     Found, Outcome, Page, WEB_CHARS, WebPage, adding, answers, did_you_know, kept_home, looked_already, no_forecast, note,
-    nothing_to_look_up, offered, outcome, read_on, read_on_failed, riding,
+    nothing_to_look_up, offered, outcome, read_on, read_on_failed, riding, top_find,
 };
 pub use meant::{Meant, meant};
 pub use site::{Site, site, visited};
@@ -523,6 +523,35 @@ pub fn chosen(subject: &str, said: &str) -> Option<Lookup> {
     let both = text::words(&format!("{query} {said}"));
     let news = text::holds_any(&both, RECENT) || text::holds_any(&both, NEWSY);
     Some(Lookup { query, sources: if news { Sources::News } else { Sources::General } })
+}
+
+/// Words a topic shares with any other without saying what it's about.
+const COMMON: &[&str] = &["in", "on", "of", "and", "to", "with", "new", "newest", "latest", "happening", "going", "news", "this", "that"];
+
+/// What their words ask in so many words to look up or check ("check what's happening in big tech"), when the
+/// engine can take a topic from them that isn't about them.
+pub fn their_topic(said: &str) -> Option<String> {
+    let words = text::words(said);
+    outright(said)
+        .map(|asked| asked.query)
+        .or_else(|| text::asked_after(&words, CHECKS, &[LEADS, HELP].concat(), ENDS, MOST_WORDS).map(|topic| tidy(&topic)).and_then(query))
+        .filter(|topic| !topic.trim().is_empty())
+}
+
+/// Their own topic, when the lookup the Mind chose shares no word of it: asked to "check what's happening in big tech",
+/// the small Mind once looked up the Tesla feature talked about before. None when the engine can take no topic from
+/// their words, or the Mind's has some of it.
+pub fn their_topic_instead(subject: &str, said: &str) -> Option<String> {
+    let topic = their_topic(said)?;
+    let key = |text: &str| -> Vec<String> {
+        text::words(text)
+            .into_iter()
+            .map(|word| word.lower)
+            .filter(|word| ![ASKING, LEADING, OPENERS, NEWSY, RECENT, COMMON].iter().any(|common| common.contains(&word.as_str())))
+            .collect()
+    };
+    let theirs = key(&topic);
+    (!theirs.is_empty() && !key(subject).iter().any(|word| theirs.contains(word))).then_some(topic)
 }
 
 /// Whether the Mind chose to look up what it already looked up in this talk: once it did so at "I'm not in a rush", and
@@ -1088,5 +1117,23 @@ mod tests {
             Some("How many people live in the biggest city in the whole of"),
             "a dozen words at most"
         );
+    }
+
+    #[test]
+    fn a_lookup_off_their_topic_takes_theirs() {
+        let said = "nothing, i want to learn something new today, check what's happening in big tech";
+        let instead = their_topic_instead("Elon Musk's new Reality View feature on Tesla", said);
+        assert!(instead.as_deref().is_some_and(|topic| topic.contains("big tech")), "{instead:?}");
+        assert_eq!(their_topic_instead("big tech news this week", said), None, "shares their words");
+        assert_eq!(their_topic_instead("Tesla Reality View", "check what's new on it"), None, "theirs only points back");
+        assert_eq!(their_topic_instead("Tesla Reality View", "how are you doing"), None, "nothing asked to look up");
+    }
+
+    #[test]
+    fn an_ask_to_check_gives_its_topic_unless_its_theirs() {
+        let said = "nothing, i want to learn something new today, check what's happening in big tech";
+        assert!(their_topic(said).is_some_and(|topic| topic.contains("big tech")));
+        assert_eq!(their_topic("can you check my calendar"), None, "about them");
+        assert_eq!(their_topic("I had a long day at work today."), None, "nothing asked");
     }
 }

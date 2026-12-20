@@ -157,9 +157,23 @@ async fn take_photo() -> Result<Vec<u8>> {
 }
 
 /// The first camera as ffmpeg's input: AVFoundation's first device on the Mac.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 async fn camera() -> Result<Vec<String>> {
     Ok(["-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720", "-i", "0"].map(String::from).to_vec())
+}
+
+/// On Linux, V4L2's first camera: a USB camera, not a board's ribbon camera, which ffmpeg can't open.
+#[cfg(target_os = "linux")]
+async fn camera() -> Result<Vec<String>> {
+    let names: Vec<String> = std::fs::read_dir("/dev")?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    let device = format!("/dev/{}", first_video(&names).context("no camera is plugged in")?);
+    Ok(["-f", "v4l2", "-framerate", "30", "-video_size", "1280x720", "-i", &device].map(String::from).to_vec())
+}
+
+/// The lowest-numbered video device: a USB camera's pictures come before the second device it makes for their details.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn first_video(names: &[String]) -> Option<&str> {
+    names.iter().filter_map(|name| Some((name.strip_prefix("video")?.parse::<u32>().ok()?, name.as_str()))).min().map(|(_, name)| name)
 }
 
 /// On Windows, DirectShow's first camera, which ffmpeg knows only by name.
@@ -228,6 +242,13 @@ mod tests {
                        [dshow @ 000001] \"Integrated Camera\" (video)\n[dshow @ 000001] \"OBS Virtual Camera\" (video)\n";
         assert_eq!(first_camera(listing).as_deref(), Some("Integrated Camera"));
         assert_eq!(first_camera("[dshow @ 0] \"Mic\" (audio)"), None);
+    }
+
+    #[test]
+    fn the_first_camera_on_linux_is_the_lowest_video_device() {
+        let names = ["video10", "null", "video2", "video3", "videodev", "tty1"].map(String::from);
+        assert_eq!(first_video(&names), Some("video2"));
+        assert_eq!(first_video(&["null".to_string()]), None);
     }
 
     #[test]

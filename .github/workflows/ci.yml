@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04]
+        # ubuntu-22.04-arm: the oldest ARM system ukoo builds on, the one JetPack 6.2 is built on.
+        os: [macos-15, ubuntu-24.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -28,13 +29,19 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev libasound2-dev libbsd-dev
 
       - name: Rust as rust-toolchain.toml pins it
-        run: rustup component add rustfmt clippy
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup component add rustfmt clippy
 
       - name: sherpa-onnx's libraries
         run: |
           cargo xtask fetch
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "SHERPA_ONNX_LIB_DIR=$PWD/models/sherpa-onnx/sherpa-onnx-v1.13.8-linux-x64-shared-no-tts-lib/lib" >> "$GITHUB_ENV"
+            echo "SHERPA_ONNX_LIB_DIR=$(ls -d "$PWD"/models/sherpa-onnx/*/lib)" >> "$GITHUB_ENV"
           fi
 
       # Restored and saved apart, so a run that fails still keeps what it compiled.

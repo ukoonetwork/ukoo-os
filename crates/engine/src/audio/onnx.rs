@@ -14,8 +14,11 @@ const BINS: usize = WINDOW / 2 + 1;
 pub const MELS: usize = 80;
 
 // The copy macOS loaded beside sherpa-onnx when ukoo started, wherever the program's rpath found it.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const RUNTIME: &str = "@rpath/libonnxruntime.dylib";
+// On Linux the same: the loader knows a library it has loaded by this name.
+#[cfg(target_os = "linux")]
+const RUNTIME: &str = "libonnxruntime.so";
 // On Windows the one beside the program, which Windows looks in first.
 #[cfg(windows)]
 const RUNTIME: &str = "onnxruntime.dll";

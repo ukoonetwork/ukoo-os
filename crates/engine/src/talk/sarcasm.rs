@@ -1,5 +1,5 @@
-//! Settings' sarcasm switch: the same kind of rule as "be more sarcastic" said aloud, so it reaches the system prompt's
-//! preferences, and a sarcasm rule said aloud shows on the switch.
+//! Settings' sarcasm switch, out of Settings until sarcasm passes its eval: the same kind of rule as "be more sarcastic"
+//! said aloud, so it reaches the system prompt's preferences, and a sarcasm rule said aloud shows on the switch.
 
 use anyhow::Result;
 use jiff::Timestamp;
@@ -52,6 +52,22 @@ pub(super) async fn switch(store: &Store, llama: &Client, embedder: &str, on: bo
     } else {
         turn_off(store, now)
     }
+}
+
+// Kept once the switch's rule is forgotten, so it's forgotten only the once.
+const SWITCH_GONE: &str = "sarcasm.switch_gone";
+
+/// Forgets the rule Settings' switch kept, once: the switch left Settings until sarcasm stops joking at people who are
+/// hurting (SARCASM.md), so nobody keeps a rule they can't see. Whether one was forgotten.
+pub(super) fn forget_switch_once(store: &Store, now: i64) -> Result<bool> {
+    if store.setting(SWITCH_GONE)?.is_some() {
+        return Ok(false);
+    }
+    let kept: Vec<i64> =
+        store.current_facts("preference", now)?.into_iter().filter(|(_, text, ..)| text == RULE).map(|(id, ..)| id).collect();
+    kept.iter().try_for_each(|&id| store.forget(MemoryId::Fact(id)).map(drop))?;
+    store.set_setting(SWITCH_GONE, "yes")?;
+    Ok(!kept.is_empty())
 }
 
 fn turn_on(store: &Store, vector: &[f32], now: i64) -> Result<()> {
@@ -111,6 +127,19 @@ mod tests {
         turn_off(&store, 40).unwrap();
         assert!(!is_on(&store, 41).unwrap());
         assert_eq!(store.preferences_at(10, 41).unwrap(), ["Keep answers short."]);
+    }
+
+    #[test]
+    fn the_switch_rule_is_forgotten_once_and_a_spoken_one_stays() {
+        let store = Store::in_memory().unwrap();
+        let talk = store.start_conversation(0).unwrap();
+        turn_on(&store, &[0.0, 1.0], 1).unwrap();
+        assert!(forget_switch_once(&store, 2).unwrap());
+        assert!(!is_on(&store, 3).unwrap());
+
+        store.add_fact("preference", "Tease me more.", "tease me more, I can take it", talk, 4, &[0.0, 1.0]).unwrap();
+        assert!(!forget_switch_once(&store, 5).unwrap());
+        assert!(is_on(&store, 6).unwrap());
     }
 
     #[test]

@@ -282,6 +282,42 @@ pub fn quiet_after(said: &str) -> bool {
     text::words(said).len() <= ASKS_NOTHING
 }
 
+// Words that greet, thank or agree and ask for nothing.
+const PLEASANTRIES: &[&str] = &[
+    "hi",
+    "hey",
+    "hello",
+    "yo",
+    "fren",
+    "friend",
+    "thanks",
+    "thank",
+    "you",
+    "cheers",
+    "ok",
+    "okay",
+    "cool",
+    "nice",
+    "great",
+    "alright",
+    "awesome",
+    "good",
+    "morning",
+    "evening",
+    "afternoon",
+    "there",
+    "got",
+    "it",
+    "sweet",
+];
+
+/// Whether a line only greets, thanks or agrees ("hi fren", "cool, thanks"): a note about what was found, under it, had
+/// the small Minds say their answer again.
+pub fn only_pleasantries(said: &str) -> bool {
+    let words = text::words(said);
+    !words.is_empty() && words.iter().all(|word| PLEASANTRIES.contains(&word.lower.as_str()))
+}
+
 // How many of a sentence's first words, matching the start of one already said, get it held and checked.
 const LIKE_BEFORE: usize = 3;
 
@@ -529,6 +565,105 @@ impl NoEcho {
     }
 }
 
+/// Their lines since Fren last spoke, before the newest one it's answering now.
+pub fn unanswered(messages: &[Message]) -> Vec<String> {
+    let Some((_, before)) = messages.split_last() else { return Vec::new() };
+    before.iter().rev().take_while(|message| message.role == "user").map(|message| message.content.clone()).collect()
+}
+
+/// A sentence this many words long or longer, word for word in something it was given, is a copy.
+pub const COPIED_RUN: usize = 8;
+
+/// Leaves out a sentence copied word for word from a note it was given or from their lines it never answered: once the
+/// small Mind answered "hi fren" by reading out a lookup's page, and once said back the lyrics a song in the room had
+/// put in their lines. A sentence of COPIED_RUN words or more found in one of them goes, anywhere in the reply; a
+/// sentence waits only while its words so far run on in one of them.
+pub struct NoCopy {
+    given: Vec<Vec<String>>,
+    held: String,
+    /// The sentence under way has left everything given, so it goes as it comes.
+    fresh: bool,
+    pub dropped: bool,
+}
+
+impl NoCopy {
+    pub fn new(given: &[String]) -> Self {
+        let given = given.iter().map(|text| words_of(text)).filter(|words| words.len() >= COPIED_RUN).collect();
+        Self { given, held: String::new(), fresh: false, dropped: false }
+    }
+
+    /// What of the reply can go out now.
+    pub fn push(&mut self, piece: &str) -> String {
+        if self.given.is_empty() {
+            return piece.to_string();
+        }
+        self.held.push_str(piece);
+        let mut out = String::new();
+        loop {
+            let end = sentence_end(&self.held);
+            if self.fresh {
+                let Some(end) = end else {
+                    out.push_str(&std::mem::take(&mut self.held));
+                    return out;
+                };
+                out.extend(self.held.drain(..end));
+                self.fresh = false;
+                continue;
+            }
+            match end {
+                Some(end) => {
+                    if self.copied(&self.held[..end]) {
+                        self.dropped = true;
+                    } else {
+                        out.push_str(&self.held[..end]);
+                    }
+                    self.held.drain(..end);
+                }
+                None => {
+                    if !self.could_be_copied() {
+                        self.fresh = true;
+                        out.push_str(&std::mem::take(&mut self.held));
+                    }
+                    return out;
+                }
+            }
+        }
+    }
+
+    /// The rest, once the reply is complete.
+    pub fn finish(&mut self) -> Option<String> {
+        if !self.fresh && self.copied(&self.held) {
+            self.held.clear();
+            self.dropped = true;
+        }
+        let rest = std::mem::take(&mut self.held);
+        (!rest.trim().is_empty()).then_some(rest)
+    }
+
+    fn copied(&self, sentence: &str) -> bool {
+        let words = words_of(sentence);
+        words.len() >= COPIED_RUN && self.runs_in_given(&words)
+    }
+
+    fn could_be_copied(&self) -> bool {
+        // A word the next piece may still go on.
+        let whole = if self.held.ends_with(char::is_whitespace) {
+            self.held.as_str()
+        } else {
+            self.held.rsplit_once(char::is_whitespace).map_or("", |(done, _)| done)
+        };
+        self.runs_in_given(&words_of(whole))
+    }
+
+    fn runs_in_given(&self, words: &[String]) -> bool {
+        words.is_empty() || self.given.iter().any(|given| given.windows(words.len()).any(|run| run == words))
+    }
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    text::words(text).into_iter().map(|word| word.lower).collect()
+}
+
 /// A sentence's first LIKE_BEFORE words as they're compared for a repeat: lower case, without the punctuation around them.
 fn first_words(text: &str) -> Vec<String> {
     text.split_whitespace()
@@ -624,6 +759,16 @@ pub fn cut_short(said: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_hello_or_thanks_asks_for_nothing_but_why_does() {
+        for line in ["hi fren", "Hey!", "cool, thanks fren", "ok", "thank you", "good morning"] {
+            assert!(only_pleasantries(line), "{line}");
+        }
+        for line in ["why?", "what's that?", "tell me more", "ok but why", "", "thanks, what about Io?"] {
+            assert!(!only_pleasantries(line), "{line}");
+        }
+    }
     use super::*;
 
     use serde_json::{Value, json};
@@ -913,5 +1058,50 @@ mod tests {
     fn a_cut_reply_ends_in_an_ellipsis() {
         assert_eq!(cut_short("Qubits can be zero and one at once."), Some("Qubits can be zero and one at once…".to_string()));
         assert_eq!(cut_short(" "), None);
+    }
+
+    fn uncopied(given: &[&str], reply: &str) -> (String, bool) {
+        let given: Vec<String> = given.iter().map(|text| text.to_string()).collect();
+        let mut copy = NoCopy::new(&given);
+        let mut out: String = reply.split_inclusive(' ').map(|piece| copy.push(piece)).collect();
+        out.push_str(&copy.finish().unwrap_or_default());
+        (out.trim().to_string(), copy.dropped)
+    }
+
+    #[test]
+    fn a_note_read_out_word_for_word_goes() {
+        let page = "Tesla's Reality View 'Only Gets Better From Here,' Musk Says | TeslaNorth.com (11 December 2026) says \
+                    'Tesla started sending Reality View to early testers in November with FSD v15. The view gives drivers a look \
+                    at the road around the car and the path FSD plans to take.'";
+        let read_out = "Tesla's Reality View 'Only Gets Better From Here,' Musk Says | TeslaNorth.com (11 December 2026) says \
+                        'Tesla started sending Reality View to early testers in November with FSD v15. The view gives drivers a \
+                        look at the road around the car and the path FSD plans to take.'";
+        assert_eq!(uncopied(&[page], read_out), (String::new(), true));
+        assert_eq!(uncopied(&[page], "Hey! Good to see you."), ("Hey! Good to see you.".to_string(), false));
+    }
+
+    #[test]
+    fn only_the_copied_sentences_go_and_short_ones_stay() {
+        let line = "have you seen what elon's Tesla reality view does? so cool, i wonder how it works";
+        let reply = "Right. have you seen what elon's Tesla reality view does? It shows what the car sees.";
+        assert_eq!(uncopied(&[line], reply), ("Right. It shows what the car sees.".to_string(), true));
+        assert_eq!(uncopied(&[line], "So cool, I wonder how it works too."), ("So cool, I wonder how it works too.".to_string(), false));
+        assert_eq!(uncopied(&[], reply), (reply.to_string(), false), "nothing given");
+    }
+
+    #[test]
+    fn their_unanswered_lines_are_the_ones_since_frens_last_reply() {
+        let messages = [
+            Message::system("prompt".into()),
+            Message::user("hi".into()),
+            Message::assistant("hello".into()),
+            Message::user("living like a rock star".into()),
+            Message::user("yeah".into()),
+            Message::user("what's new?".into()),
+        ];
+        assert_eq!(unanswered(&messages), ["yeah", "living like a rock star"]);
+        let answered = [messages[2].clone(), messages[5].clone()];
+        assert!(unanswered(&answered).is_empty());
+        assert!(unanswered(&[]).is_empty());
     }
 }

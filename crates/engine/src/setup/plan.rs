@@ -223,7 +223,7 @@ pub const DOWNLOADS: &[Download] = &[
 ];
 
 // The programs setup fetches for this system: the rest of DOWNLOADS is the same everywhere.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod system {
     use super::{Download, Part};
 
@@ -327,6 +327,112 @@ mod system {
     pub const FFMPEG_IN_ARCHIVE: &str = "ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe";
 }
 
+// On Linux, llama.cpp's build for the processor: a Jetson's graphics would need a CUDA build of its own.
+#[cfg(target_os = "linux")]
+mod system {
+    use super::{Download, Part};
+
+    #[cfg(target_arch = "aarch64")]
+    pub const PDFIUM: Download = Download {
+        what: "PDFium chromium/8125, which reads the Library's PDFs",
+        part: Part::Library,
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-linux-arm64.tgz",
+        bytes: 3_728_574,
+        sha256: "8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa",
+        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
+        to: "models/pdfium/chromium-8125-linux-arm64",
+        inside: &[("lib/libpdfium.so", "8cdc437dce84a6493b9ec6c4f5ad9ff2c299e505acfd7b0ad38cb440805b2c70")],
+    };
+    // Its server, the libraries it loads, and the build for every generation of ARM processor, one of which it loads.
+    #[cfg(target_arch = "aarch64")]
+    pub const LLAMA: Download = Download {
+        what: "llama.cpp b12887, which runs the Minds",
+        part: Part::Mind,
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-arm64.tar.gz",
+        bytes: 19_148_875,
+        sha256: "b5ec57412ee5256654b69cb366a671400f7d275ba6dee26fa0b9bca4588c82fc",
+        licence: "MIT",
+        to: crate::mind::server::FOLDER,
+        inside: &[
+            ("llama-server", "0e65bcf97e4acc95fa8c982a8e48d4143cfb09f0692897cf6d39e2f150e98632"),
+            ("libllama-server-impl.so", "d884efbe51fa2f90293e4db5d56bd03e78d58e257acf7a65267216387a23035f"),
+            ("libllama-common.so.1", "448eea0ba9e0c3619e6eeb5c9f250b3bf5ac664e946c16ceb45eda7f34580ac2"),
+            ("libmtmd.so.1", "dfe3b4ca20e724928a57c459e774c513636a6645864bfca3c5c5f201e2340a66"),
+            ("libllama.so.1", "b99fa0c279dac82a3a50a8bde3dbf913c1baa1ae21dd1c6c8e0fcd5bb029ca54"),
+            ("libggml.so.1", "158aba4b44122a6685e3740a424280c5d6176d4e26610f60716455fc9d9728af"),
+            ("libggml-base.so.1", "45dff626842bfdbaee3c1c0cd042e1e0dec060ee74dc91c08ec5bedd4b13af31"),
+            ("libggml-rpc.so", "b698091dd558e69ab1173a1d879723e1ab3ad2409e14b4b7fed82949277828ab"),
+            ("libggml-cpu-armv8.0_1.so", "2377d578303316d7da0f41b40ba908af912ff294121c9191657c968f615baf2a"),
+            ("libggml-cpu-armv8.2_1.so", "387beefd7136584e2119fcf5c0becbed595c2ccef55998a8724d70a396bb5ea8"),
+            ("libggml-cpu-armv8.2_2.so", "b750d3f24042e617f7c4bfc8cfdd649e2cfb14e6e81d6eb1e44592dcfeb012c1"),
+            ("libggml-cpu-armv8.2_3.so", "300ac44fd15f98c220f0bb515f7ad534fa030ab02fa7b5ffc99b546c5787fa6e"),
+            ("libggml-cpu-armv8.6_1.so", "63c12030610e3934240dccc895be2bdd4b11e96073ac3aabca01c79ff733f82e"),
+            ("libggml-cpu-armv8.6_2.so", "d35374e4b21fdabd5403a1356e0481c320397e3ff2dfbdefe22b6fe343ee4536"),
+            ("libggml-cpu-armv9.2_1.so", "59f169a0c1e2341aee947821e4d1ad4f592171cb042bba3a914699db9024cc27"),
+            ("libggml-cpu-armv9.2_2.so", "20a40dd96118f7b21b22f90c48d18dc8d7befecc13635b64cdcf43f33dbe188d"),
+        ],
+    };
+    // From the builder the Mac's comes from.
+    #[cfg(target_arch = "aarch64")]
+    pub const FFMPEG: Download = Download {
+        what: "ffmpeg 9.0.2, for sight's photo",
+        part: Part::Camera,
+        url: "https://ffmpeg.martin-riedl.de/download/linux/arm64/1789931697_9.0.2/ffmpeg.zip",
+        bytes: 28_753_826,
+        sha256: "93a76ae90db5474eecdf951a729857c64f3de23567228d6a7d5e6e8e3cd1021b",
+        licence: "GPL-3.0",
+        to: "downloads/ffmpeg.zip",
+        inside: &[],
+    };
+
+    #[cfg(target_arch = "x86_64")]
+    pub const PDFIUM: Download = Download {
+        what: "PDFium chromium/8125, which reads the Library's PDFs",
+        part: Part::Library,
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-linux-x64.tgz",
+        bytes: 3_828_800,
+        sha256: "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659",
+        licence: "BSD-3-Clause and Apache-2.0; its build MIT",
+        to: "models/pdfium/chromium-8125-linux-x64",
+        inside: &[("lib/libpdfium.so", "1c251efce460d67437a4c76d4be9033ae2f17bf5603f5bff1af10209b94ca723")],
+    };
+    // Its server and the libraries it loads; the processor's other builds load by what the PC has, as on Windows.
+    #[cfg(target_arch = "x86_64")]
+    pub const LLAMA: Download = Download {
+        what: "llama.cpp b12887, which runs the Minds",
+        part: Part::Mind,
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-x64.tar.gz",
+        bytes: 23_611_552,
+        sha256: "f4c45856f2afe0505333cd04893526c506ba76b90a98a32ce56319cfb517b620",
+        licence: "MIT",
+        to: crate::mind::server::FOLDER,
+        inside: &[
+            ("llama-server", "9d1cbf9214f27255487d1e10c740d50e4701bde0c191613a16508bcfea3ae380"),
+            ("libllama-server-impl.so", "026bd3b29f56ff66862b10b82daf7dfa334ed0e387d072fcc989b08401d51277"),
+            ("libllama-common.so.1", "06798f183ab667b5d619555b20e70f06b8745a502d84ca43e324f512c20166a8"),
+            ("libmtmd.so.1", "fb782147635ca720a62e61e9f2618e550e8c5e2e7e7a24dc9fc1995de4f69234"),
+            ("libllama.so.1", "f946ac725cc37205377a0fd8b8103e18bb087be51029a35c80a3ca8e351940aa"),
+            ("libggml.so.1", "cfe565e41d23150d9ca766e40f915d1d6e0d8c45bce154ca53a2028dd39c8583"),
+            ("libggml-base.so.1", "13465eab350ca965d50d102ee888b7c9c8251f12b87eca14c307d252dc1d6e1b"),
+            ("libggml-rpc.so", "9919c86895645dbb7c31c99b3a8ee147ca9433f4c9210809940459bef9c05681"),
+            ("libggml-cpu-x64.so", "228b9676c12d4b32d6a85f50aba7b9fc81ca64f48c58f8a495cbcf28277cd666"),
+        ],
+    };
+    #[cfg(target_arch = "x86_64")]
+    pub const FFMPEG: Download = Download {
+        what: "ffmpeg 9.0.2, for sight's photo",
+        part: Part::Camera,
+        url: "https://ffmpeg.martin-riedl.de/download/linux/amd64/1789931100_9.0.2/ffmpeg.zip",
+        bytes: 33_326_445,
+        sha256: "fa8ecf4abbd290d98f7d188b8649cc6b391ae209a98452be955a15aab1909d7f",
+        licence: "GPL-3.0",
+        to: "downloads/ffmpeg.zip",
+        inside: &[],
+    };
+
+    pub const FFMPEG_IN_ARCHIVE: &str = "ffmpeg";
+}
+
 pub use system::FFMPEG_IN_ARCHIVE;
 use system::{FFMPEG, LLAMA, PDFIUM};
 
@@ -344,8 +450,34 @@ const UFREN: Download = Download {
     inside: &[],
 };
 
-/// The newest Mind this Ukoo was made for, which an update can bring before it's downloaded (setup/minds.rs).
-pub const NEWEST_MIND: &Download = &UFREN;
+/// UFren 0.3 at 1.7B, the file ollama.com serves as `ukoo/ufren:0.3-1.7b`, for computers under 12 GB.
+const UFREN_SMALL: Download = Download {
+    what: "UFren 0.3 · 1.7B, the Mind",
+    part: Part::Mind,
+    url: "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+    bytes: 1_107_408_736,
+    sha256: "4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+    licence: "Apache-2.0",
+    to: "models/minds/ufren-0.3-1.7b.gguf",
+    inside: &[],
+};
+
+/// Below this, the 1.7B: the 4B swaps on an 8 GB computer.
+const SMALL_MIND_BELOW: u64 = 12 << 30;
+
+/// The Mind this Ukoo was built to offer a computer with `memory` bytes, when the signed Minds list can't say
+/// (setup/list.rs): the 4B when its memory is unknown.
+pub fn built_in_mind(memory: Option<u64>) -> &'static Download {
+    match memory {
+        Some(memory) if memory < SMALL_MIND_BELOW => &UFREN_SMALL,
+        _ => &UFREN,
+    }
+}
+
+/// Every download, with `mind` as the Mind.
+pub fn downloads(mind: &'static Download) -> impl Iterator<Item = &'static Download> {
+    DOWNLOADS.iter().map(move |download| if download.to == UFREN.to { mind } else { download })
+}
 
 /// EmbeddingGemma as ggml-org converts it: Ollama's own copy is in a layout llama.cpp can't read. Its vectors match the
 /// ones memory already holds.
@@ -521,11 +653,11 @@ fn folder_of(url: &str) -> &str {
 }
 
 /// The least memory Fren runs in: Apple's 16 GB, which macOS counts in gigabytes of 2^30 bytes.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const LEAST_MEMORY: u64 = 16 << 30;
 
 /// Why this Mac can't run Fren, from its chip, macOS version and memory: none when it can.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
     let mut stops = Vec::new();
     if arch != "aarch64" {
@@ -560,6 +692,50 @@ pub fn check_windows(arch: &str, memory: u64) -> Vec<String> {
         stops.push(format!("Ukoo OS needs 8 GB of memory or more: Fren uses about 5 GB as it talks, and this PC has {} GB.", memory >> 30));
     }
     stops
+}
+
+/// The least memory Fren runs in on Linux: 8 GB, of which a Jetson keeps some for itself.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LEAST_LINUX_MEMORY: u64 = 7 << 30;
+
+/// The oldest glibc llama.cpp's Linux builds start on, and a system that has it: the ARM64 build is made on Ubuntu 24.04,
+/// the Intel and AMD one on 22.04.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LEAST_GLIBC: [(&str, (u32, u32), &str); 2] = [
+    ("aarch64", (2, 38), "Ubuntu 24.04 on 64-bit ARM, such as JetPack 7.2 or Raspberry Pi OS Trixie"),
+    ("x86_64", (2, 34), "Ubuntu 22.04"),
+];
+
+/// Why this Linux computer or board can't run Fren, from its processor, memory and glibc (none when it has another C
+/// library): none when it can.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn check_linux(arch: &str, memory: u64, glibc: Option<(u32, u32)>) -> Vec<String> {
+    let mut stops = Vec::new();
+    if !matches!(arch, "aarch64" | "x86_64") {
+        stops.push("Ukoo OS runs on 64-bit ARM, Intel and AMD processors.".to_string());
+    }
+    if memory < LEAST_LINUX_MEMORY {
+        stops.push(format!(
+            "Ukoo OS needs 8 GB of memory or more: Fren uses about 5 GB as it talks, and this computer has {} GB.",
+            memory >> 30
+        ));
+    }
+    if let (Some(have), Some((_, least, system))) = (glibc, LEAST_GLIBC.iter().find(|(name, ..)| *name == arch))
+        && have < *least
+    {
+        stops.push(format!(
+            "Ukoo OS needs a system as new as {system}: this one has glibc {}.{}, and the Mind needs {}.{}.",
+            have.0, have.1, least.0, least.1
+        ));
+    }
+    stops
+}
+
+/// glibc's version from what `getconf GNU_LIBC_VERSION` prints, such as "glibc 2.35".
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn glibc(getconf: &str) -> Option<(u32, u32)> {
+    let (major, minor) = getconf.trim().strip_prefix("glibc ")?.split_once('.')?;
+    Some((major.parse().ok()?, minor.split('.').next()?.parse().ok()?))
 }
 
 /// Bytes in megabytes or gigabytes, the way the lists show them.
@@ -615,7 +791,7 @@ mod tests {
             }
         }
         // ollama.com names a file by its fingerprint, so its address pins it.
-        for d in DOWNLOADS.iter().filter(|d| d.url.contains("registry.ollama.ai")) {
+        for d in DOWNLOADS.iter().chain([&UFREN_SMALL]).filter(|d| d.url.contains("registry.ollama.ai")) {
             assert!(d.url.ends_with(&format!("/blobs/sha256:{}", d.sha256)), "{}", d.what);
         }
     }
@@ -732,6 +908,15 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_under_12_gb_gets_the_small_mind() {
+        assert_eq!(built_in_mind(Some(8 << 30)).to, "models/minds/ufren-0.3-1.7b.gguf");
+        assert_eq!(built_in_mind(Some(16 << 30)).to, "models/minds/ufren-0.3-4b.gguf");
+        assert_eq!(built_in_mind(None).to, "models/minds/ufren-0.3-4b.gguf");
+        let minds: Vec<_> = downloads(&UFREN_SMALL).filter(|d| d.part == Part::Mind && !d.is_archive()).map(|d| d.to).collect();
+        assert_eq!(minds, ["models/minds/ufren-0.3-1.7b.gguf"]);
+    }
+
+    #[test]
     fn sizes_read_as_people_say_them() {
         assert_eq!(size(9_276_198_565), "9.28 GB");
         assert_eq!(size(349_886_476), "349.9 MB");
@@ -746,6 +931,16 @@ mod tests {
         assert!(check_windows("x86_64", 8_465_000_000).is_empty(), "an 8 GB laptop with some given to its graphics");
         assert_eq!(check_windows("aarch64", 16 << 30).len(), 1);
         assert_eq!(check_windows("x86_64", 4 << 30).len(), 1);
+        assert!(check_linux("aarch64", 7_665_088 << 10, Some((2, 39))).is_empty(), "an 8 GB Orin Nano on JetPack 7.2, less what it keeps");
+        assert!(check_linux("x86_64", 16 << 30, Some((2, 35))).is_empty(), "Ubuntu 22.04");
+        assert!(check_linux("x86_64", 16 << 30, None).is_empty(), "another C library, which setup doesn't judge");
+        assert_eq!(check_linux("aarch64", 8 << 30, Some((2, 35))).len(), 1, "JetPack 6.2, on Ubuntu 22.04");
+        assert_eq!(check_linux("x86_64", 16 << 30, Some((2, 31))).len(), 1, "Ubuntu 20.04");
+        assert_eq!(check_linux("aarch64", 3_700_000 << 10, Some((2, 39))).len(), 1, "a 4 GB board");
+        assert_eq!(check_linux("arm", 8 << 30, Some((2, 39))).len(), 1);
+        assert_eq!(glibc("glibc 2.35\n"), Some((2, 35)));
+        assert_eq!(glibc("glibc 2.41.9000"), Some((2, 41)));
+        assert_eq!(glibc(""), None);
         assert!(check_mac("aarch64", "26.5", 24 << 30).is_empty());
         assert!(check_mac("aarch64", "15.0", 17_179_869_184).is_empty(), "macOS's count for a 16 GB Mac");
         assert_eq!(check_mac("x86_64", "15.1", 32 << 30).len(), 1);
