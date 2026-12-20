@@ -375,6 +375,24 @@
   .sel select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
   .sel select:disabled { cursor: progress; }
   .sel:focus-within { box-shadow: inset 0 0 0 1.5px rgb(var(--bone-rgb) / .55); }
+  /* The Mind picker: its own menu, since the system's doesn't fit the page. */
+  .mpick { padding: 0; }
+  .mpick:has(.mmenu:not([hidden])) { box-shadow: inset 0 0 0 1.5px rgb(var(--bone-rgb) / .55); }
+  .mbtn { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 0 12px; border-radius: inherit; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .mbtn:focus-visible { outline: 0; }
+  .mbtn:disabled { cursor: default; }
+  .mbtn:disabled .chev { visibility: hidden; }
+  .mbtn[aria-busy="true"] { cursor: progress; }
+  .mmenu { position: absolute; z-index: 9; top: calc(100% + 6px); left: 0; right: 0; padding: 6px; border-radius: 14px; background: var(--raised);
+    box-shadow: 0 18px 44px rgb(0 0 0 / calc(.6 * var(--shade))), 0 0 0 .5px rgb(var(--hair-rgb) / .12); }
+  .mmenu .mi { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border-radius: 9px; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+  .mmenu .mi:hover, .mmenu .mi:focus-visible { background: var(--sel); outline: 0; }
+  .mmenu .mt { display: grid; gap: 2px; min-width: 0; }
+  .mmenu .mt b { font-weight: 500; font-size: 13.5px; }
+  .mmenu .mt small { font-size: 11.5px; color: var(--text2); }
+  .mmenu .ok, .mmenu .get { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
+  .mmenu .ok { color: var(--bone); font-size: 13px; }
+  .mmenu .get .i { width: 15px; height: 15px; }
   .badge { font-size: 7.5px; padding: 3px 6px; border-radius: 5px; background: var(--text); color: var(--onbone); }
   .chev { margin-left: auto; color: var(--text2); }
   .pop .note { margin: 6px 2px 0; font-size: 11.5px; line-height: 1.4; color: var(--text2); }
@@ -1565,6 +1583,10 @@
   .setup .parts b { display: block; margin-bottom: 3px; font-size: 17px; }
   .setup .parts .mono { flex: none; font-size: 10.5px; color: var(--bone); }
   .setup .trouble { color: var(--accent); }
+  .signin { position: fixed; z-index: 60; background: var(--bg); }
+  .signin form { display: flex; flex-direction: column; align-items: center; gap: 16px; width: 100%; }
+  .signin input.code { width: min(240px, 100%); text-align: center; font: 600 28px/1 var(--mono); letter-spacing: .3em; }
+  .signin .trouble.fine { color: var(--text2); }
   .setup .dots { position: absolute; bottom: 22px; display: flex; gap: 8px; }
   .setup .dots i { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--fg-rgb) / .18); }
   .setup .dots i.on { background: var(--bone); }
@@ -1730,6 +1752,29 @@
     <div class="dots" id="set-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   </section>
 
+  <!-- Sign-in, which the app needs before Fren: a code sent to their email, the same each time. -->
+  <section class="setup signin" id="signin" aria-label="Sign in to Ukoo" hidden>
+    <div class="scr" data-in="email">
+      <h1>Sign in to Ukoo</h1>
+      <p class="lead">Type your email and we'll send you a code. There's no password.</p>
+      <form id="in-email-form" novalidate>
+        <input class="name" id="in-email" type="email" autocomplete="email" spellcheck="false" maxlength="254" placeholder="you@example.com" aria-label="Your email">
+        <div class="acts"><button class="go" id="in-send" type="submit">Send code</button></div>
+      </form>
+      <p class="small">We keep your email to sign you in. What you say to Fren stays on this <span data-device>Mac</span>.</p>
+    </div>
+    <div class="scr" data-in="code" hidden>
+      <h1>Check your email</h1>
+      <p class="lead">We sent a 6-digit code to <b id="in-to"></b>. It works for 15 minutes.</p>
+      <form id="in-code-form" novalidate>
+        <input class="name code" id="in-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="The code">
+        <div class="acts"><button class="go" id="in-check" type="submit">Sign in</button></div>
+      </form>
+      <p class="small"><button class="link" id="in-again" type="button">Send a new code</button> · <button class="link" id="in-other" type="button">Use another email</button></p>
+    </div>
+    <p class="small trouble" id="in-trouble" role="alert" hidden></p>
+  </section>
+
   <!-- After the first conversation, once: how to call Fren, and what it remembers now (`welcome`). -->
   <section class="welcome" id="welcome" aria-labelledby="welcome-h" hidden>
     <h1 id="welcome-h">Say “Hey Fren”</h1>
@@ -1859,8 +1904,8 @@
           <div class="well"><div class="face mini" data-state="idle" aria-hidden="true"></div></div>
           <div class="htxt row">
             <p class="mono k">Thinks with</p>
-            <label class="sel"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span>
-              <select id="mind-pick" aria-label="Mind"></select></label>
+            <div class="sel mpick"><button class="mbtn" id="mind-pick" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Mind"><span id="mind-name">–</span><span class="badge mono" id="mind-badge" hidden>Recommended</span><span class="chev" aria-hidden="true">⌄</span></button>
+              <div class="mmenu" id="mind-menu" role="listbox" aria-label="Minds" hidden></div></div>
             <p class="hnote"><span id="mind-note">Made for Fren. Whichever Mind thinks, your memory stays the same.</span> Switches until Fren restarts.</p>
           </div>
         </div>
@@ -1997,6 +2042,13 @@
           <div class="grp" data-engine>
             <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></span><div class="txt"><h4 id="minds-using"></h4><p id="minds-some"></p></div>
               <button class="btn" id="minds-manage" type="button" aria-haspopup="dialog" hidden>Manage</button></div>
+          </div>
+        </div>
+        <div class="gset" id="account-set" hidden>
+          <h3 class="ghead">Account</h3>
+          <div class="grp">
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m4 7 8 6 8-6"/></svg></span><div class="txt"><h4 id="account-email"></h4><p>Signed in with this email</p></div>
+              <button class="btn" id="account-out" type="button">Sign out</button></div>
           </div>
         </div>
         <div class="gset" id="logs-set" hidden>
@@ -3394,37 +3446,73 @@
   }
   // For everyone: Fren's own Mind and the larger one, never by their makers' names. Any other is the developer's.
   const KNOWN = [
-    { is: (name) => name.startsWith("ufren:0.3-1.7b"), name: "UFren 0.3 · 1.7B", badge: true, note: "Made for Fren, smaller and quicker, for computers with less memory. Your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3 · 4B", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
-    { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3-1.7b"), name: "UFren 0.3 · 1.7B", badge: true, line: "Smaller and quicker, for less memory", note: "Made for Fren, smaller and quicker, for computers with less memory. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3 · 4B", badge: true, line: "Made for Fren, for most computers", note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2 · 4B", line: "The earlier one made for Fren", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1 · 4B", line: "The earlier one made for Fren", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", line: "Slower, and needs more memory", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
   const known = (name) => KNOWN.find((mind) => mind.is(name));
-  // The Minds this Ukoo can download but this computer doesn't have: picking one downloads it, then offers the switch.
-  let mindOffers = [], mindPicked = "";
+  // The Minds here, then those this Ukoo can download but this computer doesn't have: picking one of those downloads it,
+  // then offers the switch.
+  const GET = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>';
+  const asName = (file) => file.replace(/^ufren-/, "ufren:");
   function showMindPick(mind, minds, offers) {
-    const pick = $("mind-pick"), current = known(mind);
+    const current = known(mind);
     const offered = minds.filter(known);
     if (!offered.some((name) => tagged(name) === tagged(mind))) offered.unshift(mind);
-    mindOffers = offers;
-    mindPicked = offered.find((name) => tagged(name) === tagged(mind));
-    pick.replaceChildren(...offered.map((name) => new Option(known(name)?.name ?? "Another Mind", name, false, tagged(name) === tagged(mind))),
-      ...offers.map((offer) => new Option(`${offer.name} · Download, ${gigabytes(offer.bytes)}`, `get:${offer.file}`)));
-    pick.disabled = offered.length + offers.length < 2;
+    const rows = offered.map((name) => {
+      const now = tagged(name) === tagged(mind);
+      const row = make("button", { className: "mi", type: "button", onclick: () => { mindMenu(false); if (!now) { $("mind-pick").setAttribute("aria-busy", "true"); send({ type: "mind", name }); } } });
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", now);
+      const text = make("span", { className: "mt" });
+      text.append(make("b", { textContent: known(name)?.name ?? "Another Mind" }), make("small", { textContent: now ? "Thinking now" : known(name)?.line ?? "On this computer" }));
+      row.append(text);
+      if (now) row.append(make("span", { className: "ok", textContent: "✓" }));
+      return row;
+    });
+    for (const offer of offers) {
+      const row = make("button", { className: "mi", type: "button", onclick: () => { mindMenu(false); getMind(offer); } });
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", "false");
+      const text = make("span", { className: "mt" });
+      text.append(make("b", { textContent: offer.name }), make("small", { textContent: known(asName(offer.file))?.line ?? "Made for Fren" }));
+      const get = make("span", { className: "get", innerHTML: GET });
+      get.prepend(gigabytes(offer.bytes));
+      row.append(text, get);
+      rows.push(row);
+    }
+    $("mind-menu").replaceChildren(...rows);
+    $("mind-pick").disabled = rows.length < 2;
+    $("mind-pick").removeAttribute("aria-busy");
     $("mind-name").textContent = current?.name ?? "Another Mind";
     $("mind-badge").hidden = !current?.badge;
     $("mind-note").textContent = current?.note ?? "Picked for trying out. Your memory stays the same.";
   }
-  $("mind-pick").addEventListener("change", (e) => {
-    const offer = mindOffers.find((mind) => `get:${mind.file}` === e.target.value);
-    if (!offer) { e.target.disabled = true; send({ type: "mind", name: e.target.value }); return; }
-    e.target.value = mindPicked;
+  function getMind(offer) {
     if (mindNew?.state === "downloading") return;
     showMindNew({ type: "mind_new", name: offer.name, file: offer.file, bytes: offer.bytes, using: mindUsing });
     send({ type: "get_mind", file: offer.file });
     showMindNew({ type: "mind_download", file: offer.file, percent: 0 });
+  }
+  // The keyboard's place moves into the menu only when it opened from the keyboard, so a click doesn't light a row.
+  function mindMenu(open, byKeys = false) {
+    $("mind-menu").hidden = !open;
+    $("mind-pick").setAttribute("aria-expanded", open);
+    if (open && byKeys) ($("mind-menu").querySelector('[aria-selected="true"]') ?? $("mind-menu").firstElementChild)?.focus();
+  }
+  $("mind-pick").addEventListener("click", (e) => { e.stopPropagation(); mindMenu($("mind-menu").hidden, e.detail === 0); });
+  $("mind-menu").addEventListener("keydown", (e) => {
+    const rows = [...$("mind-menu").children], at = rows.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); rows[(at + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length]?.focus(); }
+    if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); mindMenu(false); $("mind-pick").focus(); }
   });
+  $("mind-pick").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); $("mind-menu").hidden ? mindMenu(true, true) : $("mind-menu").firstElementChild?.focus(); }
+    if (e.key === "Escape" && !$("mind-menu").hidden) mindMenu(false);
+  });
+  document.addEventListener("click", (e) => { if (!$("mind-menu").hidden && !e.target.closest(".mpick")) mindMenu(false); });
 
   // The voices, each saying a line when picked.
   function showVoices(voices, speaksAs) {
@@ -3631,6 +3719,72 @@
   const welcomeClose = () => { $("welcome").hidden = true; };
   $("welcome-go").addEventListener("click", () => { welcomeClose(); send({ type: "wake" }); });
   $("welcome-mem").addEventListener("click", () => { welcomeClose(); memOpen(true); });
+
+  // Signing in, which the app needs before Fren: a code sent to their email each time. While signed out Fren is muted,
+  // and unmuted at sign-in only if this muted it, which is kept in case Ukoo quits in between.
+  const signin = { on: false, email: "" };
+  const signinMuted = (on) => (on === undefined ? localStorage.getItem("ukoo-signin-muted") === "1"
+    : on ? localStorage.setItem("ukoo-signin-muted", "1") : localStorage.removeItem("ukoo-signin-muted"));
+  function signinShow(screen) {
+    for (const el of document.querySelectorAll("#signin [data-in]")) el.hidden = el.dataset.in !== screen;
+    $("in-trouble").hidden = true;
+    requestAnimationFrame(() => $(screen === "email" ? "in-email" : "in-code").focus());
+  }
+  function signinSay(text, fine = false) {
+    $("in-trouble").textContent = text;
+    $("in-trouble").classList.toggle("fine", fine);
+    $("in-trouble").hidden = false;
+  }
+  function signinQuiet() {
+    if (signin.on && voiced && !muted) { signinMuted(true); send({ type: "mute" }); }
+  }
+  function showAccount(now) {
+    const email = now?.email ?? null;
+    const was = signin.on;
+    signin.on = !email;
+    document.body.classList.toggle("signing-in", signin.on);
+    $("signin").hidden = !signin.on;
+    $("account-set").hidden = !email;
+    $("account-email").textContent = email ?? "";
+    if (signin.on && !was) { signinShow("email"); signinQuiet(); }
+    if (!signin.on && signinMuted()) { signinMuted(false); send({ type: "unmute" }); }
+  }
+  async function signinSend(email) {
+    await window.__TAURI_INTERNALS__.invoke("send_code", { email });
+    signin.email = email.toLowerCase();
+    $("in-to").textContent = signin.email;
+  }
+  $("in-email-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("in-email").value.trim();
+    if (!email) return signinSay("Type your email first.");
+    $("in-send").disabled = true;
+    try {
+      await signinSend(email);
+      $("in-code").value = "";
+      signinShow("code");
+    } catch (err) { signinSay(String(err)); }
+    $("in-send").disabled = false;
+  });
+  $("in-code-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = $("in-code").value.replace(/\D/g, "");
+    if (code.length !== 6) return signinSay("The code is 6 digits.");
+    $("in-check").disabled = true;
+    try { showAccount(await window.__TAURI_INTERNALS__.invoke("check_code", { email: signin.email, code })); } catch (err) { signinSay(String(err)); }
+    $("in-check").disabled = false;
+  });
+  $("in-code").addEventListener("input", () => {
+    if ($("in-code").value.replace(/\D/g, "").length === 6 && !$("in-check").disabled) $("in-code-form").requestSubmit();
+  });
+  $("in-again").addEventListener("click", async () => {
+    try { await signinSend(signin.email); $("in-code").value = ""; signinSay("A new code is on its way.", true); } catch (err) { signinSay(String(err)); }
+  });
+  $("in-other").addEventListener("click", () => signinShow("email"));
+  $("account-out").addEventListener("click", async () => {
+    try { showAccount(await window.__TAURI_INTERNALS__.invoke("sign_out")); } catch {}
+  });
+  if (window.__TAURI_INTERNALS__ && app === "serve") window.__TAURI_INTERNALS__.invoke("account").then(showAccount).catch(() => {});
 
   // An update to Ukoo, from the app: it's found by a daily check and fetched only on Download, unless Settings says so.
   const shell = window.__TAURI_INTERNALS__;
@@ -3989,6 +4143,7 @@
         $("mute-group").hidden = !voiced;
         $("mic-controls").hidden = !voiced;
         showMuted(!!event.muted, !!event.mic_off);
+        signinQuiet();
         showChatty(!!event.chatty);
         break;
       case "settings": settings = event; showSettings(); forgetCounts(); showTurns(); break;
