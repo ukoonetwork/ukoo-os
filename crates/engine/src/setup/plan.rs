@@ -450,8 +450,34 @@ const UFREN: Download = Download {
     inside: &[],
 };
 
-/// The newest Mind this Ukoo was made for, which an update can bring before it's downloaded (setup/minds.rs).
-pub const NEWEST_MIND: &Download = &UFREN;
+/// UFren 0.3 at 1.7B, the file ollama.com serves as `ukoo/ufren:0.3-1.7b`, for computers under 12 GB.
+const UFREN_SMALL: Download = Download {
+    what: "UFren 0.3 · 1.7B, the Mind",
+    part: Part::Mind,
+    url: "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+    bytes: 1_107_408_736,
+    sha256: "4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+    licence: "Apache-2.0",
+    to: "models/minds/ufren-0.3-1.7b.gguf",
+    inside: &[],
+};
+
+/// Below this, the 1.7B: the 4B swaps on an 8 GB computer.
+const SMALL_MIND_BELOW: u64 = 12 << 30;
+
+/// The Mind this Ukoo was built to offer a computer with `memory` bytes, when the signed Minds list can't say
+/// (setup/list.rs): the 4B when its memory is unknown.
+pub fn built_in_mind(memory: Option<u64>) -> &'static Download {
+    match memory {
+        Some(memory) if memory < SMALL_MIND_BELOW => &UFREN_SMALL,
+        _ => &UFREN,
+    }
+}
+
+/// Every download, with `mind` as the Mind.
+pub fn downloads(mind: &'static Download) -> impl Iterator<Item = &'static Download> {
+    DOWNLOADS.iter().map(move |download| if download.to == UFREN.to { mind } else { download })
+}
 
 /// EmbeddingGemma as ggml-org converts it: Ollama's own copy is in a layout llama.cpp can't read. Its vectors match the
 /// ones memory already holds.
@@ -765,7 +791,7 @@ mod tests {
             }
         }
         // ollama.com names a file by its fingerprint, so its address pins it.
-        for d in DOWNLOADS.iter().filter(|d| d.url.contains("registry.ollama.ai")) {
+        for d in DOWNLOADS.iter().chain([&UFREN_SMALL]).filter(|d| d.url.contains("registry.ollama.ai")) {
             assert!(d.url.ends_with(&format!("/blobs/sha256:{}", d.sha256)), "{}", d.what);
         }
     }
@@ -879,6 +905,15 @@ mod tests {
         assert_eq!(lines[1], "  2.50 GB  UFren 0.3, the Mind, from ollama.com/ukoo (Apache-2.0)");
         assert_eq!(host(EYES.url), "ollama.com");
         assert_eq!(host(EMBEDDINGGEMMA.url), "huggingface.co/ggml-org");
+    }
+
+    #[test]
+    fn a_computer_under_12_gb_gets_the_small_mind() {
+        assert_eq!(built_in_mind(Some(8 << 30)).to, "models/minds/ufren-0.3-1.7b.gguf");
+        assert_eq!(built_in_mind(Some(16 << 30)).to, "models/minds/ufren-0.3-4b.gguf");
+        assert_eq!(built_in_mind(None).to, "models/minds/ufren-0.3-4b.gguf");
+        let minds: Vec<_> = downloads(&UFREN_SMALL).filter(|d| d.part == Part::Mind && !d.is_archive()).map(|d| d.to).collect();
+        assert_eq!(minds, ["models/minds/ufren-0.3-1.7b.gguf"]);
     }
 
     #[test]

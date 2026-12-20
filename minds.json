@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "minds": [
+    {
+      "file": "ufren-0.3-1.7b",
+      "url": "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+      "sha256": "4cec5f315657af3054965cf2f49b6d6508b05a97221f8d039efe6d15237f47be",
+      "bytes": 1107408736,
+      "memory_below_gb": 12,
+      "least_app": "0.0.7"
+    },
+    {
+      "file": "ufren-0.3-4b",
+      "url": "https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:ce61b13fe2bee48606d1710a68c186875578a02c8e5596d4cb4d8e5f9380840f",
+      "sha256": "ce61b13fe2bee48606d1710a68c186875578a02c8e5596d4cb4d8e5f9380840f",
+      "bytes": 2497278944,
+      "memory_from_gb": 12,
+      "least_app": "0.0.1"
+    }
+  ]
+}

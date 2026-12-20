@@ -136,6 +136,9 @@ fn main() {
             let woken = app.handle().clone();
             tauri::async_runtime::spawn(async move { home::woken(|| open(&woken)).await });
             let handle = app.handle().clone();
+            if let Some(engine) = &handle.state::<Shell>().engine {
+                engine.set_looks(update::daily(&handle));
+            }
             match (page, handle.state::<Shell>().engine.clone()) {
                 (Some(page), _) => show(&handle, page),
                 (None, Some(engine)) => {

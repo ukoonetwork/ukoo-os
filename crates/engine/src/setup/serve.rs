@@ -22,7 +22,7 @@ use crate::body::page::{self, FromPage, Page};
 use crate::memory::store::Store;
 use crate::memory::vault;
 use crate::setup::fetch::{self, Refused};
-use crate::setup::plan::{self, DOWNLOADS, Download, Found, Have, Part, With};
+use crate::setup::plan::{self, Download, Found, Have, Part, With};
 use crate::talk::{chatty, onboarding};
 
 /// How often the page hears how the download goes, at most.
@@ -48,10 +48,11 @@ pub async fn serve(db: &Path) -> Result<()> {
     println!("{}", page.address());
 
     let mut stops = super::machine_check()?;
+    crate::setup::minds::look(&root).await;
     let found = {
         let root = root.clone();
-        tokio::task::spawn_blocking(move || DOWNLOADS.iter().map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>())
-            .await??
+        let downloads = plan::downloads(crate::setup::minds::newest_mind(&root));
+        tokio::task::spawn_blocking(move || downloads.map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>()).await??
     };
     let plan = plan::plan(&found, Have::default(), With::default());
     let (disk, free) = (plan.disk_needed(), super::free_disk(&root)?);

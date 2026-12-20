@@ -139,13 +139,18 @@ const ITSELF_TAUGHT: &str = "You're an AI that runs on Ukoo OS, right here on th
                              ukoo.network: give it when someone asks about you, Ukoo, or how to get or buy you. Asked \
                              what you're made of, say you're an AI running on open models on this computer. You're not a \
                              person, and you never say you are.";
-/// The Minds trained to talk without the full talk block, as their files are named.
-const TAUGHT: &[&str] = &["ufren-0.3-4b"];
+/// The UFren generations trained to talk without the full talk block: each retraining of one, such as 0.3.1, too.
+const TAUGHT: &[&str] = &["0.3"];
 
 /// Whether `model` learned how Fren talks, so its prompt can leave the talk block out.
 pub fn taught(model: &str) -> bool {
     let stem = model.strip_suffix(":latest").unwrap_or(model).replace(':', "-");
-    TAUGHT.contains(&stem.as_str())
+    let Some((version, size)) = stem.strip_prefix("ufren-").and_then(|rest| rest.split_once('-')) else { return false };
+    let number = |n: &str| !n.is_empty() && n.split('.').all(|part| part.parse::<u32>().is_ok());
+    let retraining_of = |generation: &&str| {
+        version.strip_prefix(generation).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('.').is_some_and(number))
+    };
+    size.strip_suffix('b').is_some_and(number) && TAUGHT.iter().any(retraining_of)
 }
 
 /// How much of the contract the Mind reads: all of it, or the short prompt for a Mind trained on it, with each skill's
@@ -973,15 +978,6 @@ mod tests {
     }
 
     #[test]
-    fn history_drops_a_block_at_a_time() {
-        let messages = |n: usize, chars: usize| -> Vec<Message> { (0..n).map(|_| Message::user("x".repeat(chars))).collect() };
-        let starts: Vec<usize> = [0, 8, 16, 17, 24, 25, 33].iter().map(|&n| history_start(&messages(n, 10))).collect();
-        assert_eq!(starts, [0, 0, 0, 8, 8, 16, 24]);
-        assert_eq!(history_start(&messages(16, 1_000)), 8);
-        assert_eq!(history_start(&messages(4, 5_000)), 4);
-    }
-
-    #[test]
     fn a_run_of_unanswered_lines_keeps_its_last_two() {
         let said = |n: usize| Message::user(format!("line {n}"));
         let mut messages = vec![Message::user("hi".into()), Message::assistant("hello".into())];
@@ -991,6 +987,15 @@ mod tests {
         assert_eq!(contents, ["hi", "hello", "line 9", "line 10"]);
         let answered = vec![said(1), said(2), Message::assistant("ok".into()), said(3)];
         assert_eq!(history(&answered).len(), 4, "two in a row stay");
+    }
+
+    #[test]
+    fn history_drops_a_block_at_a_time() {
+        let messages = |n: usize, chars: usize| -> Vec<Message> { (0..n).map(|_| Message::user("x".repeat(chars))).collect() };
+        let starts: Vec<usize> = [0, 8, 16, 17, 24, 25, 33].iter().map(|&n| history_start(&messages(n, 10))).collect();
+        assert_eq!(starts, [0, 0, 0, 8, 8, 16, 24]);
+        assert_eq!(history_start(&messages(16, 1_000)), 8);
+        assert_eq!(history_start(&messages(4, 5_000)), 4);
     }
 
     #[test]
@@ -1111,7 +1116,10 @@ mod tests {
     #[test]
     fn a_taught_mind_reads_the_short_prompt_and_any_other_the_full_one() {
         assert!(taught("ufren:0.3-4b") && taught("ufren-0.3-4b") && taught("ufren:0.3-4b:latest"));
+        assert!(taught("ufren:0.3-1.7b") && taught("ufren-0.3-1.7b"));
+        assert!(taught("ufren-0.3.1-1.7b") && taught("ufren:0.3.12-4b"), "a retraining of 0.3");
         assert!(!taught("ufren:0.2-4b") && !taught(MODEL));
+        assert!(!taught("ufren-0.30-4b") && !taught("ufren-0.4-1.7b") && !taught("ufren-0.3-1.7b-v12") && !taught("ufren-0.3.x-4b"));
         let can = Abilities { hear: true, see: true, show: true };
         let short = Contract { model: "ufren:0.3-4b".into(), ..with_no_body(can) }.system_prompt(&Zoned::now(), &[], &[]);
         let full = Contract { model: MODEL.into(), ..with_no_body(can) }.system_prompt(&Zoned::now(), &[], &[]);

@@ -3394,9 +3394,10 @@
   }
   // For everyone: Fren's own Mind and the larger one, never by their makers' names. Any other is the developer's.
   const KNOWN = [
-    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2", note: "The earlier one made for Fren. Your memory stays the same." },
-    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3-1.7b"), name: "UFren 0.3 · 1.7B", badge: true, note: "Made for Fren, smaller and quicker, for computers with less memory. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.3"), name: "UFren 0.3 · 4B", badge: true, note: "Made for Fren. Whichever Mind thinks, your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.2"), name: "UFren 0.2 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
+    { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1 · 4B", note: "The earlier one made for Fren. Your memory stays the same." },
     { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
   const known = (name) => KNOWN.find((mind) => mind.is(name));
@@ -3775,7 +3776,7 @@
   function showMindNew(event) {
     if (event.type === "mind_new") mindNew = { ...event, state: "available" };
     // A page opened mid-download hears only how far it is.
-    else if (!mindNew) mindNew = { file: event.file, name: event.file.replace(/^ufren-([\d.]+).*$/, "UFren $1"), using: mindUsing, state: "available" };
+    else if (!mindNew) mindNew = { file: event.file, name: event.file.replace(/^ufren-([\d.]+)-([\d.]+)b$/, "UFren $1 · $2B").replace(/^ufren-([\d.]+)$/, "UFren $1"), using: mindUsing, state: "available" };
     if (event.type === "mind_download") Object.assign(mindNew, { state: "downloading", percent: event.percent });
     if (event.type === "mind_ready") mindNew.state = "ready";
     const box = $("mnew");

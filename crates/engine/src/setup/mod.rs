@@ -2,6 +2,7 @@
 //! what's missing or changed, so it also repairs an install.
 
 mod fetch;
+mod list;
 pub mod minds;
 pub mod plan;
 mod serve;
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::audio::keywords;
 use crate::body::eyes;
-use plan::{DOWNLOADS, Download, Found, Have, Part, With, size};
+use plan::{Download, Found, Have, Part, With, size};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -100,10 +101,11 @@ pub async fn run(args: Args, db: &Path) -> Result<()> {
 pub async fn get_parts(with: With, yes: bool) -> Result<bool> {
     let root = crate::ukoo_folder();
     println!("Looking at what's here…");
+    minds::look(&root).await;
     let found = {
         let root = root.clone();
-        tokio::task::spawn_blocking(move || DOWNLOADS.iter().map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>())
-            .await??
+        let downloads = plan::downloads(minds::newest_mind(&root));
+        tokio::task::spawn_blocking(move || downloads.map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>()).await??
     };
     let any_voice = crate::models_folder().join(keywords::ANY_VOICE);
     if !any_voice.is_file() {
@@ -312,7 +314,7 @@ fn free_disk(path: &Path) -> Result<u64> {
 /// ffmpeg, whose download setup deletes once it's unpacked.
 pub fn missing(part: Part) -> bool {
     let root = crate::ukoo_folder();
-    DOWNLOADS.iter().filter(|d| d.part == part).any(|d| !root.join(d.to).exists())
+    plan::downloads(minds::newest_mind(&root)).filter(|d| d.part == part).any(|d| !root.join(d.to).exists())
 }
 
 /// Whether ffmpeg, which sight's photo needs, is neither where setup puts it nor on the PATH.

@@ -369,7 +369,7 @@ fn auto(app: &AppHandle) -> bool {
 }
 
 /// Whether Ukoo looks for an update once a day: on unless Settings turned it off.
-fn daily(app: &AppHandle) -> bool {
+pub fn daily(app: &AppHandle) -> bool {
     on_unless_off(&kept(app), "daily")
 }
 
@@ -531,6 +531,9 @@ pub fn set_update_auto(app: AppHandle, webview: Webview, on: bool) -> Result<Val
 pub fn set_update_daily(app: AppHandle, webview: Webview, on: bool) -> Result<Value, String> {
     asked_by_page(&app, &webview)?;
     keep_setting(&app, "daily", on).map_err(|e| format!("{e:#}"))?;
+    if let Some(engine) = &app.state::<Shell>().engine {
+        engine.set_looks(on);
+    }
     Ok(said(&app))
 }
 

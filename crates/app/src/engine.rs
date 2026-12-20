@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -58,6 +59,8 @@ pub struct Engine {
     released: Notify,
     /// Set once `keep_running` has returned, with its log closed.
     over: watch::Sender<bool>,
+    /// Whether Fren may look for the Minds list once a day, as Settings lets Ukoo look for updates.
+    looks: AtomicBool,
 }
 
 #[derive(Default)]
@@ -81,7 +84,12 @@ impl Engine {
 
     fn at(program: PathBuf, args: Vec<String>, logs: PathBuf) -> Self {
         let (state, ended, over) = (Mutex::default(), Condvar::new(), watch::Sender::new(false));
-        Self { program, args, logs, state, ended, again: Notify::new(), released: Notify::new(), over }
+        Self { program, args, logs, state, ended, again: Notify::new(), released: Notify::new(), over, looks: AtomicBool::new(true) }
+    }
+
+    /// Whether Fren may look for new Minds, from its next start.
+    pub fn set_looks(&self, on: bool) {
+        self.looks.store(on, Ordering::SeqCst);
     }
 
     /// Sets up and runs Fren until Quit, telling the app each page to show and how setup goes.
@@ -199,6 +207,9 @@ impl Engine {
         };
         let mut command = Command::new(&self.program);
         command.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log.file()?);
+        if !self.looks.load(Ordering::SeqCst) {
+            command.env("UKOO_LOOK", "off");
+        }
         // Its own process group, so Quit reaches whatever it started too.
         #[cfg(unix)]
         command.process_group(0);

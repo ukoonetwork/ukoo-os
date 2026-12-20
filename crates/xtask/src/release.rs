@@ -22,6 +22,10 @@ const MAC_DISK: &str = "Ukoo-mac.dmg";
 const MAC_UPDATE: &str = "Ukoo-mac.app.tar.gz";
 const WINDOWS: &str = "Ukoo-windows-setup.exe";
 const LATEST: &str = "latest.json";
+const MINDS: &str = "minds.json";
+const MINDS_TAG: &str = "minds";
+/// What the signature names in place of an app version.
+const MINDS_SIGNED_AS: &str = "minds";
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 pub fn release(tag: Option<String>) -> Result<(), String> {
@@ -69,6 +73,42 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
     println!("\nA draft of {tag} is on https://github.com/{repo}/releases, its files in {}.", out.display());
     println!("Install {MAC_DISK} on a new macOS account and {WINDOWS} on Windows, then publish it:");
     println!("  gh release edit {tag} --repo {repo} --draft=false");
+    Ok(())
+}
+
+/// Signs minds.json, the Minds every Ukoo offers by its computer's memory (engine's setup/list.rs), and puts it with
+/// its signature on the `minds` release: a pre-release, so it's never the latest an app updates from.
+pub fn minds() -> Result<(), String> {
+    let root = root();
+    let list = json_file(&root.join(MINDS))?;
+    for mind in list["minds"].as_array().ok_or("minds.json has no minds")? {
+        let sha = mind["sha256"].as_str().unwrap_or_default();
+        if mind["url"].as_str() != Some(&format!("https://registry.ollama.ai/v2/ukoo/ufren/blobs/sha256:{sha}")) {
+            return Err(format!("{}: its url isn't ollama.com's file for its sha256, so no Ukoo would take the list", mind["file"]));
+        }
+    }
+    let repo = releases_repo(&root)?;
+    let pubkey = json_file(&root.join("crates/app/tauri.conf.json"))?["plugins"]["updater"]["pubkey"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or("tauri.conf.json has no updater key")?;
+    let out = root.join("target/dist.noindex/minds");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let file = out.join(MINDS);
+    fs::copy(root.join(MINDS), &file).map_err(|e| e.to_string())?;
+    sign(&file, MINDS_SIGNED_AS, &pubkey)?;
+    if output(Command::new("gh").args(["release", "view", MINDS_TAG, "--repo", &repo])).is_err() {
+        run(Command::new("gh").args(["release", "create", MINDS_TAG, "--repo", &repo, "--prerelease", "--latest=false"]).args([
+            "--title",
+            "Minds",
+            "--notes",
+            "The list of Minds Ukoo offers, signed. Not a release of the app.",
+        ]))?;
+    }
+    let mut upload = Command::new("gh");
+    upload.args(["release", "upload", MINDS_TAG, "--repo", &repo, "--clobber"]).arg(&file).arg(out.join(format!("{MINDS}.sig")));
+    run(&mut upload)?;
+    println!("minds.json is on https://github.com/{repo}/releases/tag/{MINDS_TAG}: every Ukoo reads it within a day.");
     Ok(())
 }
 
