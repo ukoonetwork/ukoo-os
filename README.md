@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/9a9f335c-2d8e-478d-9aaf-6eaf6189edf5
 
 - **Talks by voice** (a robot's, a woman's or a man's) or by typing, and keeps a conversation going the way a friend would.
 - **Remembers** what you tell it, and who's talking when others join in.
-- **Keeps reminders and plans**, and writes short reports.
+- **Keeps reminders and plans**, and writes short reports: ask it to research something, then add to the report, take parts out or undo a change by saying so.
 - **Looks things up** on Wikipedia, or on the web and in the news with an Exa or Brave key of your own. With a key, research mode follows the news on topics you pick.
 - **Reads documents** (PDF and Word) aloud in its Library, teaches them part by part and quizzes you on them.
 - **Sees**, when you switch the camera on in Settings: a photo when the talk needs one, shown to you, never kept.

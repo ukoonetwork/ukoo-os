@@ -194,7 +194,7 @@ pub(super) fn open(store: &Store, screen: &Screen, seen: &mut Seen, id: i64) -> 
         }
         Some(Kept::Report(doc)) => {
             screen.show(report::card(&doc));
-            seen.reports.ride(&doc.report);
+            seen.reports.ride(&doc);
         }
         None => screen.note(&format!("There's no d{id} to open: it was forgotten.")),
     }

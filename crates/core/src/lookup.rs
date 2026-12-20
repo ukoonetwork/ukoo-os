@@ -257,7 +257,9 @@ pub fn outright(said: &str) -> Option<Lookup> {
 pub fn asks_to_look(said: &str) -> bool {
     let words = text::words(said);
     let asked = |phrases: &[&str], leads: &[&str]| text::asked_after(&words, phrases, leads, ENDS, MOST_WORDS).is_some();
-    outright(said).is_some() || asked(RESEARCH, &[LEADS, TOGETHER].concat()) || asked(CHECKS, &[LEADS, HELP].concat())
+    // Research on a named topic is a report's: the Mind's lookup would answer it from a few snippets instead.
+    let researched = asked(RESEARCH, &[LEADS, TOGETHER].concat()) && crate::report::asked(said).is_none();
+    outright(said).is_some() || researched || asked(CHECKS, &[LEADS, HELP].concat())
 }
 
 // Questions a small Mind answers from memory, and gets wrong: Once, UFren v5, which hadn't learned the `lookup`
@@ -747,7 +749,6 @@ mod tests {
         for said in [
             "Just do some research online and tell me what's going on with physical AI.",
             "Can we do some research on physical AI?",
-            "Can you research electric buses for me?",
             "Research that.",
             "Let's dig into the history of Lagos.",
             "Look up the tallest building in Africa.",
@@ -765,6 +766,8 @@ mod tests {
             "Let me check the oven.",
             "I'll check the news later.",
             "I can't find my keys.",
+            "Can you research electric buses for me?",
+            "I need you to do detailed research on the technical implications of MPC wallets.",
         ] {
             assert!(!asks_to_look(said), "{said}");
         }

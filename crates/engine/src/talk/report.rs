@@ -11,7 +11,7 @@ use jiff::{Timestamp, Zoned};
 use serde_json::json;
 use ukoo_core::Message;
 use ukoo_core::lookup::Sources;
-use ukoo_core::report::{self, Asked, Read, Report};
+use ukoo_core::report::{self, Asked, Read, Report, edit};
 use ukoo_protocol::{Card, Shows};
 
 use crate::body::show::Lookups;
@@ -38,6 +38,8 @@ pub(super) struct Reports {
     waiting: Option<Waiting>,
     held: Option<(String, Option<i64>)>,
     riding: Option<(String, u8)>,
+    /// The kept report being worked on: told or shown last, until it's closed or another is.
+    working: Option<Working>,
 }
 
 /// A report asked for and not written yet.
@@ -74,14 +76,35 @@ impl Waiting {
 /// The quiet's next work on the report that waits.
 #[derive(Debug, PartialEq)]
 pub(super) enum Step {
-    Read { query: String },
-    Write { topic: String, said: Vec<String>, query: String, read: Vec<Read> },
+    Read {
+        query: String,
+    },
+    Write {
+        topic: String,
+        said: Vec<String>,
+        query: String,
+        read: Vec<Read>,
+    },
+    /// Pages for a part to add to the report being worked on.
+    ReadMore {
+        query: String,
+    },
+    Add(Box<Adding>),
 }
 
 /// What came of it.
 pub(super) enum Came {
-    Read { query: String, read: Result<Vec<Read>> },
+    Read {
+        query: String,
+        read: Result<Vec<Read>>,
+    },
     Written(Result<Option<Report>>),
+    ReadMore {
+        query: String,
+        read: Result<Vec<Read>>,
+    },
+    /// The report with the part in, and the part's heading.
+    Added(Result<Option<(Report, String)>>),
 }
 
 /// How the wait for a report ended.
@@ -89,6 +112,8 @@ pub(super) enum Came {
 pub(super) enum Ended {
     Written { topic: String, conversation: i64, report: Report },
     NotWritten { topic: String, why: String },
+    Added { doc: i64, report: Report, heading: String },
+    NotAdded { what: String, why: String },
 }
 
 impl Reports {
@@ -108,6 +133,10 @@ impl Reports {
             (Some(asked), waiting) => {
                 let topic = match asked.topic() {
                     "" => back().unwrap_or_default(),
+                    // "Do more research on the wallets" while "the NPC wallets" waits is the same one, said shorter.
+                    part if waiting.as_ref().is_some_and(|waiting| within(part, &waiting.topic)) => {
+                        waiting.as_ref().map(|waiting| waiting.topic.clone()).unwrap_or_default()
+                    }
                     named => named.to_string(),
                 };
                 // The same one put right keeps what they said of it; one on something else starts afresh.
@@ -134,13 +163,13 @@ impl Reports {
 
     /// Whether one waits with a topic, for the quiet's work.
     pub(super) fn waits(&self) -> bool {
-        self.waiting.as_ref().is_some_and(|waiting| !waiting.topic.is_empty())
+        self.waiting.as_ref().is_some_and(|waiting| !waiting.topic.is_empty()) || self.adding()
     }
 
     /// The quiet's next work on the report that waits: read for it, or once read, write it. None while none waits, or
     /// one waits for them to say what it's on.
     pub(super) fn step(&self) -> Option<Step> {
-        let waiting = self.waiting.as_ref().filter(|waiting| !waiting.topic.is_empty())?;
+        let Some(waiting) = self.waiting.as_ref().filter(|waiting| !waiting.topic.is_empty()) else { return self.adding_step() };
         Some(match &waiting.read {
             None => Step::Read { query: report::query(&waiting.topic, &waiting.also) },
             Some((query, read)) => {
@@ -152,6 +181,10 @@ impl Reports {
     /// Takes in what came of the quiet's work: the pages read wait for the writing, and a report or none ends the wait.
     /// What ended it, once something has.
     pub(super) fn came(&mut self, came: Came) -> Option<Ended> {
+        let came = match came {
+            Came::ReadMore { .. } | Came::Added(_) => return self.added(came),
+            came => came,
+        };
         let waiting = self.waiting.as_mut()?;
         let why = match came {
             Came::Read { query, read: Ok(read) } if read.len() >= report::FEWEST_PAGES => {
@@ -168,6 +201,7 @@ impl Reports {
             }
             Came::Written(Ok(None)) => "The report came back with too little held to its pages to keep.".to_string(),
             Came::Written(Err(e)) => format!("Couldn't write the report: {e:#}"),
+            Came::ReadMore { .. } | Came::Added(_) => return None,
         };
         let waiting = self.waiting.take()?;
         Some(Ended::NotWritten { topic: waiting.topic, why })
@@ -182,9 +216,10 @@ impl Reports {
         self.held.take()
     }
 
-    /// The report told or shown, to ride under the next turns.
-    pub(super) fn ride(&mut self, report: &Report) {
-        self.riding = Some((report::riding(report), RIDES_FOR));
+    /// The report told or shown, to ride under the next turns, and to work on from now.
+    pub(super) fn ride(&mut self, doc: &ReportDoc) {
+        self.riding = Some((report::riding(&doc.report), RIDES_FOR));
+        self.work_on(doc);
     }
 
     /// The note riding under this turn, while one rides.
@@ -197,6 +232,12 @@ impl Reports {
         }
         Some(note)
     }
+}
+
+/// Whether every word `part` names is in `whole`.
+fn within(part: &str, whole: &str) -> bool {
+    let part = report::words(part);
+    !part.is_empty() && part.is_subset(&report::words(whole))
 }
 
 /// Whether two topics name something in common: a report asked for again, put right.
@@ -215,7 +256,7 @@ pub(super) async fn when_quiet(lookups: &Lookups, llama: &Client, mind: &Mind, s
         Step::Read { query } => {
             screen.note(&format!("Reading up for the report: \"{query}\"…"));
             screen.prompt();
-            let read = read(lookups, &query).await;
+            let read = read(lookups, &query, report::MOST_PAGES).await;
             Came::Read { query, read }
         }
         Step::Write { topic, said, query, read } => {
@@ -223,16 +264,27 @@ pub(super) async fn when_quiet(lookups: &Lookups, llama: &Client, mind: &Mind, s
             screen.prompt();
             Came::Written(write(llama, mind, &topic, &said, &read, &query).await)
         }
+        Step::ReadMore { query } => {
+            screen.note(&format!("Reading up to add to the report: \"{query}\"…"));
+            screen.prompt();
+            let read = read(lookups, &query, edit::MOST_PAGES).await;
+            Came::ReadMore { query, read }
+        }
+        Step::Add(adding) => {
+            screen.note("Writing the part to add…");
+            screen.prompt();
+            Came::Added(editing::write(llama, mind, &adding).await)
+        }
     }
 }
 
 /// The pages a report is written from: the web search's top pages for `query`, each opened for its words, or what the
 /// search said of it when it won't open; or, without a web search, Wikipedia's top pages. Only `query` leaves the
 /// computer, and the pages' addresses.
-async fn read(lookups: &Lookups, query: &str) -> Result<Vec<Read>> {
+async fn read(lookups: &Lookups, query: &str, most: usize) -> Result<Vec<Read>> {
     let read = match lookups.web() {
         Some(web) => {
-            let found = web.search_for(query, Sources::General, report::MOST_PAGES).await?;
+            let found = web.search_for(query, Sources::General, most).await?;
             join_all(found.into_iter().map(|page| async move {
                 let text = research::article(lookups, &page.link).await.filter(|text| text.len() >= report::ENOUGH_TEXT);
                 Read { title: page.title, site: page.site, text: text.unwrap_or(page.excerpt), link: page.link }
@@ -273,6 +325,15 @@ pub(super) fn came(parts: Parts<'_>, seen: &mut Seen, came: Came, awake: bool) -
             screen.note(&why);
             (report::not_written(&topic), None)
         }
+        Ended::Added { doc, report, heading } => {
+            store.change_report(doc, &report)?;
+            screen.note(&format!("Added \"{heading}\" to d{doc}."));
+            (edit::added(&heading), Some(doc))
+        }
+        Ended::NotAdded { what, why } => {
+            screen.note(&why);
+            (edit::not_added(&what), None)
+        }
     };
     if awake {
         return tell(parts, seen, &line, doc);
@@ -293,7 +354,7 @@ pub(super) fn tell(parts: Parts<'_>, seen: &mut Seen, line: &str, doc: Option<i6
     }
     if let Some(Kept::Report(doc)) = doc.map(|id| store.kept(id)).transpose()?.flatten() {
         screen.show(card(&doc));
-        seen.reports.ride(&doc.report);
+        seen.reports.ride(&doc);
     }
     Ok(())
 }
@@ -313,7 +374,7 @@ pub(super) fn again(parts: Parts<'_>, seen: &mut Seen, said: &str) -> Result<Opt
     Ok(Some(match (found, &shown) {
         (Some(doc), _) => {
             screen.show(card(doc));
-            seen.reports.ride(&doc.report);
+            seen.reports.ride(doc);
             report::shown_again(&doc.report.title)
         }
         (None, report::Shown::On(topic)) => report::none_on(topic),
@@ -349,5 +410,9 @@ pub(super) fn card(doc: &ReportDoc) -> Card {
     }
 }
 
+mod editing;
 #[cfg(test)]
 mod tests;
+
+use editing::Working;
+pub(super) use editing::{Adding, edited};

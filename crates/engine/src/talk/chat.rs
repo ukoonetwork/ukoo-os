@@ -1206,6 +1206,17 @@ pub(crate) fn lock(db: &Path) -> Result<File> {
     }
 }
 
+/// The lock, tried until `wait` runs out: a process another one starts can hold a lock just let go for a moment.
+pub(crate) fn lock_within(db: &Path, wait: Duration) -> Result<File> {
+    let until = Instant::now() + wait;
+    loop {
+        match lock(db) {
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            taken => return taken,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,6 +1228,20 @@ mod tests {
         assert!(lock(&db).is_err());
         drop(first);
         lock(&db).unwrap();
+        std::fs::remove_file(db.with_extension("sqlite.lock")).unwrap();
+    }
+
+    #[test]
+    fn waits_for_a_lock_let_go_soon_but_not_for_a_running_chat() {
+        let db = std::env::temp_dir().join(format!("ukoo-lock-soon-{}.sqlite", std::process::id()));
+        let first = lock(&db).unwrap();
+        assert!(lock_within(&db, Duration::from_millis(60)).is_err());
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(first);
+        });
+        lock_within(&db, Duration::from_secs(2)).unwrap();
+        letting_go.join().unwrap();
         std::fs::remove_file(db.with_extension("sqlite.lock")).unwrap();
     }
 }
