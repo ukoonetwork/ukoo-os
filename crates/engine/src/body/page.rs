@@ -888,7 +888,16 @@ mod tests {
             ToClient::MemoryLinks { links: Vec::new() },
             ToClient::Conversation { conversation: 0, lines: Vec::new(), facts: Vec::new(), reminders: Vec::new(), docs: Vec::new() },
             ToClient::Recalled { text: String::new(), facts: Vec::new(), conversations: Vec::new(), docs: Vec::new() },
-            ToClient::Setup { parts: Vec::new(), download_bytes: 0, disk_bytes: 0, free_bytes: 0, stops: Vec::new(), ready: false },
+            ToClient::Setup {
+                parts: Vec::new(),
+                download_bytes: 0,
+                disk_bytes: 0,
+                free_bytes: 0,
+                stops: Vec::new(),
+                ready: false,
+                name: None,
+                voice: None,
+            },
             ToClient::Downloading {
                 part: Need::Mind,
                 done_bytes: 0,
@@ -1007,6 +1016,8 @@ mod tests {
             free_bytes: 100,
             stops: Vec::new(),
             ready,
+            name: None,
+            voice: None,
         };
         let downloading = |done_bytes| ToClient::Downloading {
             part: Need::Voice,

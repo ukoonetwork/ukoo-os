@@ -253,6 +253,12 @@ pub enum ToClient {
         free_bytes: u64,
         stops: Vec<String>,
         ready: bool,
+        /// The name a kept memory already calls its person, so setup doesn't ask again; left out for a new one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The voice a kept memory already speaks in, so setup doesn't ask again; left out for a new one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
     },
     /// How setup's download stands, about twice a second while it runs: the part coming down, and all of them.
     Downloading {
@@ -1906,8 +1912,23 @@ mod tests {
                     free_bytes: 87_480_000_000,
                     stops: Vec::new(),
                     ready: false,
+                    name: None,
+                    voice: None,
                 },
                 r#"{"type":"setup","parts":[{"part":"voice","bytes":362651235,"done":true},{"part":"hearing","bytes":717000000,"done":false},{"part":"mind","bytes":2517000000,"done":false},{"part":"memory","bytes":333600000,"done":false}],"download_bytes":3930000000,"disk_bytes":4940000000,"free_bytes":87480000000,"stops":[],"ready":false}"#,
+            ),
+            (
+                ToClient::Setup {
+                    parts: Vec::new(),
+                    download_bytes: 0,
+                    disk_bytes: 0,
+                    free_bytes: 0,
+                    stops: Vec::new(),
+                    ready: false,
+                    name: Some("Amara".into()),
+                    voice: Some("woman".into()),
+                },
+                r#"{"type":"setup","parts":[],"download_bytes":0,"disk_bytes":0,"free_bytes":0,"stops":[],"ready":false,"name":"Amara","voice":"woman"}"#,
             ),
             (
                 ToClient::Downloading {
