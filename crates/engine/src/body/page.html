@@ -1521,8 +1521,8 @@
   <section class="setup" id="setup" aria-label="Setting up Fren" hidden>
     <div class="face" id="setup-face" data-state="asleep" role="img" aria-label="Fren, waking up as it downloads"></div>
     <div class="scr" data-screen="welcome">
-      <h1>Meet Fren</h1>
-      <p class="lead">Free and private AI that lives on this <span data-device>Mac</span>. It downloads once, <span id="set-size">about 4 GB</span>, then works without the internet.</p>
+      <h1 id="set-hello">Meet Fren</h1>
+      <p class="lead" id="set-lead">Free and private AI that lives on this <span data-device>Mac</span>. It downloads once, <span id="set-size">about 4 GB</span>, then works without the internet.</p>
       <div class="acts"><button class="go" id="set-wake" type="button">Wake Fren up</button></div>
       <p class="small">Fren is an AI, not a person. Going ahead says you're 18 or older.<br><button class="link" id="set-details" type="button">What's downloading</button></p>
     </div>
@@ -3232,6 +3232,9 @@
   const MAC = /Mac/.test(navigator.platform);
   const PARTS = { voice: "Fren's voice", hearing: "Fren's hearing", mind: "Fren's mind", memory: "memory search" };
   const SCREENS = ["welcome", "name", "voice", "mic", "listening", "almost"];
+  // A memory kept through an uninstall already has its name and voice, so those screens are skipped.
+  let screens = SCREENS;
+  const next = (screen) => screens[screens.indexOf(screen) + 1];
   const setup = { info: null, now: null, trouble: null, screen: null, back: "welcome", name: "", voice: "robot", told: null, heard: false,
     finished: false, speaking: 0 };
   const sized = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
@@ -3250,7 +3253,7 @@
   function setupShow(screen) {
     setup.screen = screen;
     for (const el of document.querySelectorAll("#setup .scr")) el.hidden = el.dataset.screen !== screen;
-    const at = SCREENS.indexOf(screen === "micoff" ? "listening" : screen);
+    const at = screens.indexOf(screen === "micoff" ? "listening" : screen);
     [...$("set-dots").children].forEach((dot, n) => dot.classList.toggle("on", n === at));
     $("set-dots").hidden = at < 0;
     if (screen === "name") $("set-name").focus();
@@ -3305,8 +3308,19 @@
     if (event.stops.length) {
       $("set-stops").replaceChildren(...event.stops.map((stop) => Object.assign(document.createElement("li"), { textContent: stop })));
       setupShow("stopped");
-    } else if (first) setupShow("welcome");
-    else drawSetup();
+    } else if (first) {
+      welcomeBack(event);
+      setupShow("welcome");
+    } else drawSetup();
+  }
+  function welcomeBack({ name, voice }) {
+    if (name) setup.name = name;
+    if (voice) setup.voice = setup.told = voice;
+    screens = SCREENS.filter((screen) => !(screen === "name" && name) && !(screen === "voice" && voice));
+    $("set-dots").replaceChildren(...screens.map(() => document.createElement("i")));
+    if (!name && !voice) return;
+    $("set-hello").textContent = name ? `Welcome back, ${name}` : "Welcome back";
+    $("set-lead").replaceChildren(`Fren remembers you. It needs its parts again, `, $("set-size"), `, then works without the internet.`);
   }
   // What the microphone hears while setup checks it: the face brightens with it, and silence means the system refuses it.
   function heardSetup(event) {
@@ -3320,7 +3334,7 @@
     $("set-heard").classList.toggle("yes", setup.heard);
     $("set-heard-words").textContent = event.microphone ? `${setup.heard ? "Hearing you" : "Listening"} on ${event.microphone}` : "Listening…";
   }
-  $("set-wake").addEventListener("click", () => { send({ type: "download" }); setupShow("name"); });
+  $("set-wake").addEventListener("click", () => { send({ type: "download" }); setupShow(next("welcome")); });
   $("set-details").addEventListener("click", () => { setup.back = setup.screen; setupShow("details"); });
   $("set-back").addEventListener("click", () => setupShow(setup.back));
   function named() {
@@ -3329,11 +3343,11 @@
       setup.name = name;
       send({ type: "name", name });
     }
-    setupShow("voice");
+    setupShow(next("name"));
   }
   $("set-name-go").addEventListener("click", named);
   $("set-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); named(); } });
-  $("set-name-skip").addEventListener("click", () => setupShow("voice"));
+  $("set-name-skip").addEventListener("click", () => setupShow(next("name")));
   // Picked, a voice is kept, and says hello once it's here.
   const tellVoice = () => { send({ type: "voice", name: setup.voice }); setup.told = setup.voice; };
   for (const button of $("set-voices").children) {
@@ -3347,7 +3361,7 @@
       drawSetup();
     });
   }
-  $("set-voice-go").addEventListener("click", () => { if (setup.told !== setup.voice) tellVoice(); setupShow("mic"); });
+  $("set-voice-go").addEventListener("click", () => { if (setup.told !== setup.voice) tellVoice(); setupShow(next("voice")); });
   $("set-mic-on").addEventListener("click", () => { setup.heard = false; send({ type: "mic", on: true }); setupShow("listening"); });
   $("set-mic-later").addEventListener("click", () => setupShow("almost"));
   function micDone() {

@@ -34,7 +34,12 @@ pub enum Voice {
 impl Voice {
     /// The voice picked with `ukoo voice`, or the robot's.
     pub fn chosen(store: &Store) -> Result<Voice> {
-        Ok(store.setting(SETTING)?.and_then(|name| Voice::named(&name)).unwrap_or_default())
+        Ok(Voice::kept(store)?.unwrap_or_default())
+    }
+
+    /// The voice this memory was given, if it was given one.
+    pub fn kept(store: &Store) -> Result<Option<Voice>> {
+        Ok(store.setting(SETTING)?.and_then(|name| Voice::named(&name)))
     }
 
     /// Keeps `self` as the voice Fren speaks in from now on.

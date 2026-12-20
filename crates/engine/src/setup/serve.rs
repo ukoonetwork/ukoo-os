@@ -59,6 +59,8 @@ pub async fn serve(db: &Path) -> Result<()> {
         stops.push(format!("There isn't room on this computer: free {} more.", plan::size(disk - free)));
     }
     let mut board = Board::new(&found);
+    // A memory kept through an uninstall already has these, so the page skips asking.
+    let (name, voice) = (store.setting(chatty::OWNER_NAME)?, Voice::kept(&store)?.map(|voice| voice.name().to_string()));
     let setup = |board: &Board| ToClient::Setup {
         parts: board.parts(),
         download_bytes: plan.to_download(),
@@ -66,6 +68,8 @@ pub async fn serve(db: &Path) -> Result<()> {
         free_bytes: free,
         stops: stops.clone(),
         ready: board.ready,
+        name: name.clone(),
+        voice: voice.clone(),
     };
     page.send(setup(&board));
 
