@@ -25,6 +25,8 @@ cpal = "0.18.2"
 futures-util = "0.3"
 jiff = "0.2.38"
 libc = "0.2.191"
+# Checks the signed Minds list with the updates' key: the updater's own checker, already in the app.
+minisign-verify = "0.3.0"
 # native-tls: HTTPS for show's lookups, through the Mac's own certificates.
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "native-tls"] }
 # SQLCipher in place of SQLite, so the memory file is encrypted; on macOS it uses Apple's CommonCrypto.

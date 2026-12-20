@@ -219,6 +219,9 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     if let Some(offer) = minds::offer(&crate::ukoo_folder(), &mind.contract.model) {
         screen.to_page(offer);
     }
+    if let Some(page) = screen.page.clone() {
+        tokio::spawn(minds::look_and_offer(page, mind.contract.model.clone()));
+    }
     let voices = audio.voices(store, &screen).await?;
     loading.finish(&screen, store)?;
     let trace = Trace::start(db, std::env::var_os("UKOO_TRACE").is_some());

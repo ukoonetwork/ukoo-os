@@ -5345,6 +5345,7 @@ dependencies = [
  "futures-util",
  "jiff 0.2.38",
  "libc",
+ "minisign-verify",
  "ort",
  "pdfium-render",
  "png",

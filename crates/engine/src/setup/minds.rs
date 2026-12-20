@@ -1,6 +1,6 @@
-//! A newer UFren than the one Fren runs on. Each Ukoo knows the newest Mind it was made for; when an update brings one
-//! that isn't here, Fren keeps thinking with the one it has and offers the new one, fetched only when asked, since it's
-//! gigabytes. Then it's switched to, with the old one kept or deleted.
+//! A newer UFren than the one Fren runs on: the signed Minds list's pick for this computer (setup/list.rs), else the
+//! one this Ukoo was built with. While it isn't here, Fren keeps thinking with the one it has and offers the new one,
+//! fetched only when asked, since it's gigabytes. Then it's switched to, with the old one kept or deleted.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,8 @@ use anyhow::{Result, bail};
 use ukoo_protocol::{MindFile, ToClient};
 
 use super::fetch;
-use super::plan::{DOWNLOADS, NEWEST_MIND, Part};
+use super::list;
+use super::plan::{self, Download, Part};
 use crate::body::page::Page;
 use crate::mind::llama::{MINDS_FOLDER, same, stem};
 
@@ -20,14 +21,47 @@ static FETCHING: AtomicBool = AtomicBool::new(false);
 
 /// The newest Mind's file name, without `.gguf`.
 pub fn newest() -> String {
-    Path::new(NEWEST_MIND.to).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+    file_of(newest_mind(&crate::ukoo_folder()))
 }
 
-/// How a Mind is shown: "UFren 0.3" for ufren-0.3-4b, any other by its file's name.
+fn file_of(mind: &Download) -> String {
+    Path::new(mind.to).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The Mind for this computer: the kept list's pick for its memory, else the one this Ukoo was built with.
+pub fn newest_mind(root: &Path) -> &'static Download {
+    let memory = crate::mind::budget::total_memory();
+    let listed = list::kept(root).and_then(|kept| list::pick(&kept, memory, env!("CARGO_PKG_VERSION")).map(list::download));
+    listed.unwrap_or_else(|| plan::built_in_mind(memory))
+}
+
+/// Looks for the Minds list once a day, unless Settings turned looking for updates off, and keeps it if it passes its
+/// check. Whether it found one.
+pub async fn look(root: &Path) -> bool {
+    if std::env::var("UKOO_LOOK").is_ok_and(|look| look == "off") || !list::stale(root) {
+        return false;
+    }
+    let found = async { list::fetch(&fetch::client()?, root).await };
+    match found.await {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("couldn't look for new Minds: {e:#}");
+            false
+        }
+    }
+}
+
+/// How a Mind is shown: "UFren 0.3 · 4B" for ufren-0.3-4b, any other by its file's name.
 pub fn shown(file: &str) -> String {
-    match stem(file).strip_prefix("ufren-") {
-        Some(rest) => format!("UFren {}", rest.split('-').next().unwrap_or(rest)),
-        None => stem(file),
+    let stem = stem(file);
+    let Some(rest) = stem.strip_prefix("ufren-") else { return stem };
+    let (number, size) = rest.split_once('-').unwrap_or((rest, ""));
+    if !number.split('.').all(|n| n.parse::<u32>().is_ok()) {
+        return stem;
+    }
+    match size {
+        "" => format!("UFren {number}"),
+        size => format!("UFren {number} · {}", size.to_uppercase()),
     }
 }
 
@@ -48,10 +82,10 @@ pub fn here(root: &Path) -> Vec<MindFile> {
 /// Whether anything talking needs is missing. The newest Mind isn't, while an older one can think in its place.
 pub fn talking_missing(root: &Path) -> bool {
     let has_a_mind = !here(root).is_empty();
-    DOWNLOADS
-        .iter()
+    let newest = newest_mind(root);
+    plan::downloads(newest)
         .filter(|d| Part::TALKING.contains(&d.part))
-        .filter(|d| !(has_a_mind && d.to == NEWEST_MIND.to))
+        .filter(|d| !(has_a_mind && d.to == newest.to))
         .any(|d| !root.join(d.to).exists())
 }
 
@@ -68,16 +102,29 @@ pub fn starting(picked: Option<&str>, newest: &str, here: &[String]) -> Option<S
 
 /// A UFren's version as numbers, so 0.10 comes after 0.9.
 fn version(file: &str) -> Vec<u32> {
-    shown(file).trim_start_matches("UFren ").split('.').filter_map(|n| n.parse().ok()).collect()
+    let stem = stem(file);
+    let rest = stem.strip_prefix("ufren-").unwrap_or(&stem);
+    rest.split('-').next().unwrap_or(rest).split('.').filter_map(|n| n.parse().ok()).collect()
 }
 
 /// What the page is offered while the newest Mind isn't here: none once it is.
 pub fn offer(root: &Path, using: &str) -> Option<ToClient> {
-    if root.join(NEWEST_MIND.to).is_file() {
+    let newest = newest_mind(root);
+    if root.join(newest.to).is_file() {
         return None;
     }
-    let file = newest();
-    Some(ToClient::MindNew { name: shown(&file), file, bytes: NEWEST_MIND.bytes, using: stem(using) })
+    let file = file_of(newest);
+    Some(ToClient::MindNew { name: shown(&file), file, bytes: newest.bytes, using: stem(using) })
+}
+
+/// Looks for the Minds list after start, and offers the Mind it picks if it isn't here.
+pub async fn look_and_offer(page: Page, using: String) {
+    let root = crate::ukoo_folder();
+    if look(&root).await
+        && let Some(offer) = offer(&root, &using)
+    {
+        page.send(offer);
+    }
 }
 
 /// Fetches the newest Mind, carrying on from where an earlier try stopped, telling `page` how far it's got; the offer
@@ -86,12 +133,13 @@ pub async fn get(root: PathBuf, page: Page, using: String) {
     if FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let file = newest();
+    let newest = newest_mind(&root);
+    let file = file_of(newest);
     let mut said = 0u8;
     page.send(ToClient::MindDownload { file: file.clone(), percent: 0 });
     let got = match fetch::client() {
         Ok(http) => {
-            fetch::fetch(&http, NEWEST_MIND, &root.join(NEWEST_MIND.to), |done, all| {
+            fetch::fetch(&http, newest, &root.join(newest.to), |done, all| {
                 let percent = (done * 100 / all.max(1)).min(99) as u8;
                 if percent != said {
                     said = percent;
@@ -138,8 +186,11 @@ mod tests {
 
     #[test]
     fn a_mind_is_shown_by_its_ufren_version() {
-        assert_eq!(shown("ufren-0.3-4b"), "UFren 0.3");
-        assert_eq!(shown("ufren:0.4-4b"), "UFren 0.4");
+        assert_eq!(shown("ufren-0.3-4b"), "UFren 0.3 · 4B");
+        assert_eq!(shown("ufren-0.3-1.7b"), "UFren 0.3 · 1.7B");
+        assert_eq!(shown("ufren:0.4-4b"), "UFren 0.4 · 4B");
+        assert_eq!(shown("ufren-0.5"), "UFren 0.5");
+        assert_eq!(shown("ufren-1.7b-v11a"), "ufren-1.7b-v11a");
         assert_eq!(shown("qwen3-14b"), "qwen3-14b");
     }
 
@@ -161,16 +212,17 @@ mod tests {
         let minds = root.join(MINDS_FOLDER);
         std::fs::create_dir_all(&minds).unwrap();
         std::fs::write(minds.join("ufren-0.1-4b.gguf"), b"old").unwrap();
+        let (newest, file) = (newest_mind(&root), file_of(newest_mind(&root)));
         let offered = offer(&root, "ufren:0.1-4b");
         assert_eq!(
             offered,
-            Some(ToClient::MindNew { name: shown(&newest()), file: newest(), bytes: NEWEST_MIND.bytes, using: "ufren-0.1-4b".into() })
+            Some(ToClient::MindNew { name: shown(&file), file: file.clone(), bytes: newest.bytes, using: "ufren-0.1-4b".into() })
         );
         assert!(delete(&root, "ufren-0.1-4b", "ufren:0.1-4b").is_err());
-        std::fs::write(root.join(NEWEST_MIND.to), b"new").unwrap();
+        std::fs::write(root.join(newest.to), b"new").unwrap();
         assert_eq!(offer(&root, "ufren:0.1-4b"), None);
-        assert_eq!(here(&root).iter().map(|mind| mind.file.as_str()).collect::<Vec<_>>(), ["ufren-0.1-4b", newest().as_str()]);
-        delete(&root, "ufren-0.1-4b", &newest()).unwrap();
+        assert_eq!(here(&root).iter().map(|mind| mind.file.as_str()).collect::<Vec<_>>(), ["ufren-0.1-4b", file.as_str()]);
+        delete(&root, "ufren-0.1-4b", &file).unwrap();
         assert_eq!(here(&root).len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }

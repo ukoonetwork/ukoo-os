@@ -5,6 +5,8 @@
 //! libraries in Contents/Frameworks. Signed ad hoc; needs the Tauri CLI (`cargo tauri`).
 //!
 //! `cargo xtask release <tag>`: a draft on the releases page that release builds of Ukoo update from (release.rs).
+//!
+//! `cargo xtask minds`: signs minds.json and puts it on the `minds` release, where every Ukoo looks for new Minds.
 
 mod release;
 
@@ -174,7 +176,8 @@ fn main() -> ExitCode {
         }),
         "pack" => pack(),
         "release" => release::release(env::args().nth(2)),
-        _ => Err("cargo xtask fetch | pack | release <tag>".into()),
+        "minds" => release::minds(),
+        _ => Err("cargo xtask fetch | pack | release <tag> | minds".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
