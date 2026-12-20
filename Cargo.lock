@@ -5311,6 +5311,8 @@ dependencies = [
  "futures-util",
  "jiff 0.2.38",
  "libc",
+ "reqwest 0.13.5",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

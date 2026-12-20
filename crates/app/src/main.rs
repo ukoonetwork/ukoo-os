@@ -8,6 +8,7 @@
 //! keeps everything in `<folder>/.ukoo`, so a second Ukoo starts as a new person's would:
 //! `open -n -a Ukoo --args --home ~/ukoo-fresh`. Any other arguments go to `ukoo serve`, such as `--db <a copy of a memory>`.
 
+mod account;
 mod client;
 mod engine;
 mod home;
@@ -122,7 +123,11 @@ fn main() {
             update::set_update_auto,
             update::check_update,
             update::install_update,
-            update::set_update_daily
+            update::set_update_daily,
+            account::account,
+            account::send_code,
+            account::check_code,
+            account::sign_out
         ])
         .setup(move |app| {
             if update::put_in_waiting(app.handle()) {
@@ -131,6 +136,10 @@ fn main() {
             let (menu, items) = tray(app.handle())?;
             let open_item = items.open.clone();
             tauri::async_runtime::spawn(update::watch(app.handle().clone(), menu));
+            // Builds on this Mac stay out of the counts unless pointed at a server to try.
+            if !cfg!(debug_assertions) || std::env::var_os("UKOO_ACCOUNTS").is_some() {
+                tauri::async_runtime::spawn(account::beats(app.handle().clone()));
+            }
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
             let woken = app.handle().clone();
@@ -150,6 +159,7 @@ fn main() {
         })
         .manage(shell)
         .manage(update::Updates::default())
+        .manage(account::Account::default())
         .on_window_event(|window, event| match event {
             // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back. Once Ukoo is uninstalled it
             // quits, and the app goes after it.
