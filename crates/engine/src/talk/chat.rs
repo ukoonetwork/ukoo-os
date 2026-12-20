@@ -284,7 +284,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
     if let Some(muted) = muted {
         screen.note(match muted {
             Muted::All => "Muted: Unmute in the window or the menu bar lets it hear and speak again.",
-            Muted::Mic => "Microphone off: Talk, or Microphone On in Quick controls or the menu bar, turns it on.",
+            Muted::Mic => "Microphone off: Talk, or Microphone On in Settings or the menu bar, turns it on.",
         });
     } else if let Some(ears) = &ears {
         let name = if ears.hears_its_name.load(Ordering::SeqCst) { format!("say \"{}\", ", contract::CALL) } else { String::new() };
