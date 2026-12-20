@@ -104,9 +104,9 @@ pub(super) async fn write(llama: &Client, mind: &Mind, adding: &Adding) -> Resul
     Ok(edit::with_part(&adding.report, &written.text, read, &adding.query, adding.into))
 }
 
-/// What their words change in the report being worked on, and the note that goes under them; none when they change
-/// nothing. A part to add waits for the pause; one to take out, an undo or a close happens now, and the report is shown
-/// as it is after.
+/// What their words change in the report being worked on, and what Fren says to them; none when they change nothing.
+/// A part to add waits for the pause; one to take out, an undo or a close happens now, and the report is shown as it is
+/// after.
 pub(in crate::talk) fn edited(parts: Parts<'_>, seen: &mut Seen, said: &str, conversation: i64) -> Result<Option<String>> {
     let Parts { store, screen, .. } = parts;
     let Some(asked) = edit::asked(said) else { return Ok(None) };
@@ -114,7 +114,6 @@ pub(in crate::talk) fn edited(parts: Parts<'_>, seen: &mut Seen, said: &str, con
         // "Undo" and "close" with nothing open are about something else.
         return Ok(matches!(asked, Edit::That | Edit::On(_) | Edit::Remove(_)).then(|| edit::NO_DOC.to_string()));
     };
-    let title = working.report.title.clone();
     let shown = match asked {
         Edit::That => {
             let lines: Vec<(bool, String)> =
@@ -123,31 +122,31 @@ pub(in crate::talk) fn edited(parts: Parts<'_>, seen: &mut Seen, said: &str, con
             let query = report::query(&working.topic, std::slice::from_ref(&that.0));
             let what = that.0.clone();
             working.adding = Some(adding(working, what.clone(), Some(that), None, query));
-            return Ok(Some(edit::adding(&title, &what)));
+            return Ok(Some(edit::ADDING_THAT.to_string()));
         }
         Edit::On(what) => {
             let into = edit::part_on(&working.report, &what);
             let query = report::query(&format!("{} {what}", working.topic), &[]);
             working.adding = Some(adding(working, what.clone(), None, into, query));
-            return Ok(Some(edit::adding(&title, &what)));
+            return Ok(Some(edit::adding(&what)));
         }
         Edit::Remove(what) => {
             let headings: Vec<String> = working.report.sections.iter().map(|section| section.heading.clone()).collect();
-            let Some(at) = edit::part_on(&working.report, &what) else { return Ok(Some(edit::no_part(&title, &what, &headings))) };
-            let Some(next) = edit::without(&working.report, at) else { return Ok(Some(edit::only_part(&title))) };
+            let Some(at) = edit::part_on(&working.report, &what) else { return Ok(Some(edit::no_part(&what, &headings))) };
+            let Some(next) = edit::without(&working.report, at) else { return Ok(Some(edit::ONLY_PART.to_string())) };
             store.change_report(working.doc, &next)?;
             working.changed = true;
-            edit::removed(&title, &headings[at])
+            edit::removed(&headings[at])
         }
         Edit::Undo if !working.changed => return Ok(None),
         Edit::Undo => match store.undo_report(working.doc)? {
-            Some(_) => edit::undone(&title),
+            Some(_) => edit::UNDONE.to_string(),
             None => edit::NOTHING_TO_UNDO.to_string(),
         },
         Edit::Close => {
             seen.reports.working = None;
             screen.note("The report is closed: nothing more goes into it.");
-            return Ok(Some(edit::closed(&title)));
+            return Ok(Some(edit::CLOSED.to_string()));
         }
     };
     let doc = working.doc;

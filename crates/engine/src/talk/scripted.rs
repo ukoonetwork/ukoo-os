@@ -541,13 +541,8 @@ async fn the_report_being_worked_on_is_added_to_cut_undone_and_closed() {
     use ukoo_core::report::edit;
     let replies = [
         r#"{"say": "Workers fan their wings to cool it.", "do": []}"#,
-        r#"{"say": "Okay: I'll add that to the report.", "do": []}"#,
         r#"{"heading": "Keeping cool", "lead": "", "points": [
             {"text": "Workers fan their wings and spread water to cool the hive.", "source": 1}]}"#,
-        r#"{"say": "Done, the hive part is out.", "do": []}"#,
-        r#"{"say": "It's back as it was.", "do": []}"#,
-        r#"{"say": "Closed.", "do": []}"#,
-        r#"{"say": "No report is open.", "do": []}"#,
     ];
     let mut room = Room::new("editing", Abilities::default(), &replies).await;
     room.says("How does a hive stay cool?").await;
@@ -555,8 +550,10 @@ async fn the_report_being_worked_on_is_added_to_cut_undone_and_closed() {
     let id = room.store.keep_report(talk, "how bees make honey", &bees_report(), 100).unwrap();
     docs::open(&room.store, &room.screen, &mut room.seen, id).unwrap();
 
+    let said = |room: &Room| room.kept().last().unwrap().1.clone();
     room.says("Add that to the doc.").await;
-    assert!(room.asked()[1].contains(&edit::adding("How Bees Make Honey", "How does a hive stay cool?")), "{}", room.asked()[1]);
+    assert_eq!(said(&room), edit::ADDING_THAT);
+    assert_eq!(room.asked().len(), 1, "the engine says it, not the Mind");
     let Some(Step::ReadMore { query }) = room.seen.reports.step() else { panic!("it reads first, in a pause") };
     assert!(query.starts_with("how bees make honey") && query.contains("cool"), "{query}");
     let read = vec![Read {
@@ -579,15 +576,16 @@ async fn the_report_being_worked_on_is_added_to_cut_undone_and_closed() {
     assert_eq!(room.kept().last(), Some(&(Speaker::Ukoo, edit::added("Keeping cool"))), "said, and kept with the talk");
 
     room.says("Take out the part about the hive.").await;
-    assert!(room.asked()[3].contains(&edit::removed("How Bees Make Honey", "The hive")), "{}", room.asked()[3]);
+    assert_eq!(said(&room), edit::removed("The hive"));
     assert_eq!(sections(&room), ["Nectar", "Keeping cool"]);
     room.says("Undo that.").await;
-    assert!(room.asked()[4].contains(&edit::undone("How Bees Make Honey")), "{}", room.asked()[4]);
+    assert_eq!(said(&room), edit::UNDONE);
     assert_eq!(sections(&room), ["Nectar", "The hive", "Keeping cool"]);
     room.says("Close the doc.").await;
-    assert!(room.asked()[5].contains(&edit::closed("How Bees Make Honey")), "{}", room.asked()[5]);
+    assert_eq!(said(&room), edit::CLOSED);
     room.says("Add that to the doc.").await;
-    assert!(room.asked()[6].contains(edit::NO_DOC), "{}", room.asked()[6]);
+    assert_eq!(said(&room), edit::NO_DOC);
+    assert_eq!(room.asked().len(), 2, "the Mind wrote the part and said nothing of the changes");
     assert_eq!(room.seen.reports.step(), None, "nothing waits");
 }
 

@@ -133,14 +133,11 @@ pub(super) async fn under_their_words(parts: Parts<'_>, seen: &mut Seen, words: 
     });
     // Asked for a report, or adding to one that waits, Fren says it's on it, and the engine reads up and writes it when
     // the talk pauses: left to the small Mind, it said "Got it. I'll create a DIY report" and nothing came. Asked to
-    // see one again, it's shown. Asked to change the one being worked on, it's changed.
+    // see one again, it's shown.
     let reported = if free && smaller.is_none() {
-        match report::edited(parts, seen, said, conversation)? {
+        match seen.reports.heard(said, conversation, || pointed_back(store, conversation).ok().flatten()) {
             Some(note) => Some(note),
-            None => match seen.reports.heard(said, conversation, || pointed_back(store, conversation).ok().flatten()) {
-                Some(note) => Some(note),
-                None => report::again(parts, seen, said)?,
-            },
+            None => report::again(parts, seen, said)?,
         }
     } else {
         None
