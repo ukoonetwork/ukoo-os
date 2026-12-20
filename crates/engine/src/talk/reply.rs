@@ -14,12 +14,12 @@ use ukoo_core::guarded;
 use ukoo_core::layout;
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    JUMPED_IN_WITHIN, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
-    own_name, quiet_after, said_in, sentences,
+    JUMPED_IN_WITHIN, NoCopy, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
+    own_name, quiet_after, said_in, sentences, unanswered,
 };
 use ukoo_core::notice;
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
-use ukoo_core::research::promises_news;
+use ukoo_core::research::{Raised, promises_news};
 use ukoo_core::skills::{Skill, Switch, moves, promised_show, unasked_show};
 use ukoo_core::spelling;
 use ukoo_core::steps::{self, Gist, NoGoneTimes, ON_SCREEN};
@@ -301,7 +301,8 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         chatty,
         in_company: by.is_some() || !private,
     };
-    let Under { recall, mut notes, follows, offered, looked_up, found, planned, smaller } = under_their_words(parts, seen, words).await?;
+    let Under { recall, mut notes, follows, offered, looked_up, found, planned, smaller, carried } =
+        under_their_words(parts, seen, words).await?;
     if let (Some(spoken), Some(found)) = (spoken, &found) {
         put_right(store, screen, turn, spoken, found)?;
     }
@@ -342,11 +343,37 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     screen.ukoo();
     seen.flourishes.reply();
     let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
-    let Some((mut reply, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+    // A note carried from an earlier turn, and their lines it never answered, aren't for reading out.
+    let given: Vec<String> = carried.iter().cloned().chain(unanswered(&messages)).collect();
+    let mut copying = NoCopy::new(&given);
+    let Some((mut reply, mut played)) =
+        speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+    else {
         seen.unsaid = looked_up;
         return talked_over(parts, seen, conversation, kept, &[]);
     };
     screen.end_reply();
+    // Everything it wrote was read out of what it was given: asked again without the note it read from.
+    if copying.dropped && reply.say.trim().is_empty() && reply.actions.is_empty() {
+        screen.note("It was only going to read out what it was given: asked again.");
+        caught.push("copy".into());
+        let rest: Vec<String> = notes.iter().filter(|note| Some(*note) != carried.as_ref()).cloned().collect();
+        messages.pop();
+        messages.push(Message::user(contract::message(&tagged, remembered, (!rest.is_empty()).then(|| rest.join("\n")).as_deref())));
+        screen.ukoo();
+        (asking, repeating, copying) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)), NoCopy::new(&given));
+        let Some((again, again_played)) =
+            speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+        else {
+            seen.unsaid = looked_up;
+            return talked_over(parts, seen, conversation, kept, &[]);
+        };
+        screen.end_reply();
+        if copying.dropped && again.say.trim().is_empty() {
+            screen.note("It had only what it was given to read out: it said nothing.");
+        }
+        (reply, played) = (again, again_played);
+    }
     // A laugh or a sigh that didn't play is taken out of what the Mind sees next, so it isn't copied.
     let unplayed = played.is_none() && flourish::words(&reply.say).trim() != reply.say.trim();
     as_spoken(&mut reply, &asking, &repeating, played, screen);
@@ -360,7 +387,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         messages.push(Message::user(contract::message(&tagged, remembered, Some(&noted))));
         screen.ukoo();
         let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
-        let Some((again, played)) = speak(parts, &messages, said, start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+        let mut copying = NoCopy::new(&given);
+        let Some((again, played)) =
+            speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+        else {
             seen.unsaid = looked_up;
             return talked_over(parts, seen, conversation, kept, &[]);
         };
@@ -432,17 +462,40 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if let Some(note) = looked_up.as_deref().filter(|_| promises_a_lookup(&reply.say)) {
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
         let again = contract::after_looking_up(&lookup::looked_already(note));
+        let (before, top) = (reply.say.trim().to_string(), seen.reading.as_ref().and_then(Raised::found).and_then(lookup::top_find));
         if !answer_again(parts, seen, &mut messages, &mut reply, again, (guarded, start), lookup::keeps).await? {
             seen.unsaid = Some(note.to_string());
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
+        top_find_if_unanswered(parts, &mut reply, &before, top);
     }
 
     // Chose to look something up: the engine looks, and the Mind answers again from what was found.
-    let subject = reply.actions.iter().find_map(|skill| match skill {
+    let mut subject = reply.actions.iter().find_map(|skill| match skill {
         Skill::Lookup { query } => Some(query.clone()),
         _ => None,
     });
+    // Asked outright to check something, a Mind that didn't look answers from nothing: the 1.7B looked in 1 of 6.
+    let mut looked_for_it = false;
+    if subject.is_none()
+        && looked_up.is_none()
+        && lookup::asks_to_look(said)
+        && let Some(topic) = lookup::their_topic(said)
+    {
+        screen.note(&format!("It didn't look it up: looked up what they asked, \"{topic}\"."));
+        reply.actions.push(Skill::Lookup { query: topic.clone() });
+        subject = Some(topic);
+        looked_for_it = true;
+    }
+    if let Some(topic) = subject.as_deref().and_then(|chose| lookup::their_topic_instead(chose, said)) {
+        screen.note(&format!("Looked up what they asked, \"{topic}\", not \"{}\".", subject.unwrap_or_default()));
+        for skill in &mut reply.actions {
+            if let Skill::Lookup { query } = skill {
+                query.clone_from(&topic);
+            }
+        }
+        subject = Some(topic);
+    }
     // With unasked lookups off, the Mind's own choice to look something up goes out only when they asked for one, and a
     // promise to look is taken back.
     let may = looking::unasked(store).unwrap_or(false) || lookup::asks_to_look(said);
@@ -486,8 +539,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
             Some(asked) => look_up(store, lookups, screen, asked, conversation).await?,
             None => Looked::not(lookup::kept_home(&subject)),
         };
-        let found = answer_note(&reply.say, &fetched);
+        // Its reply answered from nothing, so what was found is the answer, not an addition it may leave out.
+        let found = if looked_for_it { Some(fetched.note.clone()) } else { answer_note(&reply.say, &fetched) };
         let note = fetched.note.clone();
+        let top = fetched.riding.as_ref().and_then(Raised::found).and_then(lookup::top_find);
         if let Some(riding) = fetched.riding {
             if let (Some(spoken), Some(found)) = (spoken, riding.found()) {
                 put_right(store, screen, turn, spoken, found)?;
@@ -497,10 +552,12 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         match found {
             Some(found) => {
                 let found = contract::after_looking_up(&found);
+                let before = reply.say.trim().to_string();
                 if !answer_again(parts, seen, &mut messages, &mut reply, found, (guarded, start), lookup::keeps).await? {
                     seen.unsaid = Some(note);
                     return talked_over(parts, seen, conversation, kept, &reply.actions);
                 }
+                top_find_if_unanswered(parts, &mut reply, &before, top);
             }
             None => screen.note("It had answered already, and the lookup found nothing to add."),
         }
@@ -713,8 +770,7 @@ async fn speak(
     messages: &[Message],
     theirs: &str,
     start: Instant,
-    asking: &mut NoSecondQuestion,
-    repeating: &mut NoRepeat,
+    (asking, repeating, copying): (&mut NoSecondQuestion, &mut NoRepeat, &mut NoCopy),
     flourishes: &mut Flourishes,
 ) -> Result<Option<(Reply, Option<Flourish>)>> {
     let Parts { llama, mind, mouth, screen, .. } = parts;
@@ -741,7 +797,13 @@ async fn speak(
             plays
         });
         let words = name.as_mut().map_or(words.clone(), |name| name.push(&words));
-        deliver(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&words))))), screen, mouth, &mut spoken, gist.as_mut());
+        deliver(
+            &repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&copying.push(&words)))))),
+            screen,
+            mouth,
+            &mut spoken,
+            gist.as_mut(),
+        );
     });
     // Talked over mid-reply, the Mind stops writing: dropping the stream ends the request.
     let mut reply = match mouth {
@@ -757,7 +819,8 @@ async fn speak(
     };
     let last = directions.finish();
     let last = name.as_mut().map_or(last.clone(), |name| name.push(&last) + &name.finish().unwrap_or_default());
-    let mut rest = repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&last)))));
+    let mut rest = repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&copying.push(&last))))));
+    rest.push_str(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&copying.finish().unwrap_or_default()))))));
     rest.push_str(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.finish().unwrap_or_default())))));
     rest.push_str(&repeating.push(&gone.push(&numbers.push(&asking.finish().unwrap_or_default()))));
     rest.push_str(&repeating.push(&gone.push(&numbers.finish().unwrap_or_default())));
@@ -795,7 +858,7 @@ async fn speak(
     }
     // Memory and the history keep what was said, so a made-up number, a time gone or their words said back isn't seen and
     // copied.
-    if numbers.changed || echo.dropped || !gone.left_out.is_empty() {
+    if numbers.changed || echo.dropped || copying.dropped || !gone.left_out.is_empty() {
         reply.say = if not_given { instead.to_string() } else { repeating.said.trim().to_string() };
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
     }
@@ -881,10 +944,33 @@ async fn answer_again(
     let mut asking = NoSecondQuestion::new(guarded);
     let mut repeating = NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat());
     // The reply's first part already answered their words, so this part isn't checked for them.
-    let Some((mut answer, played)) = speak(parts, messages, "", start, &mut asking, &mut repeating, &mut seen.flourishes).await? else {
+    let Some((mut answer, mut played)) =
+        speak(parts, messages, "", start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
+    else {
         return Ok(false);
     };
     screen.end_reply();
+    // It only said its last line again, or promised to look once more: with nothing else of Fren's before it, the small
+    // Minds copied "Let me look that up." instead of answering. Asked once more with what was found under their words,
+    // and its last line out of sight.
+    let only_again = (repeating.dropped && repeating.said.trim().is_empty()) || promises_a_lookup(&answer.say);
+    if only_again && !answer.actions.iter().any(&keeps) {
+        screen.note("It didn't answer from what was found: asked with it under their words.");
+        if let Some((found, asked)) = under_their_words_again(messages) {
+            messages.truncate(messages.len() - 3);
+            messages.push(Message::user(format!("{asked}\n{found}")));
+            screen.ukoo();
+            (asking, repeating) =
+                (NoSecondQuestion::new(guarded), NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat()));
+            let Some((again, again_played)) =
+                speak(parts, messages, "", start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
+            else {
+                return Ok(false);
+            };
+            screen.end_reply();
+            (answer, played) = (again, again_played);
+        }
+    }
     as_spoken(&mut answer, &asking, &repeating, played, screen);
     reply.say = format!("{} {}", reply.say.trim(), answer.say.trim()).trim().to_string();
     reply.actions.extend(answer.actions.into_iter().filter(|skill| keeps(skill)));
@@ -892,6 +978,28 @@ async fn answer_again(
     reply.done = answer.done;
     reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
     Ok(true)
+}
+
+/// Still no answer after a lookup and the retry, only a promise or nothing: the small Minds kept promising to look on a
+/// talk's first line. Fren says the top find itself, so asking to check something always brings something back.
+fn top_find_if_unanswered(parts: Parts<'_>, reply: &mut Reply, before: &str, top: Option<String>) {
+    let added = reply.say.trim().strip_prefix(before).unwrap_or(&reply.say).trim();
+    if let Some(top) = top.filter(|_| added.is_empty() || promises_a_lookup(added)) {
+        parts.screen.note("It didn't answer from what was found: Fren said the top find.");
+        say_after(parts, &top);
+        reply.say = format!("{} {top}", reply.say.trim());
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+    }
+}
+
+/// The note just added after Fren's last line, and the line of theirs before that line, when the messages end so.
+fn under_their_words_again(messages: &[Message]) -> Option<(String, String)> {
+    match messages {
+        [.., asked, said, found] if asked.role == "user" && said.role == "assistant" && found.role == "user" => {
+            Some((found.content.clone(), asked.content.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// Said it would, and didn't: asked once more, so what it said happens, or it says it won't. Saying it's stopping is
@@ -990,11 +1098,11 @@ pub(super) fn say_after(parts: Parts<'_>, text: &str) {
 fn as_spoken(reply: &mut Reply, asking: &NoSecondQuestion, repeating: &NoRepeat, played: Option<Flourish>, screen: &Screen) {
     reply.say = flourish::kept(&reply.say, played);
     if asking.dropped || repeating.dropped {
-        reply.say = repeating.said.trim().to_string();
         if std::env::var_os("UKOO_TRACE").is_some() {
             let what = if repeating.dropped { "a sentence said before" } else { "a closing question, after one last time" };
-            screen.note(&format!("trace: left off {what}"));
+            screen.note(&format!("trace: left off {what}, of \"{}\"", reply.say.trim()));
         }
+        reply.say = repeating.said.trim().to_string();
     }
 }
 
@@ -1091,4 +1199,22 @@ pub(super) fn read_ahead(parts: Parts<'_>, seen: &Seen, now: &Zoned) -> Result<(
     let llama = llama.clone();
     tokio::spawn(async move { llama.chat(&model, &messages, &opts, |_| {}).await.ok() });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_found_goes_under_the_line_it_answers() {
+        let messages = [
+            Message::system("prompt".into()),
+            Message::user("check what's happening in big tech".into()),
+            Message::assistant(r#"{"say":"Let me look that up.","do":[]}"#.into()),
+            Message::user("(You just looked it up…)".into()),
+        ];
+        let (found, asked) = under_their_words_again(&messages).unwrap();
+        assert_eq!((found.as_str(), asked.as_str()), ("(You just looked it up…)", "check what's happening in big tech"));
+        assert!(under_their_words_again(&messages[..3]).is_none());
+    }
 }

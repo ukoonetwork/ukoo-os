@@ -32,7 +32,14 @@ pub struct Client {
     /// In live evals, what keeps them from filling the Mac (`guard`).
     #[cfg(test)]
     guard: Option<Arc<super::guard::Guard>>,
+    /// In the example writer, every request sent and the text that came back.
+    #[cfg(test)]
+    recorded: Option<Recorded>,
 }
+
+/// Every request a recording client sent, with the text that came back.
+#[cfg(test)]
+pub type Recorded = Arc<std::sync::Mutex<Vec<(Vec<Message>, String)>>>;
 
 /// A Mind for tests: it writes the replies given, in order, and keeps every request it was sent.
 #[cfg(test)]
@@ -71,6 +78,8 @@ impl Client {
             script: None,
             #[cfg(test)]
             guard: None,
+            #[cfg(test)]
+            recorded: None,
         })
     }
 
@@ -81,6 +90,14 @@ impl Client {
         let mut client = Client::new(&crate::ukoo_folder()).unwrap();
         client.guard = Some(Arc::default());
         client
+    }
+
+    /// This client, keeping every request it sends and what came back.
+    #[cfg(test)]
+    pub fn recording(mut self) -> (Client, Recorded) {
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.recorded = Some(recorded.clone());
+        (self, recorded)
     }
 
     /// A client that never starts a server: chat writes `replies` in order, and embeddings are all one vector.
@@ -212,6 +229,10 @@ impl Client {
             guard.before(self, model).await;
         }
         let generated = self.stream(model, messages, opts, &mut on_text).await;
+        #[cfg(test)]
+        if let (Some(recorded), Ok(generated)) = (&self.recorded, &generated) {
+            recorded.lock().unwrap().push((messages.to_vec(), generated.text.clone()));
+        }
         if opts.unload_after {
             self.unload(model).await?;
         }

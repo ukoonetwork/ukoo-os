@@ -3,13 +3,15 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::text::cut;
 
 /// The most of a web page the Mind reads: three pages come to about what a Wikipedia opening and three news stories did.
 pub const WEB_CHARS: usize = 400;
 
 /// The opening of a Wikipedia page.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub title: String,
     pub intro: String,
@@ -17,7 +19,7 @@ pub struct Page {
 }
 
 /// A page the web search found, with what it says about what was looked up.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WebPage {
     pub title: String,
     /// The site it's on, as people say it: "example.org".
@@ -29,7 +31,7 @@ pub struct WebPage {
 }
 
 /// What a lookup found: the opening of the best Wikipedia page, or the top pages on the web.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub page: Option<Page>,
     pub web: Vec<WebPage>,
@@ -228,6 +230,19 @@ pub fn did_you_know(query: &str, found: &Found) -> String {
     )
 }
 
+/// What Fren says of a lookup when the Mind won't answer from it: the top page found and where it's from, its title
+/// without the site's name after it.
+pub fn top_find(found: &Found) -> Option<String> {
+    if let Some(page) = found.web.first() {
+        let title =
+            page.title.rsplit_once(['|', '-']).filter(|(_, site)| site.trim().len() <= 30).map_or(page.title.as_str(), |(title, _)| title);
+        return Some(format!("The top thing I found, on {}: \"{}\".", page.site, title.trim()));
+    }
+    let page = found.page.as_ref()?;
+    let first = page.intro.split_inclusive(". ").next().unwrap_or(&page.intro).trim();
+    (!first.is_empty()).then(|| format!("Wikipedia says: {first}"))
+}
+
 // Enough of the page for a full answer, in about as much of the Mind's 4,096 tokens as a lookup's note.
 const READ_ON_CHARS: usize = 1_800;
 
@@ -254,6 +269,32 @@ pub fn read_on_failed(topic: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_top_find_names_its_page_and_site() {
+        let page = |title: &str| WebPage {
+            title: title.into(),
+            site: "marketwatch.com".into(),
+            day: String::new(),
+            excerpt: String::new(),
+            link: "https://marketwatch.com/a".into(),
+        };
+        let found = Found { page: None, web: vec![page("Tech Down as AI Wobbles Continue - Tech Roundup - MarketWatch")] };
+        assert_eq!(
+            top_find(&found).as_deref(),
+            Some("The top thing I found, on marketwatch.com: \"Tech Down as AI Wobbles Continue - Tech Roundup\".")
+        );
+        let wiki = Found {
+            page: Some(Page {
+                title: "Kenya".into(),
+                intro: "Kenya is a country in East Africa. Its capital is Nairobi.".into(),
+                link: String::new(),
+            }),
+            web: Vec::new(),
+        };
+        assert_eq!(top_find(&wiki).as_deref(), Some("Wikipedia says: Kenya is a country in East Africa."));
+        assert_eq!(top_find(&Found::default()), None);
+    }
+
     use super::*;
 
     fn found() -> Found {

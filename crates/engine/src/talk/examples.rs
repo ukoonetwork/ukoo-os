@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ukoo_core::Message;
 use ukoo_core::contract::{Abilities, Body, Contract, Prompt, REPLY_IN, message};
+use ukoo_core::lookup::Found;
 use ukoo_core::skills::Skill;
 
 use crate::body::guardian::{self, Claim};
@@ -21,6 +22,7 @@ use crate::memory::store::Store;
 use crate::mind::llama::Client;
 use crate::mind::{Mind, chose};
 use crate::talk::chat::{Parts, Said, Seen};
+use crate::talk::lookup_pages;
 use crate::talk::reply::take_turn;
 use crate::talk::screen::Screen;
 use crate::talk::trace::Trace;
@@ -321,6 +323,227 @@ async fn writes_examples() {
         }
     }
     println!("kept {kept}, dropped {dropped:?}, in {:.0} s", started.elapsed().as_secs_f64());
+}
+
+/// Which part of the lookup examples the `n`th is, of each 20: 8 asked as a talk's first line, 5 later in a talk, 2 with
+/// pages that don't answer it, and 5 with the line after the answer, which the found note rides under.
+fn lookup_part(n: usize) -> &'static str {
+    match n % 20 {
+        0..8 => "lookup-first",
+        8..13 => "lookup-later",
+        13..15 => "lookup-thin",
+        _ => "lookup-after",
+    }
+}
+
+const SMALL_TALK: [&str; 6] = [
+    "hey fren",
+    "not much, just got home from work",
+    "I'm making some tea",
+    "it's been a long day",
+    "the kids are finally asleep",
+    "I was thinking about the weekend",
+];
+const AFTER: [&str; 7] =
+    ["hi fren", "thanks", "cool, thanks fren", "ok", "anyway, I'm making dinner now", "what should I cook tonight?", "hey"];
+// Words that say the pages didn't answer it.
+const NOT_ANSWERED: &[&str] =
+    &["didn't", "did not", "doesn't", "does not", "don't", "nothing", "not about", "no word", "couldn't", "isn't", "wasn't"];
+
+/// One lookup situation: the saved ask, the pages the lookup finds, the talk before it and the line after.
+struct LookupTurn<'a> {
+    id: String,
+    part: &'static str,
+    saved: &'a lookup_pages::Saved,
+    found: Found,
+    before: Vec<&'static str>,
+    after: Option<&'static str>,
+}
+
+/// Why the teacher's reply in this turn isn't worth learning from, or none.
+fn lookup_fault(mind: &Mind, turn: &LookupTurn, said: &str, reply: &ukoo_core::skills::Reply) -> Option<String> {
+    let say = reply.say.trim();
+    if say.is_empty() {
+        return Some("said nothing".into());
+    }
+    if let Some(skill) = reply.actions.first() {
+        return Some(format!("chose a skill: {skill}"));
+    }
+    // Said aloud, a bare "(nasa.gov)" or the note's own words teach nothing a person says.
+    if say.contains(".com)") || say.contains(".org)") || say.contains(".gov)") || say.to_lowercase().contains("specific detail") {
+        return Some("reads like the note".into());
+    }
+    if guardian::unkept(say, &reply.actions, &mind.contract.places(), &[Claim::LookingUp]).is_some() {
+        return Some("promised to look again".into());
+    }
+    if lookup_pages::reads_out(say, &lookup_pages::pages(&turn.found)) {
+        return Some("read the page out".into());
+    }
+    if let Some(fault) = talk_fault("talk-plain", said, say) {
+        return Some(fault.into());
+    }
+    if repeats(say) || no_live_access(say) || wrong_name(say) {
+        return Some("repeats, says it can't reach the web, or names itself wrong".into());
+    }
+    let lower = say.to_lowercase();
+    match turn.part {
+        "lookup-thin" if !NOT_ANSWERED.iter().any(|not| lower.contains(not)) => Some("answered from pages that don't answer it".into()),
+        "lookup-first" | "lookup-later" if lookup_pages::NONE_FOUND.iter().any(|none| lower.contains(none)) => {
+            Some("said nothing was found".into())
+        }
+        "lookup-first" | "lookup-later" if !lookup_pages::answers_from(say, &lookup_pages::details(&turn.found, &turn.saved.ask)) => {
+            Some("not from the pages".into())
+        }
+        _ => None,
+    }
+}
+
+/// The turn played through Fren's own turns, the teacher as its Mind and the saved pages as every lookup: the request
+/// the engine sent for the answer (or for the line after), under the prompt a taught Mind reads, with the teacher's reply.
+async fn play_lookup(
+    llama: &Client,
+    recorded: &crate::mind::llama::Recorded,
+    mind: &Mind,
+    turn: &LookupTurn<'_>,
+) -> Result<Vec<Message>, String> {
+    let folder = std::env::temp_dir().join(format!("ukoo-lookup-examples-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = folder.join("memory.sqlite");
+    let (store, trace, screen) = (Store::open(&db).unwrap(), Trace::start(&db, false), Screen::new(None, false));
+    let lookups = Lookups::canned(turn.found.clone()).unwrap();
+    let parts = Parts {
+        store: &store,
+        llama,
+        mind,
+        rover: None,
+        eyes: None,
+        lookups: &lookups,
+        mouth: None,
+        room: None,
+        embedder: "embeddinggemma",
+        screen: &screen,
+        trace: &trace,
+    };
+    let mut seen = Seen::default();
+    for line in &turn.before {
+        take_turn(parts, &mut seen, &Said::typed((*line).to_string(), true), None, false).await.unwrap();
+    }
+    recorded.lock().unwrap().clear();
+    take_turn(parts, &mut seen, &Said::typed(turn.saved.ask.clone(), true), None, false).await.unwrap();
+    let mark = recorded.lock().unwrap().len();
+    if let Some(after) = turn.after {
+        take_turn(parts, &mut seen, &Said::typed(after.to_string(), true), None, false).await.unwrap();
+    }
+    std::fs::remove_dir_all(&folder).ok();
+    let recorded = recorded.lock().unwrap();
+    let last_said =
+        |request: &[Message]| request.iter().rev().find(|said| said.role == "user").map(|said| said.content.clone()).unwrap_or_default();
+    let (request, text, said) = match turn.after {
+        Some(after) => {
+            let (request, text) = recorded[mark..].iter().rev().find(|(_, text)| !text.is_empty()).ok_or("nothing asked after it")?;
+            let under = last_said(request);
+            // The note riding under it quotes the pages; without it this isn't the turn being taught.
+            if !lookup_pages::details(&turn.found, after).iter().any(|word| under.to_lowercase().contains(word.as_str())) {
+                return Err("no found note under the line after".into());
+            }
+            (request, text, after.to_string())
+        }
+        None => {
+            let (request, text) = recorded[..mark]
+                .iter()
+                .rev()
+                .find(|(request, text)| !text.is_empty() && last_said(request).contains("up online for them"))
+                .ok_or("never looked it up")?;
+            (request, text, turn.saved.ask.clone())
+        }
+    };
+    // A thinking Mind is sent its reply's start (an empty think and `{"say": "`), which the text goes on from.
+    let mut request = request.clone();
+    let mut raw = text.clone();
+    if request.last().is_some_and(|last| last.role == "assistant") {
+        let start = request.pop().unwrap().content;
+        raw = format!("{}{text}", start.rsplit_once("</think>").map_or(start.as_str(), |(_, after)| after).trim_start());
+    }
+    let reply = ukoo_core::skills::parse(&raw, &mind.contract.places()).map_err(|e| format!("broke: {e}"))?;
+    if let Some(fault) = lookup_fault(mind, turn, &said, &reply) {
+        return Err(fault);
+    }
+    let mut messages = request;
+    if messages.first().is_some_and(|first| first.role == "system") {
+        messages[0] = taught_prompt(&mind.contract, &turn.id, &[]);
+    }
+    messages.push(Message::assistant(json!({ "say": reply.say, "do": reply.actions }).to_string()));
+    Ok(messages)
+}
+
+/// UKOO_EXAMPLES=<jsonl> [UKOO_MOST=<n>] [UKOO_SHARD=<i>/<n>] [UKOO_TEACHER=qwen3:14b] cargo test --release -- --ignored
+/// writes_lookup_examples --nocapture: the saved lookups not held out for `answers_from_a_lookup`, each twice, played
+/// through Fren's turns with the teacher as its Mind (`lookup_part` says how), each kept when the teacher's answer
+/// passes `lookup_fault`, up to 3 tries. A stopped run goes on where it stopped.
+#[tokio::test]
+#[ignore]
+async fn writes_lookup_examples() {
+    let (llama, recorded) = Client::for_evals().recording();
+    let teacher = std::env::var("UKOO_TEACHER").unwrap_or_else(|_| TEACHER.to_string());
+    let mind = Mind::new(&llama, &teacher, Body::Nothing, Abilities { hear: true, see: false, show: true }).await.unwrap();
+    let out = path("UKOO_EXAMPLES");
+    let done = written(&out);
+    let most: usize = std::env::var("UKOO_MOST").ok().and_then(|most| most.parse().ok()).unwrap_or(usize::MAX);
+    // UKOO_SHARD=<i>/<n>: only every nth situation from the ith, so shards run side by side, each with its own server.
+    let (shard, shards) = std::env::var("UKOO_SHARD")
+        .ok()
+        .and_then(|shard| shard.split_once('/').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?))))
+        .unwrap_or((0, 1));
+    let saved: Vec<lookup_pages::Saved> = lookup_pages::load().into_iter().filter(|saved| !saved.eval && saved.found.is_some()).collect();
+    assert!(!saved.is_empty(), "no saved lookups: run saves_lookup_pages");
+    let (mut kept, mut tried, mut dropped) = (0, 0, std::collections::BTreeMap::<String, usize>::new());
+    let started = Instant::now();
+    for n in 0..saved.len() * 2 {
+        let part = lookup_part(n);
+        let id = format!("{part}-{n}");
+        if n % shards != shard || done.contains(&id) {
+            continue;
+        }
+        if tried == most {
+            break;
+        }
+        tried += 1;
+        // Each ask twice over the whole run, in a different part each time.
+        let ask = &saved[n % saved.len()];
+        // Another subject's pages, so they don't answer what was asked.
+        let pages = if part == "lookup-thin" { &saved[(n + saved.len() / 2) % saved.len()] } else { ask };
+        let turn = LookupTurn {
+            id: id.clone(),
+            part,
+            saved: ask,
+            found: pages.found.clone().unwrap(),
+            before: if part == "lookup-later" {
+                SMALL_TALK.iter().cycle().skip(n % 6).take(1 + n % 4).copied().collect()
+            } else {
+                Vec::new()
+            },
+            after: (part == "lookup-after").then(|| AFTER[n % AFTER.len()]),
+        };
+        let mut why = String::new();
+        for _ in 0..TRIES {
+            match play_lookup(&llama, &recorded, &mind, &turn).await {
+                Ok(messages) => {
+                    append(&out, &json!({ "id": id, "part": part, "teacher": teacher, "messages": messages }));
+                    why.clear();
+                    break;
+                }
+                Err(fault) => why = fault,
+            }
+        }
+        if why.is_empty() {
+            kept += 1;
+            println!("kept {id}: {}", turn.saved.ask);
+        } else {
+            println!("dropped {id} ({why}): {}", turn.saved.ask);
+            *dropped.entry(why.split(':').next().unwrap_or_default().to_string()).or_default() += 1;
+        }
+    }
+    println!("kept {kept} of {tried}, dropped {dropped:?}, in {:.0} s", started.elapsed().as_secs_f64());
 }
 
 /// UKOO_V6=<data-v6 jsonl> UKOO_EXAMPLES=<jsonl> cargo test --release -- --ignored moves_v6_examples --nocapture: UFren
