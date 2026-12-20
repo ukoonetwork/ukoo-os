@@ -70,6 +70,11 @@ pub fn pick<'a>(list: &'a List, memory: Option<u64>, app: &str) -> Option<&'a En
     list.minds.iter().find(|entry| fits(entry, memory) && version(&entry.least_app) <= version(app))
 }
 
+/// Every Mind on the list meant for a Ukoo as new as `app`, whatever the computer's memory.
+pub fn meant_for<'a>(list: &'a List, app: &'a str) -> impl Iterator<Item = &'a Entry> {
+    list.minds.iter().filter(move |entry| version(&entry.least_app) <= version(app))
+}
+
 fn fits(entry: &Entry, memory: Option<u64>) -> bool {
     let Some(memory) = memory else { return entry.memory_from_gb.is_none() && entry.memory_below_gb.is_none() };
     entry.memory_from_gb.is_none_or(|from| memory >= from << 30) && entry.memory_below_gb.is_none_or(|below| memory < below << 30)

@@ -56,6 +56,10 @@ pub enum ToClient {
         /// The Minds' files on this computer, for Settings to switch to or delete; left out when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mind_files: Vec<MindFile>,
+        /// The Minds this Ukoo can download that aren't on this computer, each by its download's size; left out when
+        /// there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mind_offers: Vec<MindFile>,
         /// How fast Fren speaks, in steps from its normal pace (-3 to 3, 0 normal); left out without a voice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<i8>,
@@ -807,7 +811,7 @@ pub enum FromClient {
     },
     /// The person has been through setup's screens: setup ends once everything is downloaded.
     Finish,
-    /// Download the newer Mind `mind_new` offered.
+    /// Download a Mind `mind_new` or the status's `mind_offers` offered.
     GetMind {
         file: String,
     },
@@ -1408,6 +1412,7 @@ mod tests {
                     voiced: false,
                     minds: Vec::new(),
                     mind_files: Vec::new(),
+                    mind_offers: Vec::new(),
                     speed: None,
                     volume: None,
                     voices: Vec::new(),
@@ -1427,6 +1432,7 @@ mod tests {
                     voiced: true,
                     minds: Vec::new(),
                     mind_files: Vec::new(),
+                    mind_offers: Vec::new(),
                     speed: None,
                     volume: None,
                     voices: Vec::new(),
@@ -1446,6 +1452,7 @@ mod tests {
                     voiced: true,
                     minds: vec!["qwen3:14b".into(), "qwen3:8b".into()],
                     mind_files: Vec::new(),
+                    mind_offers: Vec::new(),
                     speed: Some(-1),
                     volume: Some(0.5),
                     voices: vec!["robot".into(), "man".into()],

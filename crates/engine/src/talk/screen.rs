@@ -53,6 +53,7 @@ impl Status {
             voiced: self.voiced,
             minds: self.minds.clone(),
             mind_files: self.mind_files.clone(),
+            mind_offers: crate::setup::minds::offered(&crate::ukoo_folder()),
             speed: self.speed,
             volume: self.volume,
             voices: if self.speaks_as.is_some() { Voice::names() } else { Vec::new() },

@@ -3401,17 +3401,30 @@
     { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
   const known = (name) => KNOWN.find((mind) => mind.is(name));
-  function showMindPick(mind, minds) {
+  // The Minds this Ukoo can download but this computer doesn't have: picking one downloads it, then offers the switch.
+  let mindOffers = [], mindPicked = "";
+  function showMindPick(mind, minds, offers) {
     const pick = $("mind-pick"), current = known(mind);
     const offered = minds.filter(known);
     if (!offered.some((name) => tagged(name) === tagged(mind))) offered.unshift(mind);
-    pick.replaceChildren(...offered.map((name) => new Option(known(name)?.name ?? "Another Mind", name, false, tagged(name) === tagged(mind))));
-    pick.disabled = offered.length < 2;
+    mindOffers = offers;
+    mindPicked = offered.find((name) => tagged(name) === tagged(mind));
+    pick.replaceChildren(...offered.map((name) => new Option(known(name)?.name ?? "Another Mind", name, false, tagged(name) === tagged(mind))),
+      ...offers.map((offer) => new Option(`${offer.name} · Download, ${gigabytes(offer.bytes)}`, `get:${offer.file}`)));
+    pick.disabled = offered.length + offers.length < 2;
     $("mind-name").textContent = current?.name ?? "Another Mind";
     $("mind-badge").hidden = !current?.badge;
     $("mind-note").textContent = current?.note ?? "Picked for trying out. Your memory stays the same.";
   }
-  $("mind-pick").addEventListener("change", (e) => { e.target.disabled = true; send({ type: "mind", name: e.target.value }); });
+  $("mind-pick").addEventListener("change", (e) => {
+    const offer = mindOffers.find((mind) => `get:${mind.file}` === e.target.value);
+    if (!offer) { e.target.disabled = true; send({ type: "mind", name: e.target.value }); return; }
+    e.target.value = mindPicked;
+    if (mindNew?.state === "downloading") return;
+    showMindNew({ type: "mind_new", name: offer.name, file: offer.file, bytes: offer.bytes, using: mindUsing });
+    send({ type: "get_mind", file: offer.file });
+    showMindNew({ type: "mind_download", file: offer.file, percent: 0 });
+  });
 
   // The voices, each saying a line when picked.
   function showVoices(voices, speaksAs) {
@@ -3966,7 +3979,7 @@
       case "status":
         showMinds(event.mind, event.mind_files ?? []);
         showMind(event.mind, event.minds ?? []);
-        showMindPick(event.mind, event.minds ?? []);
+        showMindPick(event.mind, event.minds ?? [], event.mind_offers ?? []);
         $("memory").textContent = event.memory;
         $("body").textContent = event.body;
         $("voice").textContent = event.voice;

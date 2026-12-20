@@ -35,6 +35,33 @@ pub fn newest_mind(root: &Path) -> &'static Download {
     listed.unwrap_or_else(|| plan::built_in_mind(memory))
 }
 
+/// Every Mind this Ukoo can download: the kept list's, else the ones it was built with.
+fn listed(root: &Path) -> Vec<&'static Download> {
+    match list::kept(root) {
+        Some(kept) => list::meant_for(&kept, env!("CARGO_PKG_VERSION")).map(list::download).collect(),
+        None => plan::built_in_minds().to_vec(),
+    }
+}
+
+/// The Mind `file` names among those this Ukoo can download.
+fn listed_as(root: &Path, file: &str) -> Option<&'static Download> {
+    listed(root).into_iter().find(|mind| same(&file_of(mind), file))
+}
+
+/// The Minds this Ukoo can download that aren't on this computer, for Settings' picker.
+pub fn offered(root: &Path) -> Vec<MindFile> {
+    listed(root)
+        .into_iter()
+        .filter(|mind| !root.join(mind.to).is_file())
+        .map(|mind| MindFile { name: shown(&file_of(mind)), file: file_of(mind), bytes: mind.bytes })
+        .collect()
+}
+
+/// Whether `file` is a Mind this Ukoo can download.
+pub fn can_get(root: &Path, file: &str) -> bool {
+    listed_as(root, file).is_some()
+}
+
 /// Looks for the Minds list once a day, unless Settings turned looking for updates off, and keeps it if it passes its
 /// check. Whether it found one.
 pub async fn look(root: &Path) -> bool {
@@ -109,12 +136,15 @@ fn version(file: &str) -> Vec<u32> {
 
 /// What the page is offered while the newest Mind isn't here: none once it is.
 pub fn offer(root: &Path, using: &str) -> Option<ToClient> {
-    let newest = newest_mind(root);
-    if root.join(newest.to).is_file() {
+    offer_of(root, newest_mind(root), using)
+}
+
+fn offer_of(root: &Path, mind: &Download, using: &str) -> Option<ToClient> {
+    if root.join(mind.to).is_file() {
         return None;
     }
-    let file = file_of(newest);
-    Some(ToClient::MindNew { name: shown(&file), file, bytes: newest.bytes, using: stem(using) })
+    let file = file_of(mind);
+    Some(ToClient::MindNew { name: shown(&file), file, bytes: mind.bytes, using: stem(using) })
 }
 
 /// Looks for the Minds list after start, and offers the Mind it picks if it isn't here.
@@ -127,19 +157,19 @@ pub async fn look_and_offer(page: Page, using: String) {
     }
 }
 
-/// Fetches the newest Mind, carrying on from where an earlier try stopped, telling `page` how far it's got; the offer
-/// stands again if it fails.
-pub async fn get(root: PathBuf, page: Page, using: String) {
+/// Fetches the Mind `file` names, one this Ukoo can download, carrying on from where an earlier try stopped, telling
+/// `page` how far it's got; the offer stands again if it fails.
+pub async fn get(root: PathBuf, page: Page, using: String, file: String) {
+    let Some(mind) = listed_as(&root, &file) else { return };
     if FETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let newest = newest_mind(&root);
-    let file = file_of(newest);
+    let file = file_of(mind);
     let mut said = 0u8;
     page.send(ToClient::MindDownload { file: file.clone(), percent: 0 });
     let got = match fetch::client() {
         Ok(http) => {
-            fetch::fetch(&http, newest, &root.join(newest.to), |done, all| {
+            fetch::fetch(&http, mind, &root.join(mind.to), |done, all| {
                 let percent = (done * 100 / all.max(1)).min(99) as u8;
                 if percent != said {
                     said = percent;
@@ -157,7 +187,7 @@ pub async fn get(root: PathBuf, page: Page, using: String) {
             page.send(ToClient::Note {
                 text: format!("{} didn't download: {e:#}. Download carries on from where it stopped.", shown(&file)),
             });
-            if let Some(offer) = offer(&root, &using) {
+            if let Some(offer) = offer_of(&root, mind, &using) {
                 page.send(offer);
             }
         }
@@ -204,6 +234,21 @@ mod tests {
         assert_eq!(starting(None, "ufren-0.11-4b", &tenth).as_deref(), Some("ufren-0.10-4b"), "by version, not by letter");
         assert_eq!(starting(None, "ufren-0.4-4b", &files(&["qwen3-14b"])).as_deref(), Some("qwen3-14b"));
         assert_eq!(starting(None, "ufren-0.4-4b", &[]), None);
+    }
+
+    #[test]
+    fn settings_offers_every_mind_it_can_download_that_isnt_here() {
+        let root = std::env::temp_dir().join(format!("ukoo-minds-offered-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(MINDS_FOLDER)).unwrap();
+        let files = |offers: Vec<MindFile>| offers.into_iter().map(|mind| mind.file).collect::<Vec<_>>();
+        assert_eq!(files(offered(&root)), ["ufren-0.3-4b", "ufren-0.3-1.7b"]);
+        std::fs::write(root.join(MINDS_FOLDER).join("ufren-0.3-4b.gguf"), b"here").unwrap();
+        let offers = offered(&root);
+        assert_eq!(files(offers.clone()), ["ufren-0.3-1.7b"]);
+        assert_eq!((offers[0].name.as_str(), offers[0].bytes), ("UFren 0.3 · 1.7B", 1_107_408_736));
+        assert!(can_get(&root, "ufren-0.3-1.7b") && can_get(&root, "ufren:0.3-4b"));
+        assert!(!can_get(&root, "qwen3-14b") && !can_get(&root, "../ufren-0.3-4b"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

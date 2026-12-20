@@ -465,6 +465,11 @@ const UFREN_SMALL: Download = Download {
 /// Below this, the 1.7B: the 4B swaps on an 8 GB computer.
 const SMALL_MIND_BELOW: u64 = 12 << 30;
 
+/// The Minds this Ukoo was built with, any of which Settings can download.
+pub fn built_in_minds() -> [&'static Download; 2] {
+    [&UFREN, &UFREN_SMALL]
+}
+
 /// The Mind this Ukoo was built to offer a computer with `memory` bytes, when the signed Minds list can't say
 /// (setup/list.rs): the 4B when its memory is unknown.
 pub fn built_in_mind(memory: Option<u64>) -> &'static Download {

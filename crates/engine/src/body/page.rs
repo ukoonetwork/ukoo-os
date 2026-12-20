@@ -822,6 +822,7 @@ mod tests {
             voiced: false,
             minds: Vec::new(),
             mind_files: Vec::new(),
+            mind_offers: Vec::new(),
             speed: None,
             volume: None,
             voices: Vec::new(),

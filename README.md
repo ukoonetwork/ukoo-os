@@ -39,7 +39,7 @@ Fren listens for its name, turns what it hears into words, and thinks with a Min
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
 - What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. There's no telemetry.
 - Fren looks things up only when asked, unless you switch on *Look things up without asking* in Settings, and puts up a map or a picture only when you ask to see one.
-- Once a day Ukoo also reads the Minds list, `minds.json` on the `minds` release, signed with the same key as updates: a new UFren on it is offered by Settings → Minds and the window, downloaded only when you ask, with no new release of the app. *Check for new updates daily* off stops both looks. `cargo xtask minds` signs and uploads the list.
+- Once a day Ukoo also reads the Minds list, `minds.json` on the `minds` release, signed with the same key as updates: a new UFren on it is offered by Settings → Minds and the window, downloaded only when you ask, with no new release of the app. Settings → Fren → *Thinks with* lists every Mind on it, those not on this computer with their size, and picking one downloads it, then offers the switch. *Check for new updates daily* off stops both looks. `cargo xtask minds` signs and uploads the list.
 - The released app looks at the latest release once a day. It downloads a new version only when you click Download, or by itself with *Auto update* on in Settings, and installs it when Ukoo restarts.
 
 ## Looking things up

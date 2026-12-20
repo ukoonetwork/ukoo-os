@@ -519,8 +519,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 }
                 FromPage::GetMind(file) => {
                     match &screen.page {
-                        Some(page) if same(&file, &minds::newest()) => {
-                            tokio::spawn(minds::get(crate::ukoo_folder(), page.clone(), mind.contract.model.clone()));
+                        Some(page) if minds::can_get(&crate::ukoo_folder(), &file) => {
+                            tokio::spawn(minds::get(crate::ukoo_folder(), page.clone(), mind.contract.model.clone(), file));
                         }
                         _ => screen.note(&format!("{} isn't the Mind this Ukoo offers.", minds::shown(&file))),
                     }
