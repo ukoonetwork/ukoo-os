@@ -14,8 +14,8 @@ use ukoo_core::guarded;
 use ukoo_core::layout;
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    JUMPED_IN_WITHIN, NoCopy, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in, last_said,
-    own_name, quiet_after, said_in, sentences, unanswered,
+    JUMPED_IN_WITHIN, LeadsWith, NoCopy, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in,
+    last_said, own_name, quiet_after, said_in, sentences, unanswered,
 };
 use ukoo_core::notice;
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
@@ -144,6 +144,10 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     if notice::asks_if_human(said) {
         store.set_setting(notice::SAID_AT, &at.to_string())?;
         return said_for_them(parts, seen, said, notice::NOT_HUMAN, conversation, &now);
+    }
+    if notice::asks_what_it_is(said) {
+        store.set_setting(notice::SAID_AT, &at.to_string())?;
+        return said_for_them(parts, seen, said, notice::WHAT_IT_IS, conversation, &now);
     }
     // Secrets, sending anything anywhere, and from another voice the owner's details or a claim to own it: never the Mind's.
     if let Some(line) = guarded::answer(said, private, store.setting(OWNER_NAME)?.as_deref()) {
@@ -347,7 +351,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     let given: Vec<String> = carried.iter().cloned().chain(unanswered(&messages)).collect();
     let mut copying = NoCopy::new(&given);
     let Some((mut reply, mut played)) =
-        speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+        speak(parts, &messages, said, None, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
     else {
         seen.unsaid = looked_up;
         return talked_over(parts, seen, conversation, kept, &[]);
@@ -363,7 +367,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         screen.ukoo();
         (asking, repeating, copying) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)), NoCopy::new(&given));
         let Some((again, again_played)) =
-            speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+            speak(parts, &messages, said, None, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
         else {
             seen.unsaid = looked_up;
             return talked_over(parts, seen, conversation, kept, &[]);
@@ -389,7 +393,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         let (mut asking, mut repeating) = (NoSecondQuestion::new(guarded), NoRepeat::new(said_in(&seen.messages)));
         let mut copying = NoCopy::new(&given);
         let Some((again, played)) =
-            speak(parts, &messages, said, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
+            speak(parts, &messages, said, None, start, (&mut asking, &mut repeating, &mut copying), &mut seen.flourishes).await?
         else {
             seen.unsaid = looked_up;
             return talked_over(parts, seen, conversation, kept, &[]);
@@ -442,7 +446,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
         let wrong = reply.say.trim().to_string();
         let acts = !guardian::asks_about_itself(said);
-        if !answer_again(parts, seen, &mut messages, &mut reply, note, (guarded, start), |_| acts).await? {
+        if !answer_again(parts, seen, &mut messages, &mut reply, (note, Some(contract::CORRECTS)), (guarded, start), |_| acts).await? {
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
         // History and memory keep only the correction: a refusal left there made the small Mind refuse again (5/8 vs 8/8).
@@ -463,7 +467,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
         let again = contract::after_looking_up(&lookup::looked_already(note));
         let (before, top) = (reply.say.trim().to_string(), seen.reading.as_ref().and_then(Raised::found).and_then(lookup::top_find));
-        if !answer_again(parts, seen, &mut messages, &mut reply, again, (guarded, start), lookup::keeps).await? {
+        if !answer_again(parts, seen, &mut messages, &mut reply, (again, None), (guarded, start), lookup::keeps).await? {
             seen.unsaid = Some(note.to_string());
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
@@ -523,7 +527,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
         let found = contract::after_looking_up(lookup::looked_already("").trim_end());
         let answered = !promises_a_lookup(&reply.say) && lookup::answers(&reply.say);
-        if !answered && !answer_again(parts, seen, &mut messages, &mut reply, found, (guarded, start), lookup::keeps).await? {
+        if !answered && !answer_again(parts, seen, &mut messages, &mut reply, (found, None), (guarded, start), lookup::keeps).await? {
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
     }
@@ -553,7 +557,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
             Some(found) => {
                 let found = contract::after_looking_up(&found);
                 let before = reply.say.trim().to_string();
-                if !answer_again(parts, seen, &mut messages, &mut reply, found, (guarded, start), lookup::keeps).await? {
+                if !answer_again(parts, seen, &mut messages, &mut reply, (found, None), (guarded, start), lookup::keeps).await? {
                     seen.unsaid = Some(note);
                     return talked_over(parts, seen, conversation, kept, &reply.actions);
                 }
@@ -593,7 +597,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         let saw = contract::after_looking(look.as_ref().map(|look| look.note.as_str()));
         // One look a turn: another would see the same.
         let keeps = |skill: &Skill| !matches!(skill, Skill::Look { .. });
-        if !answer_again(parts, seen, &mut messages, &mut reply, saw, (guarded, start), keeps).await? {
+        if !answer_again(parts, seen, &mut messages, &mut reply, (saw, None), (guarded, start), keeps).await? {
             return talked_over(parts, seen, conversation, kept, &reply.actions);
         }
         looked = look;
@@ -769,6 +773,7 @@ async fn speak(
     parts: Parts<'_>,
     messages: &[Message],
     theirs: &str,
+    lead: Option<&'static str>,
     start: Instant,
     (asking, repeating, copying): (&mut NoSecondQuestion, &mut NoRepeat, &mut NoCopy),
     flourishes: &mut Flourishes,
@@ -788,6 +793,7 @@ async fn speak(
     let mut echo = NoEcho::new(theirs);
     // With a rover, "Pebble" is the rover's name; without one, the Mind calling itself that is its old training.
     let mut name = matches!(mind.contract.body, Body::Nothing).then(OwnName::default);
+    let mut leads = LeadsWith::new(lead);
     let reply = mind.reply(llama, messages, start, |piece| {
         let words = directions.push(piece, &mut |flourish| {
             let plays = flourishes.allow(Instant::now());
@@ -798,7 +804,7 @@ async fn speak(
         });
         let words = name.as_mut().map_or(words.clone(), |name| name.push(&words));
         deliver(
-            &repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&copying.push(&words)))))),
+            &leads.push(&repeating.push(&gone.push(&numbers.push(&asking.push(&echo.push(&copying.push(&words))))))),
             screen,
             mouth,
             &mut spoken,
@@ -826,6 +832,8 @@ async fn speak(
     rest.push_str(&repeating.push(&gone.push(&numbers.finish().unwrap_or_default())));
     rest.push_str(&repeating.push(&gone.finish().unwrap_or_default()));
     rest.push_str(&repeating.finish().unwrap_or_default());
+    let mut rest = leads.push(&rest);
+    rest.push_str(&leads.finish().unwrap_or_default());
     let not_given = numbers.changed && repeating.said.trim().is_empty();
     let instead = if numbers.was_a_time { numbers::WHAT_TIME } else { numbers::NOT_GIVEN };
     if not_given {
@@ -860,6 +868,10 @@ async fn speak(
     // copied.
     if numbers.changed || echo.dropped || copying.dropped || !gone.left_out.is_empty() {
         reply.say = if not_given { instead.to_string() } else { repeating.said.trim().to_string() };
+        reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
+    }
+    if leads.added && !reply.say.trim().is_empty() {
+        reply.say = leads.onto(&reply.say);
         reply.raw = json!({ "say": reply.say, "do": reply.actions }).to_string();
     }
     if echo.dropped && reply.say.is_empty() {
@@ -929,7 +941,7 @@ async fn answer_again(
     seen: &mut Seen,
     messages: &mut Vec<Message>,
     reply: &mut Reply,
-    found: String,
+    (found, lead): (String, Option<&'static str>),
     (guarded, start): (bool, Instant),
     keeps: impl Fn(&Skill) -> bool,
 ) -> Result<bool> {
@@ -945,7 +957,7 @@ async fn answer_again(
     let mut repeating = NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat());
     // The reply's first part already answered their words, so this part isn't checked for them.
     let Some((mut answer, mut played)) =
-        speak(parts, messages, "", start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
+        speak(parts, messages, "", lead, start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
     else {
         return Ok(false);
     };
@@ -963,7 +975,7 @@ async fn answer_again(
             (asking, repeating) =
                 (NoSecondQuestion::new(guarded), NoRepeat::new([said_in(&seen.messages), sentences(&reply.say)].concat()));
             let Some((again, again_played)) =
-                speak(parts, messages, "", start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
+                speak(parts, messages, "", lead, start, (&mut asking, &mut repeating, &mut NoCopy::new(&[])), &mut seen.flourishes).await?
             else {
                 return Ok(false);
             };

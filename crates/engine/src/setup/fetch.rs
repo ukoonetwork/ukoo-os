@@ -133,15 +133,30 @@ pub async fn fetch(http: &reqwest::Client, download: &Download, path: &Path, mut
     Ok(())
 }
 
-/// Unpacks a downloaded archive with the system's tar into a folder beside `place`, then moves the folder it holds into
-/// place, or the files when it holds no folder of that name (PDFium's), so a stopped run never leaves half of one there.
-/// The archive is deleted after.
 /// The tar that comes with the system: macOS's, Linux's, or Windows' own since Windows 10, which unpacks zips too.
 #[cfg(not(windows))]
 const TAR: &str = "/usr/bin/tar";
 #[cfg(windows)]
 const TAR: &str = "tar.exe";
 
+/// Runs `step` until it isn't refused, at most `tries` times `wait` apart: Windows' virus scan holds a program it just
+/// saw being written, so moving or deleting its folder is refused for a moment.
+pub async fn patiently<T>(tries: u32, wait: std::time::Duration, mut step: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut left = tries;
+    loop {
+        match step() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && left > 1 => {
+                left -= 1;
+                tokio::time::sleep(wait).await;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Unpacks a downloaded archive with the system's tar into a folder beside `place`, then moves the folder it holds into
+/// place, or the files when it holds no folder of that name (PDFium's), so a stopped run never leaves half of one there.
+/// The archive is deleted after.
 pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result<()> {
     let (Some(parent), Some(name)) = (place.parent(), place.file_name()) else { bail!("nowhere to unpack {}", download.what) };
     let staging = parent.join(format!(".unpacking-{}", name.to_string_lossy()));
@@ -155,14 +170,15 @@ pub async fn unpack(archive: &Path, download: &Download, place: &Path) -> Result
     if !whole {
         return Err(Refused(format!("{} doesn't hold the files Ukoo OS was tested with", download.what)).into());
     }
+    let (tries, wait) = (20, std::time::Duration::from_millis(250));
     if place.exists() {
-        std::fs::remove_dir_all(place)?;
+        patiently(tries, wait, || std::fs::remove_dir_all(place)).await?;
     }
-    std::fs::rename(&inner, place)?;
+    patiently(tries, wait, || std::fs::rename(&inner, place)).await?;
     if inner != staging {
-        std::fs::remove_dir_all(&staging)?;
+        patiently(tries, wait, || std::fs::remove_dir_all(&staging)).await?;
     }
-    std::fs::remove_file(archive)?;
+    patiently(tries, wait, || std::fs::remove_file(archive)).await?;
     Ok(())
 }
 
@@ -203,6 +219,37 @@ pub async fn unzip(zip: &Path, into: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_move_refused_for_a_moment_is_tried_again_and_any_other_failure_is_not() {
+        let quick = std::time::Duration::ZERO;
+        let mut refusals = 2;
+        let mut tries = 0;
+        let moved = patiently(5, quick, || {
+            tries += 1;
+            if refusals > 0 {
+                refusals -= 1;
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            Ok("moved")
+        })
+        .await;
+        assert_eq!((moved.unwrap(), tries), ("moved", 3));
+        let mut tries = 0;
+        let held = patiently(3, quick, || {
+            tries += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .await;
+        assert!(held.is_err() && tries == 3, "gives up after its tries");
+        let mut tries = 0;
+        let missing = patiently(3, quick, || {
+            tries += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .await;
+        assert!(missing.is_err() && tries == 1, "a missing file isn't waited for");
+    }
 
     #[tokio::test]
     async fn an_archive_with_no_folder_of_its_own_is_unpacked_into_place() {

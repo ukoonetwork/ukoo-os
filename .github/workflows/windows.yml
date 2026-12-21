@@ -2,9 +2,12 @@ name: windows
 
 on:
   push:
-    branches: [windows]
+    # main and dev only check; `windows` and a tag build the installer too.
+    branches: [windows, main, dev]
     # A release's installer, which `cargo xtask release` takes from the tag's run.
     tags: ["v*"]
+  pull_request:
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -18,7 +21,7 @@ jobs:
       CARGO_TERM_COLOR: never
       SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-no-tts-lib
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Rust as rust-toolchain.toml pins it
         run: rustup component add rustfmt clippy
@@ -37,7 +40,7 @@ jobs:
           cygpath -w "$PWD/sherpa/lib" >> "$GITHUB_PATH"
 
       # Restored and saved apart, so a build that fails a later step still keeps what it compiled.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -57,7 +60,7 @@ jobs:
         run: |
           cargo clippy --release -p ukoo-app --all-targets -- -D warnings
           cargo test --release -p ukoo-app
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: always()
         with:
           path: |
@@ -68,6 +71,7 @@ jobs:
 
   installer:
     needs: check
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/windows' || startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -75,9 +79,9 @@ jobs:
       SHERPA: sherpa-onnx-v1.13.8-win-x64-shared-MD-Release-no-tts-lib
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -143,7 +147,7 @@ jobs:
           }
           if ($missing) { $missing | ForEach-Object { "::error::$_" }; exit 1 }
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: always()
         with:
           path: |
@@ -153,7 +157,7 @@ jobs:
             target
           key: windows-installer-${{ github.run_id }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         id: unsigned
         with:
           name: Ukoo-windows-installer
@@ -164,7 +168,7 @@ jobs:
       # for a maintainer's approval on signpath.io. The repository's variable SIGNPATH_ORGANIZATION_ID turns it on.
       - name: Signing the installer
         if: startsWith(github.ref, 'refs/tags/') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e # v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -184,7 +188,7 @@ jobs:
           if ($signature.Status -ne 'Valid') { throw "$($installers[0].Name): $($signature.Status) $($signature.StatusMessage)" }
           "Signed by $($signature.SignerCertificate.Subject)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: startsWith(github.ref, 'refs/tags/') && vars.SIGNPATH_ORGANIZATION_ID != ''
         with:
           name: Ukoo-windows-installer-signed

@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar, print, which on macOS is the app's to do, forget or export the memory, export the logs, look for, download and put in an update, and uninstall Ukoo from Settings, then close the window, and hear when an update changes; nothing else.",
+  "description": "Fren's face page, served by the engine on 127.0.0.1, may drag the window by its top bar, print, which on macOS is the app's to do, forget or export the memory, export the logs, look for, download and put in an update, and uninstall Ukoo from Settings, then close the window, hear when an update changes, and sign in with an emailed code or out; nothing else.",
   "windows": [
     "main"
   ],
@@ -27,6 +27,10 @@
     "allow-check-update",
     "allow-install-update",
     "allow-set-update-daily",
+    "allow-account",
+    "allow-send-code",
+    "allow-check-code",
+    "allow-sign-out",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

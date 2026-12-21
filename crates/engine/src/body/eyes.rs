@@ -148,7 +148,7 @@ async fn take_photo() -> Result<Vec<u8>> {
         .output();
     let output = tokio::time::timeout(PHOTO_WAIT, ffmpeg)
         .await
-        .context("the camera gave no photo in 10 s; is this terminal allowed to use it?")?
+        .context("the camera gave no photo in 10 s; is Ukoo allowed to use it?")?
         .context("ffmpeg didn't start; `ukoo setup` installs it")?;
     if !output.status.success() || output.stdout.is_empty() {
         bail!("the camera gave no photo: {}", String::from_utf8_lossy(&output.stderr).trim());

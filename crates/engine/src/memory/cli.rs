@@ -381,7 +381,7 @@ fn forget_everything(db: &Path, yes: bool) -> Result<()> {
     vault::forget_everything(db, own.then_some(&keychain as &dyn Keys))?;
     println!("Forgot everything.");
     if !own {
-        println!("The key stays in the keychain: it belongs to {}'s own memory, and this one was named with --db.", contract::NAME);
+        println!("The key stays in {}: it belongs to {}'s own memory, and this one was named with --db.", vault::KEY_STORE, contract::NAME);
     }
     if folder.join("evals").exists() {
         println!("evals/ is developer data, and stays.");
@@ -410,7 +410,7 @@ pub(crate) fn everything(db: &Path, folder: &Path, own: bool) -> Vec<String> {
         lines.push(format!("the keyword recordings and the detector trained on them ({})", counted(keywords as i64, "file")));
     }
     if own {
-        lines.push("the key in the keychain, which leaves any copy of the memory unreadable".to_string());
+        lines.push(format!("the key in {}, which leaves any copy of the memory unreadable", vault::KEY_STORE));
     }
     lines
 }

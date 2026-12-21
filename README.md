@@ -1,6 +1,6 @@
 # Ukoo OS
 
-A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models and, in the released app, to check once a day for a new version.
+A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models and, in the released app, to sign in, to check once a day for a new version and to say once a day that it was opened.
 
 **Status:** early, and used by very few people so far. It runs on Macs with Apple silicon, and on Windows PCs, where it's newer and less tried. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
 
@@ -19,11 +19,11 @@ https://github.com/user-attachments/assets/9a9f335c-2d8e-478d-9aaf-6eaf6189edf5
 
 ## Get Ukoo
 
-Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 16 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; the models take about 8 GB of disk.
+Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 8 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; under 12 GB, Fren thinks with UFren's smaller 1.7B Mind. The models take about 8 GB of disk.
 
 The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
 
-- **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway.
+- **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway. Or install it from Terminal, which skips that step: `curl -fsSL https://ukoo.network/install.sh | sh` downloads the latest release, checks it against its SHA-256 and puts it in Applications. Run it again to update.
 - **Windows:** if you see "Windows protected your PC", click More info, then Run anyway.
 
 On its first start, the app sets itself up in its window: it takes your name, a voice and a check of the microphone while the downloads come.
@@ -37,7 +37,7 @@ Fren listens for its name, turns what it hears into words, and thinks with a Min
 - The memory is one encrypted file (SQLCipher), its key in the system's keychain, or the Credential Manager on Windows. On Linux, where a robot starts with nobody logged in, the key is a file in `~/.ukoo/keys` that only your user can read: it keeps the memory from the computer's other users, not from someone who takes its disk. `ukoo memory` exports, imports and forgets it.
 - Recordings of what's said are kept only if you switch them on, and then they include everyone in the room. They go after 30 days, except the talks Fren learns your voice from, which stay until you delete them.
 - What Fren remembers about you answers only your voice or your typing. Anyone else in the room gets the general Fren, and nothing they say is kept as yours; Settings can turn this off.
-- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. There's no telemetry.
+- What leaves it: the words of a lookup, to the service that answers it; map tiles from OpenStreetMap; and the downloads `ukoo setup` lists before fetching them. The app also signs you in with a code sent to your email, and says once a day that it was opened: a random id for the install, the app's version and the system, which ukoo.network keeps with the country and region its address comes from, never the address. Nothing you said or Fren remembers goes with either.
 - Fren looks things up only when asked, unless you switch on *Look things up without asking* in Settings, and puts up a map or a picture only when you ask to see one.
 - Once a day Ukoo also reads the Minds list, `minds.json` on the `minds` release, signed with the same key as updates: a new UFren on it is offered by Settings → Minds and the window, downloaded only when you ask, with no new release of the app. Settings → Fren → *Thinks with* lists every Mind on it, those not on this computer with their size, and picking one downloads it, then offers the switch. *Check for new updates daily* off stops both looks. `cargo xtask minds` signs and uploads the list.
 - The released app looks at the latest release once a day. It downloads a new version only when you click Download, or by itself with *Auto update* on in Settings, and installs it when Ukoo restarts.
@@ -95,6 +95,7 @@ open target/app/release/bundle/macos/Ukoo.app
 
 - `cargo xtask pack` fetches sherpa-onnx's libraries if they aren't there, builds the engine, packs it in the app with the libraries and the detector, whose fingerprint it checks, and prints where it left `Ukoo.app`; a DMG goes beside it, in `target/app/release/bundle`. The app is signed ad hoc, for this Mac.
 - A build you open uses `~/.ukoo`, memory and all, like an installed Ukoo. `--home` gives it a folder of its own, `<folder>/.ukoo`, where it starts as a new person's would and never touches the first: `open -n target/app/release/bundle/macos/Ukoo.app --args --home ~/ukoo-try`. For `ukoo`, it's `UKOO_HOME=~/ukoo-try ukoo talk`.
+- The app can't be used until someone signs in: it asks for an email, then the 6-digit code ukoo.network sends to it, and Fren stays muted until then; Settings → This Mac → Account signs out. The install's id and sign-in are kept in the app's config folder (`account.json`, readable only by your user). A debug build sends no daily beat; `UKOO_ACCOUNTS=<address>` points sign-in and the beat at another server, to try them.
 - Each home has its own memory, key, logs and downloads. To share the models, Minds included, instead of fetching them again, link its `models` folder to the first one's before its first start: `mkdir -p ~/ukoo-try/.ukoo && ln -s ~/.ukoo/models ~/ukoo-try/.ukoo/models`.
 
 ### Windows and Linux

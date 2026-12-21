@@ -288,7 +288,12 @@ impl Engine {
     fn end(&self, mut state: MutexGuard<'_, State>) {
         state.input = None;
         let Some(pid) = state.pid else { return };
-        drop(self.ended.wait_timeout_while(state, QUIT_WAIT, |state| state.pid.is_some()).unwrap());
+        let (state, waited) = self.ended.wait_timeout_while(state, QUIT_WAIT, |state| state.pid.is_some()).unwrap();
+        drop(state);
+        // A Fren that ended on its own is gone, and its id may already be another program's.
+        if !waited.timed_out() {
+            return;
+        }
         #[cfg(unix)]
         // SAFETY: killpg only sends a signal; the group is the one Fren leads, and no group at all is harmless.
         unsafe {
@@ -296,7 +301,14 @@ impl Engine {
         };
         // Windows' own tool ends Fren and everything it started.
         #[cfg(windows)]
-        std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &pid.to_string()]).output().ok();
+        {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("taskkill.exe")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok();
+        }
     }
 
     /// Uninstall: Fren stops as at Quit, unless a memory job has it stopped, and this returns once the app has stopped
@@ -428,12 +440,15 @@ fn log_for<'a>(log: &'a mut Log, what: &'a str) -> impl FnOnce() + 'a {
     move || log.line(&format!("{what} stopped three times in ten minutes; it starts again from Open Ukoo."))
 }
 
-/// The "Hey Fren" detector the Mac app carries in Contents/Resources, put where Fren looks for it when it isn't there yet:
-/// without it a new person can't wake Fren by voice. Windows' installer puts it there itself.
+/// The "Hey Fren" detector the app carries (in Contents/Resources on the Mac, beside the app on Windows), put where Fren
+/// looks for it when it isn't there yet: without it a new person can't wake Fren by voice. Carried apart from models, so
+/// an app installed in another folder, a `--home`, or a setup after `ukoo uninstall` still gets it.
 fn place_detector(log: &mut Log) {
-    let Some(carried) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/any-voice.onnx"))) else {
-        return;
-    };
+    let carried = std::env::current_exe().ok().and_then(|exe| {
+        let beside = exe.parent()?;
+        Some(if cfg!(windows) { beside.join("any-voice.onnx") } else { beside.parent()?.join("Resources/any-voice.onnx") })
+    });
+    let Some(carried) = carried else { return };
     match place(&carried, &crate::home::ukoo_folder().join("models/keywords/any-voice.onnx")) {
         Ok(true) => log.line("Put the \"Hey Fren\" detector in place"),
         Ok(false) => {}

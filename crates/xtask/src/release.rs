@@ -55,10 +55,15 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
         .arg("-C")
         .arg(bundles.join("macos"))
         .arg("Ukoo.app"))?;
-    // The size beside each address lets the app say how big an update is before anyone downloads it.
+    // The size lets the app say how big an update is; the SHA-256 is what the site's install.sh and winget check, having
+    // no minisign to read the signature with.
     let platforms = json!({
-        "darwin-aarch64": { "url": download(&repo, &tag, MAC_UPDATE), "signature": sign(&update, &version, &pubkey)?, "size": size(&update)? },
-        "windows-x86_64": { "url": download(&repo, &tag, WINDOWS), "signature": sign(&windows, &version, &pubkey)?, "size": size(&windows)? },
+        "darwin-aarch64": {
+            "url": download(&repo, &tag, MAC_UPDATE), "signature": sign(&update, &version, &pubkey)?, "size": size(&update)?, "sha256": hash(&update)?,
+        },
+        "windows-x86_64": {
+            "url": download(&repo, &tag, WINDOWS), "signature": sign(&windows, &version, &pubkey)?, "size": size(&windows)?, "sha256": hash(&windows)?,
+        },
     });
     let notes = git(&root, &["tag", "-l", "--format=%(contents)", &tag])?;
     let published = output(Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]))?;
@@ -242,6 +247,10 @@ fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Resul
     fs::rename(&built, &installer).map_err(|e| format!("windows.yml's build has no {}: {e}", built.display()))?;
     fs::remove_dir_all(&downloaded).ok();
     Ok(installer)
+}
+
+fn hash(file: &Path) -> Result<String, String> {
+    fs::read(file).map(|bytes| crate::sha256(&bytes)).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 fn size(file: &Path) -> Result<u64, String> {

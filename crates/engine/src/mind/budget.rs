@@ -41,6 +41,12 @@ impl Budget {
         self.lean
     }
 
+    /// The MiB of prompts the Mind's server keeps read beside the one in use. A long talk fills the cache to its cap, and
+    /// on 8 GB that pushed the Mind's own pages out to disk.
+    pub fn prompt_cache_mib(self) -> u32 {
+        if self.lean { 256 } else { 2048 }
+    }
+
     /// Parakeet's threads: on a small processor two hear faster than four while the Mind is writing (0.54 s against
     /// 0.81 s a turn on four cores).
     pub fn hearing_threads(self, roomy: i32) -> i32 {
@@ -104,6 +110,12 @@ pub(crate) fn total_memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lean_mind_keeps_a_smaller_prompt_cache() {
+        let (lean, roomy) = (Budget::for_memory(8 << 30), Budget::for_memory(24 << 30));
+        assert_eq!((lean.prompt_cache_mib(), roomy.prompt_cache_mib()), (256, 2048));
+    }
 
     #[test]
     fn an_8_gb_pc_runs_lean_and_a_16_gb_mac_does_not() {

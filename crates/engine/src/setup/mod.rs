@@ -198,7 +198,10 @@ async fn install_ffmpeg(root: &Path, http: &reqwest::Client, download: &Download
     fetch::unzip(&zip, &unzipping).await?;
     let ffmpeg = root.join("bin").join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
     std::fs::create_dir_all(root.join("bin"))?;
-    std::fs::rename(unzipping.join(plan::FFMPEG_IN_ARCHIVE), &ffmpeg).context("the ffmpeg download held no ffmpeg")?;
+    let unzipped = unzipping.join(plan::FFMPEG_IN_ARCHIVE);
+    fetch::patiently(20, std::time::Duration::from_millis(250), || std::fs::rename(&unzipped, &ffmpeg))
+        .await
+        .context("the ffmpeg download held no ffmpeg")?;
     std::fs::remove_dir_all(&unzipping).ok();
     std::fs::remove_file(&zip).ok();
     ensure!(runs(&ffmpeg, "-version").await, "ffmpeg is in {} but doesn't run", ffmpeg.display());

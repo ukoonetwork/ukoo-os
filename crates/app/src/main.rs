@@ -8,6 +8,7 @@
 //! keeps everything in `<folder>/.ukoo`, so a second Ukoo starts as a new person's would:
 //! `open -n -a Ukoo --args --home ~/ukoo-fresh`. Any other arguments go to `ukoo serve`, such as `--db <a copy of a memory>`.
 
+mod account;
 mod client;
 mod engine;
 mod home;
@@ -83,9 +84,7 @@ fn main() {
             match home::hold() {
                 home::Held::Ours(lock) => Some(lock),
                 home::Held::Theirs(pid) => {
-                    if let Some(pid) = pid {
-                        home::wake(pid);
-                    }
+                    home::wake(pid);
                     return;
                 }
                 home::Held::Unknown => None,
@@ -122,7 +121,11 @@ fn main() {
             update::set_update_auto,
             update::check_update,
             update::install_update,
-            update::set_update_daily
+            update::set_update_daily,
+            account::account,
+            account::send_code,
+            account::check_code,
+            account::sign_out
         ])
         .setup(move |app| {
             if update::put_in_waiting(app.handle()) {
@@ -131,6 +134,10 @@ fn main() {
             let (menu, items) = tray(app.handle())?;
             let open_item = items.open.clone();
             tauri::async_runtime::spawn(update::watch(app.handle().clone(), menu));
+            // Builds on this Mac stay out of the counts unless pointed at a server to try.
+            if !cfg!(debug_assertions) || std::env::var_os("UKOO_ACCOUNTS").is_some() {
+                tauri::async_runtime::spawn(account::beats(app.handle().clone()));
+            }
             tauri::async_runtime::spawn(client::follow(following, picked, muting));
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
             let woken = app.handle().clone();
@@ -150,6 +157,7 @@ fn main() {
         })
         .manage(shell)
         .manage(update::Updates::default())
+        .manage(account::Account::default())
         .on_window_event(|window, event| match event {
             // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back. Once Ukoo is uninstalled it
             // quits, and the app goes after it.
@@ -226,8 +234,8 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
         ],
     )?;
     TrayIconBuilder::with_id(TRAY)
-        .icon(tauri::include_image!("icons/tray.png"))
-        .icon_as_template(true)
+        .icon(tray_icon(false))
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Ukoo")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -246,6 +254,17 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
     Ok((menu, Items { talk, mute, mic, open: open_item }))
 }
 
+/// The menu-bar icon: the Mac tints its black one to the bar, while Windows draws an icon as it is, so there it's bone
+/// with a dark edge, seen on a dark or a light taskbar.
+fn tray_icon(muted: bool) -> tauri::image::Image<'static> {
+    match (cfg!(windows), muted) {
+        (false, false) => tauri::include_image!("icons/tray.png"),
+        (false, true) => tauri::include_image!("icons/tray-muted.png"),
+        (true, false) => tauri::include_image!("icons/tray-windows.png"),
+        (true, true) => tauri::include_image!("icons/tray-muted-windows.png"),
+    }
+}
+
 /// Muted, Mute reads Unmute, Talk and the microphone wait for it, and the menu-bar icon is struck through, as the window's
 /// microphone is. With only the microphone off, Talk turns it on.
 async fn show_muted(app: AppHandle, mut muted: watch::Receiver<Muting>, items: Items) {
@@ -255,10 +274,9 @@ async fn show_muted(app: AppHandle, mut muted: watch::Receiver<Muting>, items: I
         items.talk.set_enabled(!now.muted).ok();
         items.mic.set_text(if now.mic_off { "Turn on microphone" } else { "Turn off microphone" }).ok();
         items.mic.set_enabled(!now.muted).ok();
-        let icon = if now.muted { tauri::include_image!("icons/tray-muted.png") } else { tauri::include_image!("icons/tray.png") };
         if let Some(tray) = app.tray_by_id(TRAY) {
-            tray.set_icon(Some(icon)).ok();
-            tray.set_icon_as_template(true).ok();
+            tray.set_icon(Some(tray_icon(now.muted))).ok();
+            tray.set_icon_as_template(cfg!(target_os = "macos")).ok();
         }
     }
 }
@@ -343,7 +361,44 @@ fn outside(url: &Url) -> bool {
         #[cfg(not(windows))]
         std::process::Command::new("/usr/bin/open").arg(url.as_str()).spawn().ok();
         #[cfg(windows)]
-        std::process::Command::new("explorer.exe").arg(url.as_str()).spawn().ok();
+        open_link(url.as_str());
     }
     false
+}
+
+/// Opens `link` in the default browser through the shell, as a click would: Explorer reads commas in an address as its
+/// own switches.
+#[cfg(windows)]
+fn open_link(link: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(window: isize, verb: *const u16, file: *const u16, parameters: *const u16, folder: *const u16, show: i32)
+        -> isize;
+    }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(link));
+    // Off the window's thread, since the shell may take a moment to find the browser.
+    std::thread::spawn(move || {
+        // SAFETY: both strings are NUL-ended UTF-16 that outlive the call; the rest may be null. 1 is SW_SHOWNORMAL.
+        unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    // A call the page makes without its permission is refused, and the page can't tell that from any other failure.
+    #[test]
+    fn every_call_the_page_makes_is_allowed() {
+        let page = include_str!("../../engine/src/body/page.html");
+        let allowed = include_str!("../capabilities/main.json");
+        let made: std::collections::BTreeSet<&str> = page.split("invoke(\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert!(made.len() > 10, "the page's calls are found: {made:?}");
+        for call in made {
+            let permission = match call.strip_prefix("plugin:") {
+                Some(plugin) => format!("\"core:{}\"", plugin.replace('|', ":allow-")),
+                None => format!("\"allow-{}\"", call.replace('_', "-")),
+            };
+            assert!(allowed.contains(&permission), "the page calls {call} but capabilities/main.json doesn't allow it");
+        }
+    }
 }

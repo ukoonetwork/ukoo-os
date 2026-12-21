@@ -135,13 +135,25 @@ impl Servers {
             runtime_beside(&self.program);
         }
         let log_path = self.logs.join(format!("llama-{}.log", file_safe(name)));
+        // The Mind's log starts with the graphics llama.cpp found, so a slow PC's log says whether it could use them.
+        let mut found = Vec::new();
+        if kind == Kind::Talk {
+            let mut list = Command::new(&self.program);
+            list.arg("--list-devices").stdin(std::process::Stdio::null()).kill_on_drop(true);
+            #[cfg(windows)]
+            list.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(Ok(devices)) = tokio::time::timeout(Duration::from_secs(10), list.output()).await {
+                found = [devices.stdout, devices.stderr].concat();
+            }
+        }
+        std::fs::write(&log_path, found)?;
         // A port is free when it's chosen, but another program can take it before the server does: once more then.
         let mut tries = 2;
         loop {
             tries -= 1;
             let port = free_port()?;
             let key = crate::body::page::token();
-            let log = std::fs::File::create(&log_path)?;
+            let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
             let mut command = Command::new(&self.program);
             command
                 .args(wire::args(kind, files, port, &key, super::budget::Budget::here()))
@@ -152,6 +164,12 @@ impl Servers {
             #[cfg(windows)]
             command.creation_flags(CREATE_NO_WINDOW);
             let mut child = command.spawn().with_context(|| format!("starting {}", self.program.display()))?;
+            #[cfg(windows)]
+            if let Some(handle) = child.raw_handle()
+                && let Err(e) = crate::windows::ends_with_the_engine(handle)
+            {
+                eprintln!("{e:#}: it may outlive Fren if Fren is ended");
+            }
             let note = self.run.join(format!("{}-{}", std::process::id(), child.id().unwrap_or_default()));
             std::fs::write(&note, name)?;
             let base = format!("http://127.0.0.1:{port}");

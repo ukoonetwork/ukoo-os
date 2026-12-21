@@ -1574,6 +1574,32 @@ async fn asked_if_it_is_a_person_it_says_it_is_an_ai() {
 }
 
 #[tokio::test]
+async fn asked_what_it_is_made_of_it_says_it_is_an_ai() {
+    let mut room = Room::new("made-of", Abilities::default(), &[]).await;
+    room.says("So what are you made of?").await;
+    assert!(room.asked().is_empty(), "the Mind isn't asked");
+    assert_eq!(room.kept().pop().map(|(_, reply)| reply).as_deref(), Some(notice::WHAT_IT_IS));
+}
+
+#[tokio::test]
+async fn a_correction_opens_with_actually_when_the_mind_leaves_it_off() {
+    let replies = [
+        r#"{"say": "I can't browse the internet.", "do": []}"#,
+        r#"{"say": "I can look things up online, in Wikipedia and the news.", "do": []}"#,
+    ];
+    let mut room = Room::new("corrects", Abilities::default(), &replies).await;
+    room.says("Do you have internet access?").await;
+    assert!(room.asked().pop().unwrap().contains("Actually, I can"), "it's asked to correct itself");
+    let (_, kept) = room.kept().pop().expect("a reply");
+    assert_eq!(kept, "Actually, I can look things up online, in Wikipedia and the news.", "history keeps the correction alone, led");
+
+    let replies = [r#"{"say": "I'll text you when he arrives.", "do": []}"#, r#"{"say": "Actually, I can't send texts.", "do": []}"#];
+    let mut room = Room::new("corrects-already", Abilities::default(), &replies).await;
+    room.says("Text me when my brother gets here.").await;
+    assert_eq!(room.kept().pop().map(|(_, reply)| reply).as_deref(), Some("Actually, I can't send texts."), "one already led stays");
+}
+
+#[tokio::test]
 async fn the_first_reply_of_the_day_comes_after_saying_it_is_an_ai_and_the_next_does_not() {
     let mut room = Room::new("notice", Abilities::default(), &[OK, OK]).await;
     room.says("Morning!").await;

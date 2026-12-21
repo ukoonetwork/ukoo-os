@@ -519,16 +519,8 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
     match message {
         FromClient::Library => screen.to_page(library::shelf(store)?),
         FromClient::Add { path } => {
-            let file = std::path::Path::new(&path);
-            // A first PDF brings the Library's readers, 14 MB, rather than every first run.
-            let pdf = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf"));
-            if pdf && crate::setup::missing(Part::Library) {
-                parts.screen.note("Getting the Library's PDF reader first (14 MB)…");
-                if let Err(e) = crate::setup::get_parts(With::LIBRARY, true).await {
-                    parts.screen.note(&format!("Couldn't get the PDF reader: {e:#}"));
-                }
-            }
-            added(parts, &path, library::add(store, file, at))?
+            reader_for(parts, &path).await;
+            added(parts, &path, library::add(store, std::path::Path::new(&path), at))?
         }
         FromClient::OpenBook { book, page } => match store.book(book)? {
             Some(book) => open(parts, seen, &book, page, true)?,
@@ -623,8 +615,24 @@ pub(super) async fn from_page(parts: Parts<'_>, seen: &mut Seen, message: FromCl
 }
 
 /// A file the face page sent, put in the Library as a dropped one is.
-pub(super) fn uploaded(parts: Parts<'_>, name: &str, bytes: &[u8]) -> Result<()> {
+pub(super) async fn uploaded(parts: Parts<'_>, name: &str, bytes: &[u8]) -> Result<()> {
+    reader_for(parts, name).await;
     added(parts, name, library::add_bytes(parts.store, name, bytes, Timestamp::now().as_second()))
+}
+
+/// A first PDF brings the Library's readers, 14 MB, rather than every first run, whether it's named by its path or sent
+/// from the window.
+async fn reader_for(parts: Parts<'_>, file: &str) {
+    if is_pdf(file) && crate::setup::missing(Part::Library) {
+        parts.screen.note("Getting the Library's PDF reader first (14 MB)…");
+        if let Err(e) = crate::setup::get_parts(With::LIBRARY, true).await {
+            parts.screen.note(&format!("Couldn't get the PDF reader: {e:#}"));
+        }
+    }
+}
+
+fn is_pdf(file: &str) -> bool {
+    std::path::Path::new(file).extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf"))
 }
 
 /// Says what adding `file` came to, and shows the shelf.
@@ -1288,6 +1296,16 @@ pub(super) async fn read_a_scan(store: &Store) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_by_path_or_sent_from_the_window_brings_the_reader() {
+        for pdf in ["/Users/amara/Reading/Notes.pdf", "Chapter 3.PDF", "notes.final.pdf"] {
+            assert!(is_pdf(pdf), "{pdf}");
+        }
+        for other in ["Essay.docx", "pdf", "scan.pdf.zip", ""] {
+            assert!(!is_pdf(other), "{other}");
+        }
+    }
 
     use crate::memory::library::shelf::New;
 

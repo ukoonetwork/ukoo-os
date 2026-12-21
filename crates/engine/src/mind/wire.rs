@@ -38,8 +38,6 @@ pub struct ChatOpts {
     pub unload_after: bool,
 }
 
-// The prompts the Mind's server keeps read, beside the one in use: the oldest goes first past this.
-const CACHE_MIB: u32 = 2048;
 // Tokens: when the history drops its oldest messages, the rest is reused from the cache, shifted, not read again. Every
 // 4th turn read the whole history again (one talk replayed: 5,520 → 2,852 tokens read in 39 turns, slides 0.5–1.2 s → 0.13 s).
 const CACHE_REUSE: u32 = 64;
@@ -81,7 +79,7 @@ pub fn args(kind: Kind, files: &Files, port: u16, key: &str, budget: Budget) -> 
     match kind {
         Kind::Talk => {
             for (flag, value) in [
-                ("--cache-ram", CACHE_MIB.to_string()),
+                ("--cache-ram", budget.prompt_cache_mib().to_string()),
                 ("--cache-reuse", CACHE_REUSE.to_string()),
                 ("--top-k", "20".into()),
                 ("--top-p", "0.8".into()),
@@ -295,9 +293,11 @@ mod tests {
     }
 
     #[test]
-    fn on_a_small_computer_only_the_mind_skips_the_second_copy_of_its_weights() {
+    fn on_a_small_computer_only_the_mind_skips_the_second_copy_of_its_weights_and_keeps_a_smaller_cache() {
         let lean = Budget::for_memory(8 << 30);
-        assert!(args(Kind::Talk, &files(), 1, "k", lean).iter().any(|arg| arg == "--no-repack"));
+        let talk = args(Kind::Talk, &files(), 1, "k", lean);
+        assert!(talk.iter().any(|arg| arg == "--no-repack"));
+        assert_eq!(after(&talk, "--cache-ram"), Some("256"));
         for kind in [Kind::Embed, Kind::Sight] {
             assert!(!args(kind, &files(), 1, "k", lean).iter().any(|arg| arg == "--no-repack"), "{kind:?}");
         }

@@ -48,11 +48,15 @@ fn word(path: &Path) -> Result<Vec<Block>> {
     library::word_blocks(&xml).map_err(|e| anyhow!("{} couldn't be read: {e}", path.display()))
 }
 
-/// PDFium, loaded once: it can't be loaded a second time in one run.
+/// PDFium, loaded once: it can't be loaded a second time in one run. A reader not there yet isn't remembered, so one
+/// downloaded while Fren runs loads at the next PDF.
 fn pdfium() -> Result<&'static Pdfium> {
     static LOADED: OnceLock<Result<Pdfium, String>> = OnceLock::new();
+    let library: PathBuf = Pdfium::pdfium_platform_library_name_at_path(&crate::models_folder().join(format!("{PDFIUM}-{SYSTEM}")));
+    if LOADED.get().is_none() && !library.is_file() {
+        bail!("the Library's PDF reader isn't set up yet: `ukoo setup --with library` gets it");
+    }
     let loaded = LOADED.get_or_init(|| {
-        let library: PathBuf = Pdfium::pdfium_platform_library_name_at_path(&crate::models_folder().join(format!("{PDFIUM}-{SYSTEM}")));
         Pdfium::bind_to_library(&library).map(Pdfium::new).map_err(|e| format!("PDFium didn't load from {}: {e}", library.display()))
     });
     loaded.as_ref().map_err(|e| anyhow!("{e}"))
