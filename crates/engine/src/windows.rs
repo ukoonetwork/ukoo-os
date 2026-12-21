@@ -1,6 +1,7 @@
 //! The Windows calls the engine makes itself, where macOS has a tool (`security`, `sysctl`) or libc: random bytes,
-//! the Credential Manager for the memory's key, memory and disk, and typing without echo. Declared here rather than
-//! through the `windows` crate, which would add hundreds of thousands of lines for nine functions.
+//! the Credential Manager for the memory's key, memory and disk, typing without echo, and the job that ends the Minds'
+//! servers with the engine. Declared here rather than through the `windows` crate, which would add hundreds of
+//! thousands of lines for a dozen functions.
 
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -54,6 +55,57 @@ unsafe extern "system" {
     fn GetStdHandle(which: u32) -> isize;
     fn GetConsoleMode(console: isize, mode: *mut u32) -> Bool;
     fn SetConsoleMode(console: isize, mode: u32) -> Bool;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> isize;
+    fn SetInformationJobObject(job: isize, class: u32, info: *const c_void, length: u32) -> Bool;
+    fn AssignProcessToJobObject(job: isize, process: isize) -> Bool;
+}
+
+// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, field for field.
+#[repr(C)]
+#[derive(Default)]
+struct JobLimits {
+    per_process_user_time: i64,
+    per_job_user_time: i64,
+    limit_flags: u32,
+    minimum_working_set: usize,
+    maximum_working_set: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+    io_counters: [u64; 6],
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory: usize,
+    peak_job_memory: usize,
+}
+
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+/// Puts `process` in a job that Windows closes when the engine ends, however it ends (a crash, Task Manager), and
+/// closing it ends the process: so a Mind's server never outlives the engine holding its memory.
+pub fn ends_with_the_engine(process: std::os::windows::io::RawHandle) -> Result<()> {
+    static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    let job = JOB.get_or_init(|| {
+        // SAFETY: a job with no name or attributes; the limits struct is JOBOBJECT_EXTENDED_LIMIT_INFORMATION's layout.
+        // The handle is never closed, so the job lasts exactly as long as this process.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let limits = JobLimits { limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, ..JobLimits::default() };
+            let size = std::mem::size_of::<JobLimits>() as u32;
+            (job != 0 && SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, (&raw const limits).cast(), size) != 0)
+                .then_some(job)
+        }
+    });
+    let Some(job) = *job else { bail!("Windows didn't make a job for the Minds' servers") };
+    // SAFETY: the process handle is a live child's, owned by its tokio Child.
+    ensure!(unsafe { AssignProcessToJobObject(job, process as isize) } != 0, "Windows didn't put the server in the engine's job");
+    Ok(())
 }
 
 #[link(name = "bcrypt")]
@@ -219,6 +271,20 @@ mod tests {
         let (total, free) = memory().unwrap();
         assert!(total > 1 << 30 && free <= 100);
         assert!(free_disk(&std::env::temp_dir()).unwrap() > 0);
+    }
+
+    #[test]
+    fn the_job_limits_are_windows_size() {
+        assert_eq!(std::mem::size_of::<JobLimits>(), 144, "JOBOBJECT_EXTENDED_LIMIT_INFORMATION on 64-bit Windows");
+    }
+
+    #[test]
+    fn a_child_put_in_the_engines_job_is_still_running() {
+        use std::os::windows::io::AsRawHandle;
+        let mut child = std::process::Command::new("cmd.exe").args(["/C", "ping -n 3 127.0.0.1 >NUL"]).spawn().unwrap();
+        ends_with_the_engine(child.as_raw_handle()).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().ok();
     }
 
     #[test]

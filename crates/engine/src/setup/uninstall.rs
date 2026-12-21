@@ -48,10 +48,11 @@ pub fn to_remove(entries: &[Entry], everything: bool, windows: bool) -> Vec<&Ent
     entries.iter().filter(|entry| (everything || entry.name.to_str() != Some(MEMORY)) && !(windows && installed(entry))).collect()
 }
 
-/// The installer's own files: the app, the engine, the libraries they run on, the uninstaller and the licences.
+/// The installer's own files: the app, the engine, the libraries they run on, the uninstaller, the licences and the
+/// "Hey Fren" detector the app copies into models.
 fn installed(entry: &Entry) -> bool {
     let name = entry.name.to_string_lossy().to_ascii_lowercase();
-    entry.file && (name.ends_with(".exe") || name.ends_with(".dll") || name == "notices.md")
+    entry.file && (name.ends_with(".exe") || name.ends_with(".dll") || name == "notices.md" || name == "any-voice.onnx")
 }
 
 pub async fn run(db: &Path, args: Args) -> Result<()> {
@@ -220,6 +221,7 @@ mod tests {
             entry("memory", false),
             entry("models", false),
             entry("NOTICES.md", true),
+            entry("any-voice.onnx", true),
             entry("run", false),
             entry("onnxruntime.dll", true),
             entry("ukoo-app.exe", true),

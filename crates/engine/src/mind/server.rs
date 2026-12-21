@@ -164,6 +164,12 @@ impl Servers {
             #[cfg(windows)]
             command.creation_flags(CREATE_NO_WINDOW);
             let mut child = command.spawn().with_context(|| format!("starting {}", self.program.display()))?;
+            #[cfg(windows)]
+            if let Some(handle) = child.raw_handle()
+                && let Err(e) = crate::windows::ends_with_the_engine(handle)
+            {
+                eprintln!("{e:#}: it may outlive Fren if Fren is ended");
+            }
             let note = self.run.join(format!("{}-{}", std::process::id(), child.id().unwrap_or_default()));
             std::fs::write(&note, name)?;
             let base = format!("http://127.0.0.1:{port}");

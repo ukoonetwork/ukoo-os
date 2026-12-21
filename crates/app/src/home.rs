@@ -49,14 +49,26 @@ pub fn hold() -> Held {
 
 /// Asks the folder's app to show its window.
 #[cfg(unix)]
-pub fn wake(pid: i32) {
-    // SAFETY: kill only sends a signal; the pid is the lock holder's, alive while the lock is held.
-    unsafe { libc::kill(pid, libc::SIGUSR1) };
+pub fn wake(pid: Option<i32>) {
+    if let Some(pid) = pid {
+        // SAFETY: kill only sends a signal; the pid is the lock holder's, alive while the lock is held.
+        unsafe { libc::kill(pid, libc::SIGUSR1) };
+    }
 }
 
-/// On Windows the second app quits without a word for now.
-#[cfg(not(unix))]
-pub fn wake(_pid: i32) {}
+/// Windows' file locks are mandatory, so the lock's pid can't be read there: the folder's app waits on a named event.
+#[cfg(windows)]
+pub fn wake(_pid: Option<i32>) {
+    let name = win::wake_name(&ukoo_folder());
+    // SAFETY: the name is a NUL-ended UTF-16 string; the handle, when there is one, is closed here.
+    unsafe {
+        let event = win::OpenEventW(win::EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if event != 0 {
+            win::SetEvent(event);
+            win::CloseHandle(event);
+        }
+    }
+}
 
 /// Before the lock is taken, so a second app's signal can't end this one while it starts; `woken` replaces this.
 #[cfg(unix)]
@@ -77,12 +89,66 @@ pub async fn woken(show: impl Fn()) {
     }
 }
 
-#[cfg(not(unix))]
-pub async fn woken(_show: impl Fn()) {}
+#[cfg(windows)]
+pub async fn woken(show: impl Fn()) {
+    let name = win::wake_name(&ukoo_folder());
+    // SAFETY: the name is a NUL-ended UTF-16 string. The event is auto-reset and lives as long as the app.
+    let event = unsafe { win::CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+    if event == 0 {
+        return;
+    }
+    let (tx, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        // SAFETY: the handle is never closed, so it stays valid for this thread.
+        while unsafe { win::WaitForSingleObject(event, u32::MAX) } == 0 && tx.send(()).is_ok() {}
+    });
+    while wakes.recv().await.is_some() {
+        show();
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn CreateEventW(attributes: *const c_void, manual_reset: i32, initial: i32, name: *const u16) -> isize;
+        pub fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> isize;
+        pub fn SetEvent(event: isize) -> i32;
+        pub fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+        pub fn CloseHandle(handle: isize) -> i32;
+    }
+
+    /// The event's name, one per Ukoo folder as the lock is, so apps on other folders (`--home`) don't wake each other.
+    pub fn wake_name(folder: &Path) -> Vec<u16> {
+        format!("Local\\Ukoo-wake-{:016x}", super::folder_hash(folder)).encode_utf16().chain([0]).collect()
+    }
+}
+
+/// FNV-1a of the folder's lowercased path: the same in every build, unlike std's hasher.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn folder_hash(folder: &std::path::Path) -> u64 {
+    folder
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_folder_has_its_own_wake_and_case_doesnt_change_it() {
+        let (a, b) = (std::path::Path::new(r"C:\Users\Amara\AppData\Local\Ukoo"), std::path::Path::new(r"D:\Ukoo"));
+        assert_ne!(folder_hash(a), folder_hash(b));
+        assert_eq!(folder_hash(a), folder_hash(std::path::Path::new(r"c:\users\amara\appdata\local\ukoo")));
+    }
 
     #[test]
     fn a_second_app_on_the_same_folder_finds_the_first() {

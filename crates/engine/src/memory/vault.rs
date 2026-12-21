@@ -44,10 +44,10 @@ impl MemoryKey {
 
     fn from_hex(text: &str) -> Result<MemoryKey> {
         let text = text.trim();
-        ensure!(text.len() == 128 && text.is_ascii(), "the memory's key in the keychain isn't 64 bytes of hex");
+        ensure!(text.len() == 128 && text.is_ascii(), "the memory's key isn't 64 bytes of hex");
         let mut bytes = [0; 64];
         for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).context("the memory's key in the keychain isn't hex")?;
+            *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).context("the memory's key isn't hex")?;
         }
         Ok(MemoryKey(bytes))
     }

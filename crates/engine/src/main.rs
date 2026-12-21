@@ -79,7 +79,7 @@ enum Command {
         #[command(subcommand)]
         command: Option<memory::library::Command>,
     },
-    /// Download and check what Fren needs on this Mac, or say that it's all here
+    /// Download and check what Fren needs on this computer, or say that it's all here
     Setup(setup::Args),
     /// Take Ukoo off this computer: what setup downloaded, the Minds with it, keeping the memory unless --everything
     Uninstall(setup::uninstall::Args),

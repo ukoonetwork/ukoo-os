@@ -256,7 +256,9 @@ async fn read_topic(store: &Store, llama: &Client, mind: &Mind, lookups: &Lookup
 
 /// The stories the web search has on `words` from the last week.
 async fn search(lookups: &Lookups, words: &str) -> Result<Vec<Story>> {
-    let web = lookups.web().context("there's no web search key in the keychain (README.md, Looking things up)")?;
+    let web = lookups
+        .web()
+        .with_context(|| format!("there's no web search key in {} (README.md, Looking things up)", crate::memory::vault::KEY_STORE))?;
     Ok(web.search_for(words, Sources::News, research::MOST_STORIES).await?.into_iter().map(story).collect())
 }
 

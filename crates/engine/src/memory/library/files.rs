@@ -53,6 +53,9 @@ fn pdfium() -> Result<&'static Pdfium> {
     static LOADED: OnceLock<Result<Pdfium, String>> = OnceLock::new();
     let loaded = LOADED.get_or_init(|| {
         let library: PathBuf = Pdfium::pdfium_platform_library_name_at_path(&crate::models_folder().join(format!("{PDFIUM}-{SYSTEM}")));
+        if !library.is_file() {
+            return Err("the Library's PDF reader isn't set up yet: `ukoo setup` gets it".to_string());
+        }
         Pdfium::bind_to_library(&library).map(Pdfium::new).map_err(|e| format!("PDFium didn't load from {}: {e}", library.display()))
     });
     loaded.as_ref().map_err(|e| anyhow!("{e}"))

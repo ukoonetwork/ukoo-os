@@ -106,9 +106,9 @@ pub fn command(store: &Store, first: Option<Service>) -> Result<()> {
 fn said(order: [Service; 2], keyed: &[Service]) -> String {
     let [first, then] = order;
     let keys = match keyed {
-        [] => "Neither has a key in the keychain, so lookups read Wikipedia (README.md, Looking things up).".to_string(),
-        [only] => format!("Only {} has a key in the keychain, so it's the one asked.", only.name()),
-        _ => "Both have keys in the keychain.".to_string(),
+        [] => format!("Neither has a key in {}, so lookups read Wikipedia (README.md, Looking things up).", vault::KEY_STORE),
+        [only] => format!("Only {} has a key in {}, so it's the one asked.", only.name(), vault::KEY_STORE),
+        _ => format!("Both have keys in {}.", vault::KEY_STORE),
     };
     format!("Lookups ask {}'s web search first, then {}'s. {keys}", first.name(), then.name())
 }
@@ -169,7 +169,7 @@ struct Search {
 
 impl Search {
     fn new(service: Service, key: &str) -> Result<Search> {
-        let mut key = HeaderValue::from_str(key).with_context(|| format!("{}'s key in the keychain isn't one", service.name()))?;
+        let mut key = HeaderValue::from_str(key).with_context(|| format!("{}'s key in {} isn't one", service.name(), vault::KEY_STORE))?;
         // Left out of anything printed about a request.
         key.set_sensitive(true);
         let header = match service {
@@ -241,7 +241,7 @@ fn brave_asked(query: &str, sources: Sources, most: usize) -> (&'static str, Vec
 /// Why a search turned a lookup down, said plainly, for the answers that mean something to fix.
 fn refused(status: u16) -> Option<&'static str> {
     match status {
-        401 => Some("it turned down the key in the keychain"),
+        401 => Some("it turned down the key it was given"),
         402 => Some("its credit is spent until next month"),
         429 => Some("it was asked too often at once"),
         _ => None,
@@ -432,8 +432,9 @@ mod tests {
         assert_eq!(Service::order(Service::Exa), [Service::Exa, Service::Brave]);
         assert_eq!(Service::order(Service::Brave), [Service::Brave, Service::Exa]);
         let both = Service::order(Service::Brave);
-        assert_eq!(said(both, &both), "Lookups ask Brave's web search first, then Exa's. Both have keys in the keychain.");
-        assert!(said(both, &[Service::Exa]).ends_with("Only Exa has a key in the keychain, so it's the one asked."));
+        let store = vault::KEY_STORE;
+        assert_eq!(said(both, &both), format!("Lookups ask Brave's web search first, then Exa's. Both have keys in {store}."));
+        assert!(said(both, &[Service::Exa]).ends_with(&format!("Only Exa has a key in {store}, so it's the one asked.")));
         assert!(said(both, &[]).contains("lookups read Wikipedia (README.md"));
     }
 
