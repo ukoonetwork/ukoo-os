@@ -622,7 +622,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 // A step opened on the page asks for its smaller steps as they'd say it, so it goes through as a turn.
                 FromPage::Upload { name, bytes } => {
                     let parts = Parts { mind: &mind, mouth: mouth.as_deref().filter(|_| !turns.muted()), ..parts };
-                    if let Err(e) = library::uploaded(parts, &name, &bytes) {
+                    if let Err(e) = library::uploaded(parts, &name, &bytes).await {
                         screen.note(&format!("The Library couldn't add {name}: {e:#}"));
                     }
                     None
