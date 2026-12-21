@@ -24,7 +24,7 @@ Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https
 The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
 
 - **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway. Or install it from Terminal, which skips that step: `curl -fsSL https://ukoo.network/install.sh | sh` downloads the latest release, checks it against its SHA-256 and puts it in Applications. Run it again to update.
-- **Windows:** if you see "Windows protected your PC", click More info, then Run anyway.
+- **Windows:** if you see "Windows protected your PC", click More info, then Run anyway. Or install it from PowerShell, which skips that warning: `irm https://ukoo.network/install.ps1 | iex` downloads the latest release, checks it against its SHA-256 and installs it for you. Run it again to update.
 
 On its first start, the app sets itself up in its window: it takes your name, a voice and a check of the microphone while the downloads come.
 
@@ -140,4 +140,4 @@ Ukoo OS is designed and directed by its founder, who decides what it should do, 
 
 ## The Ukoo name and logo
 
-The licences cover the code, not the names Ukoo, Ukoo OS, Fren and UFren or the giraffe-head logo. You may say your work is based on Ukoo OS or works with it, talk about the project by name, and pass on unchanged builds. Please ask first before calling a changed build Ukoo or Fren or putting the logo on it, using the names or the logo so it looks as if Ukoo endorses you or in your own product, company or domain name, or selling hosting or devices under the Ukoo name: hello@ukoo.network.
+The licences cover the code, not the names Ukoo, Ukoo OS, Fren and UFren or the giraffe-head logo. You may say your work is based on Ukoo OS or works with it, talk about the project by name, and pass on unchanged builds. Please ask first before calling a changed build Ukoo or Fren or putting the logo on it, using the names or the logo so it looks as if Ukoo endorses you or in your own product, company or domain name, or selling hosting or devices under the Ukoo name: contact@ukoo.network.
