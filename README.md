@@ -23,7 +23,7 @@ Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https
 
 The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
 
-- **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway.
+- **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway. Or install it from Terminal, which skips that step: `curl -fsSL https://ukoo.network/install.sh | sh` downloads the latest release, checks it against its SHA-256 and puts it in Applications. Run it again to update.
 - **Windows:** if you see "Windows protected your PC", click More info, then Run anyway.
 
 On its first start, the app sets itself up in its window: it takes your name, a voice and a check of the microphone while the downloads come.
