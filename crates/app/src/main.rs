@@ -383,3 +383,22 @@ fn open_link(link: &str) {
         unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
     });
 }
+
+#[cfg(test)]
+mod tests {
+    // A call the page makes without its permission is refused, and the page can't tell that from any other failure.
+    #[test]
+    fn every_call_the_page_makes_is_allowed() {
+        let page = include_str!("../../engine/src/body/page.html");
+        let allowed = include_str!("../capabilities/main.json");
+        let made: std::collections::BTreeSet<&str> = page.split("invoke(\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert!(made.len() > 10, "the page's calls are found: {made:?}");
+        for call in made {
+            let permission = match call.strip_prefix("plugin:") {
+                Some(plugin) => format!("\"core:{}\"", plugin.replace('|', ":allow-")),
+                None => format!("\"allow-{}\"", call.replace('_', "-")),
+            };
+            assert!(allowed.contains(&permission), "the page calls {call} but capabilities/main.json doesn't allow it");
+        }
+    }
+}
