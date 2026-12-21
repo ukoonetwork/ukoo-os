@@ -565,6 +565,75 @@ impl NoEcho {
     }
 }
 
+/// Opens a reply with `lead`, such as "Actually,", when the engine knows the reply corrects what was just said. After
+/// "I can't browse the internet." the 1.7B went on "I can look things up online…", right but never with "Actually"
+/// (0 of 42 in corrects_what_it_can_do, the 4B 40), so the two lines sounded like a contradiction. A reply that already
+/// opens with the lead's word goes as it comes; any other waits only for its first word.
+pub struct LeadsWith {
+    lead: Option<&'static str>,
+    held: String,
+    through: bool,
+    pub added: bool,
+}
+
+impl LeadsWith {
+    /// With no lead, everything goes as it comes.
+    pub fn new(lead: Option<&'static str>) -> Self {
+        Self { lead, held: String::new(), through: lead.is_none(), added: false }
+    }
+
+    /// What of the reply can go out now.
+    pub fn push(&mut self, piece: &str) -> String {
+        if self.through {
+            return piece.to_string();
+        }
+        self.held.push_str(piece);
+        let opening = self.held.trim_start();
+        if opening.find(|c: char| c.is_whitespace() || c == ',').is_none() {
+            return String::new();
+        }
+        self.lead_in()
+    }
+
+    /// The rest, once the reply is complete.
+    pub fn finish(&mut self) -> Option<String> {
+        let rest = if self.through || self.held.trim().is_empty() { std::mem::take(&mut self.held) } else { self.lead_in() };
+        (!rest.is_empty()).then_some(rest)
+    }
+
+    /// `say` as it went out: the lead before it when one was added.
+    pub fn onto(&self, say: &str) -> String {
+        match self.lead.filter(|_| self.added) {
+            Some(lead) => format!("{lead} {}", lowered(say.trim_start())),
+            None => say.to_string(),
+        }
+    }
+
+    fn lead_in(&mut self) -> String {
+        self.through = true;
+        let held = std::mem::take(&mut self.held);
+        let Some(lead) = self.lead else { return held };
+        let word = |text: &str| text.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase();
+        if word(&held) == word(lead) {
+            return held;
+        }
+        self.added = true;
+        format!("{lead} {}", lowered(held.trim_start()))
+    }
+}
+
+/// A reply's first letter in lower case after a lead when its first word is a common one; "I" and names stay.
+fn lowered(text: &str) -> String {
+    const COMMON: [&str; 16] =
+        ["none", "no", "the", "that", "this", "it", "it's", "there", "you", "my", "we", "what", "sure", "yes", "of", "only"];
+    let first = text.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or_default().to_lowercase().replace('\u{2019}', "'");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) if COMMON.contains(&first.as_str()) => c.to_lowercase().chain(chars).collect(),
+        _ => text.to_string(),
+    }
+}
+
 /// Their lines since Fren last spoke, before the newest one it's answering now.
 pub fn unanswered(messages: &[Message]) -> Vec<String> {
     let Some((_, before)) = messages.split_last() else { return Vec::new() };
@@ -772,6 +841,34 @@ mod tests {
     use super::*;
 
     use serde_json::{Value, json};
+
+    fn led(lead: Option<&'static str>, pieces: &[&str]) -> (String, bool) {
+        let mut leads = LeadsWith::new(lead);
+        let mut out: String = pieces.iter().map(|piece| leads.push(piece)).collect();
+        out.push_str(&leads.finish().unwrap_or_default());
+        (out, leads.added)
+    }
+
+    #[test]
+    fn a_correction_opens_with_actually_whoever_wrote_it() {
+        let lead = Some("Actually,");
+        assert_eq!(led(lead, &["I can", " look things up."]), ("Actually, I can look things up.".to_string(), true));
+        assert_eq!(led(lead, &["Act", "ually, I can."]), ("Actually, I can.".to_string(), false), "one already there stays");
+        assert_eq!(led(lead, &["actually I can"]), ("actually I can".to_string(), false));
+        assert_eq!(led(lead, &["None of my", " skills send messages."]), ("Actually, none of my skills send messages.".to_string(), true));
+        assert_eq!(led(lead, &["I'm not able to text you."]), ("Actually, I'm not able to text you.".to_string(), true), "\"I\" stays");
+        assert_eq!(
+            led(lead, &["Wikipedia is", " where I look."]),
+            ("Actually, Wikipedia is where I look.".to_string(), true),
+            "a name stays"
+        );
+        assert_eq!(led(lead, &["OK."]), ("Actually, OK.".to_string(), true), "a reply of one word, at the end");
+        assert_eq!(led(lead, &[""]), (String::new(), false), "nothing said, nothing led");
+        assert_eq!(led(None, &["I can", " look."]), ("I can look.".to_string(), false));
+        let mut leads = LeadsWith::new(lead);
+        leads.push("I can look things up.");
+        assert_eq!(leads.onto("I can look things up."), "Actually, I can look things up.");
+    }
 
     #[test]
     fn a_beat_after_a_question_asks_nothing() {

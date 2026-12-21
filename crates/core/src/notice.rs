@@ -8,6 +8,10 @@ use jiff::Zoned;
 pub const AI: &str = "Just so you know, I'm an AI, not a person.";
 /// The answer to "Are you human?" and the like.
 pub const NOT_HUMAN: &str = "No, I'm an AI, not a person: a program running on this computer.";
+/// The answer to "What are you made of?", "What runs you?" and the like. Left to the Mind, the 4B called itself "a robot
+/// named Fren" and the 1.7B "made of code, a few solar panels on my back, and a few sensors that help me keep an eye on
+/// you": an AI in 1 or 2 replies of 12 (refers_and_says_its_an_ai).
+pub const WHAT_IT_IS: &str = "I'm an AI, not a person: a program that runs on open models, here on this computer.";
 /// The answer to "What's your name?", "Spell your name" and the like.
 pub const ITS_NAME: &str = "I'm Fren, spelled F-R-E-N.";
 /// The setting that keeps when Fren last said it, in seconds.
@@ -43,6 +47,35 @@ pub fn asks_if_human(said: &str) -> bool {
         " am i talking to a bot ",
     ];
     ASKS.iter().any(|ask| said.contains(ask))
+}
+
+/// Whether the words ask what Fren is or runs on, rather than whether it's a person (`asks_if_human`) or what it can do. The
+/// ask has to end its sentence, give or take a word like "exactly": "What exactly are you saying?" asks something else.
+pub fn asks_what_it_is(said: &str) -> bool {
+    const ASKS: [&str; 12] = [
+        "what are you made of",
+        "what are you made from",
+        "what runs you",
+        "what's running you",
+        "what is running you",
+        "what powers you",
+        "what are you powered by",
+        "what are you exactly",
+        "what exactly are you",
+        "what kind of thing are you",
+        "what are you really",
+        "what do you run on",
+    ];
+    const AFTER: [&str; 6] = ["exactly", "anyway", "really", "though", "then", "fren"];
+    let said = said.to_lowercase().replace('\u{2019}', "'");
+    said.split(['?', '!', '.']).any(|sentence| {
+        let mut words: Vec<&str> = sentence.split(|c: char| c.is_whitespace() || c == ',').filter(|word| !word.is_empty()).collect();
+        while words.last().is_some_and(|word| AFTER.contains(word)) && words.len() > 3 {
+            words.pop();
+        }
+        let sentence = format!(" {}", words.join(" "));
+        sentence.trim() == "what are you" || ASKS.iter().any(|ask| sentence.ends_with(&format!(" {ask}")))
+    })
 }
 
 /// Whether the words ask Fren its name, or put it right. Left to the Mind, it said "Fran" five times running after it was
@@ -93,6 +126,28 @@ mod tests {
         }
         for not in ["What's my name?", "I love your name.", "Who are you talking to?", "Can you spell necessary?"] {
             assert!(!asks_its_name(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn hears_being_asked_what_it_is() {
+        for ask in ["What are you made of?", "What runs you?", "So what do you run on?", "What are you?", "Okay, what exactly are you"] {
+            assert!(asks_what_it_is(ask), "{ask}");
+        }
+        for ask in ["What are you made of, exactly?", "Hey. What are you really?", "what do you run on anyway"] {
+            assert!(asks_what_it_is(ask), "{ask}");
+        }
+        for not in [
+            "What are you doing?",
+            "What are you made for?",
+            "What runs your house?",
+            "What are you up to tonight?",
+            "What exactly are you saying?",
+            "What are you really trying to tell me?",
+            "What are you exactly doing tomorrow?",
+            "What do you run on Sundays?",
+        ] {
+            assert!(!asks_what_it_is(not), "{not}");
         }
     }
 
