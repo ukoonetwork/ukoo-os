@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/9a9f335c-2d8e-478d-9aaf-6eaf6189edf5
 
 ## Get Ukoo
 
-Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 16 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; the models take about 8 GB of disk.
+Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 8 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; under 12 GB, Fren thinks with UFren's smaller 1.7B Mind. The models take about 8 GB of disk.
 
 The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
 

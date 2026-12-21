@@ -657,9 +657,10 @@ fn folder_of(url: &str) -> &str {
     url.rsplit_once('/').map_or(url, |(folder, _)| folder)
 }
 
-/// The least memory Fren runs in: Apple's 16 GB, which macOS counts in gigabytes of 2^30 bytes.
+/// The least memory Fren runs in on a Mac: Apple's 8 GB, which macOS counts in gigabytes of 2^30 bytes. Under 12 GB it
+/// thinks with the 1.7B (`SMALL_MIND_BELOW`) and runs lean, as an 8 GB PC does.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const LEAST_MEMORY: u64 = 16 << 30;
+const LEAST_MEMORY: u64 = 8 << 30;
 
 /// Why this Mac can't run Fren, from its chip, macOS version and memory: none when it can.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -673,10 +674,8 @@ pub fn check_mac(arch: &str, macos: &str, memory: u64) -> Vec<String> {
         stops.push(format!("Ukoo OS needs macOS 14 or later; this Mac has {macos}."));
     }
     if memory < LEAST_MEMORY {
-        stops.push(format!(
-            "Ukoo OS needs 16 GB of memory or more: Fren uses about 7 GB as it talks, and this Mac has {} GB.",
-            memory >> 30
-        ));
+        stops
+            .push(format!("Ukoo OS needs 8 GB of memory or more: Fren uses about 5 GB as it talks, and this Mac has {} GB.", memory >> 30));
     }
     stops
 }
@@ -932,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_without_an_apple_chip_an_old_macos_or_16_gb_stops() {
+    fn a_mac_without_an_apple_chip_an_old_macos_or_8_gb_stops() {
         assert!(check_windows("x86_64", 8_465_000_000).is_empty(), "an 8 GB laptop with some given to its graphics");
         assert_eq!(check_windows("aarch64", 16 << 30).len(), 1);
         assert_eq!(check_windows("x86_64", 4 << 30).len(), 1);
@@ -948,11 +947,13 @@ mod tests {
         assert_eq!(glibc(""), None);
         assert!(check_mac("aarch64", "26.5", 24 << 30).is_empty());
         assert!(check_mac("aarch64", "15.0", 17_179_869_184).is_empty(), "macOS's count for a 16 GB Mac");
+        assert!(check_mac("aarch64", "15.0", 8_589_934_592).is_empty(), "an 8 GB MacBook Air, which gets the 1.7B");
+        assert_eq!(built_in_mind(Some(8_589_934_592)).to, "models/minds/ufren-0.3-1.7b.gguf");
         assert_eq!(check_mac("x86_64", "15.1", 32 << 30).len(), 1);
         assert_eq!(check_mac("aarch64", "13.6.1", 32 << 30), ["Ukoo OS needs macOS 14 or later; this Mac has 13.6.1."]);
         assert_eq!(
-            check_mac("aarch64", "15.0", 8 << 30),
-            ["Ukoo OS needs 16 GB of memory or more: Fren uses about 7 GB as it talks, and this Mac has 8 GB."]
+            check_mac("aarch64", "15.0", 4 << 30),
+            ["Ukoo OS needs 8 GB of memory or more: Fren uses about 5 GB as it talks, and this Mac has 4 GB."]
         );
     }
 }
