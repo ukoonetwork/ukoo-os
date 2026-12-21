@@ -404,6 +404,10 @@ pub fn unkept(doing: &str) -> String {
     )
 }
 
+/// How a correction after `can_after_all` or `cant_promise` opens, whatever the Mind writes: the engine puts it there when
+/// the Mind leaves it off.
+pub const CORRECTS: &str = "Actually,";
+
 /// What the Mind reads, spoken already, when its "say" said it can't do what a skill on offer does, told `plainly`.
 pub fn can_after_all(plainly: &str) -> String {
     format!(
