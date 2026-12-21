@@ -140,4 +140,4 @@ Ukoo OS is designed and directed by its founder, who decides what it should do, 
 
 ## The Ukoo name and logo
 
-The licences cover the code, not the names Ukoo, Ukoo OS, Fren and UFren or the giraffe-head logo. You may say your work is based on Ukoo OS or works with it, talk about the project by name, and pass on unchanged builds. Please ask first before calling a changed build Ukoo or Fren or putting the logo on it, using the names or the logo so it looks as if Ukoo endorses you or in your own product, company or domain name, or selling hosting or devices under the Ukoo name: hello@ukoo.network.
+The licences cover the code, not the names Ukoo, Ukoo OS, Fren and UFren or the giraffe-head logo. You may say your work is based on Ukoo OS or works with it, talk about the project by name, and pass on unchanged builds. Please ask first before calling a changed build Ukoo or Fren or putting the logo on it, using the names or the logo so it looks as if Ukoo endorses you or in your own product, company or domain name, or selling hosting or devices under the Ukoo name: contact@ukoo.network.

@@ -2054,7 +2054,7 @@
         <div class="gset" id="logs-set" hidden>
           <h3 class="ghead">Help</h3>
           <div class="grp">
-            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z"/><path d="M3.5 7.5 12 11.5l8.5-4M12 11.5v9"/></svg></span><div class="txt"><h4>Export logs</h4><p>A zip of last week’s logs to send to support@ukoo.network. Nothing anyone said is in it, and nothing is sent by itself</p>
+            <div class="row"><span class="ric" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z"/><path d="M3.5 7.5 12 11.5l8.5-4M12 11.5v9"/></svg></span><div class="txt"><h4>Export logs</h4><p>A zip of last week’s logs to send to contact@ukoo.network. Nothing anyone said is in it, and nothing is sent by itself</p>
               <p class="said" id="logs-said" aria-live="polite" hidden></p></div>
               <button class="btn" id="logs-go" type="button">Export</button></div>
           </div>
@@ -2386,7 +2386,7 @@
     try {
       const made = await window.__TAURI_INTERNALS__.invoke("export_logs");
       const megabytes = made.bytes < 1e6 ? "under 1 MB" : `${(made.bytes / 1e6).toFixed(1)} MB`;
-      said.textContent = `Saved ${made.name} in ${made.folder}, ${megabytes}. Email it to support@ukoo.network with a line on what happened.`;
+      said.textContent = `Saved ${made.name} in ${made.folder}, ${megabytes}. Email it to contact@ukoo.network with a line on what happened.`;
     } catch (e) {
       said.textContent = `The logs couldn't be exported: ${e}`;
     }
