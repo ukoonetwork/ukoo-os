@@ -18,7 +18,7 @@ Ukoo OS runs on the work of others, under their licences.
 
 ## Inside the programs Ukoo ships
 
-The Ukoo app and its DMG, the Mac bundle and the Windows installer.
+The Ukoo app and its DMG, the Mac bundle, the Windows installer, and the Linux AppImage and .deb.
 
 | Part | Licence | Source |
 |---|---|---|
@@ -46,11 +46,11 @@ The detector learned from voices made with Kokoro v1.0 by hexgrad (Apache-2.0), 
 | CED tiny, in sherpa-onnx's packaging | Apache-2.0; its checkpoint CC BY 4.0; its labels from Google's AudioSet (CC BY 4.0, the ontology CC BY-SA 4.0) |
 | PDFium, Chromium's PDF library, in Benoit Blanchon's builds | BSD-3-Clause and Apache-2.0, the builds MIT; the archive carries its parts' licences |
 | PaddleOCR PP-OCRv3's English line finder and reader, by Baidu, in RapidOCR's ONNX conversions | Apache-2.0 |
-| llama.cpp and ggml, by the ggml authors: its server, in their own builds (Metal on a Mac, Vulkan on Windows) | MIT |
+| llama.cpp and ggml, by the ggml authors: its server, in their own builds (Metal on a Mac, Vulkan on Windows, and on Linux with an Intel or AMD processor) | MIT |
 | UFren 0.3, Ukoo's fine-tune of Qwen3-4B-Instruct-2507 by Qwen (© 2024 Alibaba Cloud) | Apache-2.0 |
 | Qwen3-VL 2B Instruct, by Qwen, as ollama.com serves it | Apache-2.0 |
 | EmbeddingGemma 300M, by Google, as ggml-org converted it | Gemma Terms of Use (ai.google.dev/gemma/terms) and its Prohibited Use Policy (ai.google.dev/gemma/prohibited_use_policy) |
-| ffmpeg, only when the computer has none: Martin Riedl's build on a Mac, Gyan's on Windows | GPL-3.0-or-later, run as a program of its own |
+| ffmpeg, only when the computer has none: Martin Riedl's build on a Mac or Linux, Gyan's on Windows | GPL-3.0-or-later, run as a program of its own |
 
 ## Services Fren uses as it runs
 

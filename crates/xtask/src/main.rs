@@ -2,12 +2,14 @@
 //! against its SHA-256; the engine links them, so a fresh clone runs this before its first build.
 //!
 //! `cargo xtask pack`: the Ukoo app and its DMG, on a Mac, with the engine inside as `ukoo serve`'s program and the two
-//! libraries in Contents/Frameworks. Signed ad hoc; needs the Tauri CLI (`cargo tauri`).
+//! libraries in Contents/Frameworks. Signed ad hoc; needs the Tauri CLI (`cargo tauri`). On Linux, the AppImage and the
+//! .deb (linux.rs); `--release` lets them update, as a release's do.
 //!
 //! `cargo xtask release <tag>`: a draft on the releases page that release builds of Ukoo update from (release.rs).
 //!
 //! `cargo xtask minds`: signs minds.json and puts it on the `minds` release, where every Ukoo looks for new Minds.
 
+mod linux;
 mod release;
 
 use std::env;
@@ -94,7 +96,7 @@ const SIDECAR: &str =
 /// The app: the engine built for it, then Tauri's bundle around it. Returns the folder of bundles.
 fn build_app(build: &Build) -> Result<PathBuf, String> {
     if env::consts::OS != "macos" {
-        return Err("the app is packed on a Mac only so far".into());
+        return Err("this packs the Mac app; windows.yml shows how Windows' installer is made".into());
     }
     let lib = fetch()?;
     let root = root();
@@ -111,11 +113,7 @@ fn build_app(build: &Build) -> Result<PathBuf, String> {
     std::fs::copy(build.engine.join("release/ukoo"), &sidecar).map_err(|e| e.to_string())?;
     // In the app the libraries are in Contents/Frameworks, never in this checkout.
     run(Command::new("install_name_tool").arg("-delete_rpath").arg(&lib).arg(&sidecar))?;
-    let detector = root.join("models/keywords/any-voice.onnx");
-    let bytes = std::fs::read(&detector).map_err(|e| format!("{}: {e}", detector.display()))?;
-    if sha256(&bytes) != DETECTOR_SHA256 {
-        return Err(format!("{} isn't the detector the Windows build ships", detector.display()));
-    }
+    check_detector(&root)?;
     let mut tauri = cargo(&app, &build.app);
     tauri.env("CI", "true").args(["tauri", "build", "--bundles", "app,dmg", "--config", SIDECAR]);
     for config in &build.configs {
@@ -123,6 +121,15 @@ fn build_app(build: &Build) -> Result<PathBuf, String> {
     }
     run(&mut tauri)?;
     Ok(build.app.join("release/bundle"))
+}
+
+fn check_detector(root: &Path) -> Result<(), String> {
+    let detector = root.join("models/keywords/any-voice.onnx");
+    let bytes = std::fs::read(&detector).map_err(|e| format!("{}: {e}", detector.display()))?;
+    if sha256(&bytes) != DETECTOR_SHA256 {
+        return Err(format!("{} isn't the detector the Windows build ships", detector.display()));
+    }
+    Ok(())
 }
 
 /// The app for this Mac, signed ad hoc.
@@ -174,6 +181,7 @@ fn main() -> ExitCode {
                 println!("Before cargo: export SHERPA_ONNX_LIB_DIR={}", lib.display());
             }
         }),
+        "pack" if env::consts::OS == "linux" => linux::pack(env::args().nth(2).as_deref() == Some("--release")),
         "pack" => pack(),
         "release" => release::release(env::args().nth(2)),
         "minds" => release::minds(),

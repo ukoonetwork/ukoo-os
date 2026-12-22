@@ -1,6 +1,6 @@
 // On Windows Ukoo is a window, not a console program, so no empty console opens beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Ukoo for Mac: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them. Everything
+//! Ukoo's app: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them. Everything
 //! Fren does stays in the engine; the page calls the app only to print, which macOS leaves to it, to uninstall Ukoo,
 //! which takes the app too, to forget or export the memory, which needs Fren stopped, and to export the logs.
 //!
@@ -12,6 +12,8 @@ mod account;
 mod client;
 mod engine;
 mod home;
+#[cfg(target_os = "linux")]
+mod linux;
 mod logs;
 mod memory;
 #[cfg(target_os = "macos")]
@@ -75,6 +77,8 @@ struct Items {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    linux::before_window();
     let (page, args) = arguments();
     // Held until the app quits; an app showing `ukoo talk`'s page runs no Fren, so it needs none.
     let _folder = match page {
@@ -142,6 +146,8 @@ fn main() {
             tauri::async_runtime::spawn(show_muted(app.handle().clone(), muted, items));
             let woken = app.handle().clone();
             tauri::async_runtime::spawn(async move { home::woken(|| open(&woken)).await });
+            #[cfg(target_os = "linux")]
+            tauri::async_runtime::spawn(linux::quit_when_told(app.handle().clone()));
             let handle = app.handle().clone();
             if let Some(engine) = &handle.state::<Shell>().engine {
                 engine.set_looks(update::daily(&handle));
@@ -160,9 +166,9 @@ fn main() {
         .manage(account::Account::default())
         .on_window_event(|window, event| match event {
             // Closing the window hides it: Fren keeps running, and Open Ukoo brings it back. Once Ukoo is uninstalled it
-            // quits, and the app goes after it.
+            // quits, and the app goes after it; so it does where no tray icon would show that Fren still listens.
             WindowEvent::CloseRequested { api, .. } => {
-                if window.app_handle().state::<Shell>().uninstalled.load(Ordering::SeqCst) {
+                if window.app_handle().state::<Shell>().uninstalled.load(Ordering::SeqCst) || !has_tray() {
                     window.app_handle().exit(0);
                 } else {
                     api.prevent_close();
@@ -254,10 +260,18 @@ fn tray(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Items)> {
     Ok((menu, Items { talk, mute, mic, open: open_item }))
 }
 
-/// The menu-bar icon: the Mac tints its black one to the bar, while Windows draws an icon as it is, so there it's bone
-/// with a dark edge, seen on a dark or a light taskbar.
+/// Whether an icon in the menu bar or the tray says Ukoo runs while its window is closed.
+fn has_tray() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::has_tray();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// The menu-bar icon: the Mac tints its black one to the bar, while Windows and Linux draw an icon as it is, so there
+/// it's bone with a dark edge, seen on a dark or a light taskbar.
 fn tray_icon(muted: bool) -> tauri::image::Image<'static> {
-    match (cfg!(windows), muted) {
+    match (!cfg!(target_os = "macos"), muted) {
         (false, false) => tauri::include_image!("icons/tray.png"),
         (false, true) => tauri::include_image!("icons/tray-muted.png"),
         (true, false) => tauri::include_image!("icons/tray-windows.png"),
@@ -291,6 +305,7 @@ fn open(app: &AppHandle) {
         engine.start_if_stopped();
     }
     if let Some(window) = app.get_webview_window(MAIN) {
+        eprintln!("Ukoo: the window comes up");
         window.show().ok();
         window.set_focus().ok();
     }
@@ -333,7 +348,7 @@ fn show(app: &AppHandle, address: Url) {
     let window = window.title_bar_style(TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(LogicalPosition::new(22.0, 33.0));
     let made = window
         .background_color(Color(5, 5, 5, 255))
-        .initialization_script(format!("window.ukooApp = {runs:?};"))
+        .initialization_script(format!("window.ukooApp = {runs:?}; window.ukooTray = {};", has_tray()))
         // The window shows only Fren's page; a link out opens in the browser.
         .on_navigation(|url| own(url) || outside(url))
         .on_new_window(|url, _| {
@@ -358,8 +373,10 @@ fn own(url: &Url) -> bool {
 /// Opens a web link in the browser; always false, since the window itself never goes there.
 fn outside(url: &Url) -> bool {
     if matches!(url.scheme(), "http" | "https") {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         std::process::Command::new("/usr/bin/open").arg(url.as_str()).spawn().ok();
+        #[cfg(target_os = "linux")]
+        linux::open(url.as_str()).ok();
         #[cfg(windows)]
         open_link(url.as_str());
     }

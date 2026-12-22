@@ -2,7 +2,7 @@
 
 A voice assistant that runs on your own computer. Say "Hey Fren" and talk: Fren hears you, thinks and answers on the computer itself, and remembers what you tell it in an encrypted memory there. It goes online only to look something up, to download its models and, in the released app, to sign in, to check once a day for a new version and to say once a day that it was opened.
 
-**Status:** early, and used by very few people so far. It runs on Macs with Apple silicon, and on Windows PCs, where it's newer and less tried. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
+**Status:** early, and used by very few people so far. It runs on Macs with Apple silicon, and on Windows and Linux PCs, where it's newer and less tried. It's for adults. Fren is an AI, not a person, and not a crisis service: if you or someone else is in danger, call your local emergency number.
 
 Fren on a Mac, in one take: a talk, a lesson from a document in its Library, then a search of its memory.
 
@@ -19,12 +19,13 @@ https://github.com/user-attachments/assets/9a9f335c-2d8e-478d-9aaf-6eaf6189edf5
 
 ## Get Ukoo
 
-Download the app for [Mac](https://ukoo.network/download/mac) or [Windows](https://ukoo.network/download/windows), both from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 8 GB of memory, or a 64-bit Windows PC, Intel or AMD, with 8 GB; under 12 GB, Fren thinks with UFren's smaller 1.7B Mind. The models take about 8 GB of disk.
+Download the app for [Mac](https://ukoo.network/download/mac), [Windows](https://ukoo.network/download/windows) or Linux ([AppImage](https://ukoo.network/download/linux), [.deb](https://ukoo.network/download/linux-deb)), all from the [latest release](https://github.com/ukoonetwork/ukoo-os/releases/latest), or [build it yourself](#build-and-run). It needs a Mac with Apple silicon, macOS 15 or later and 8 GB of memory, or a 64-bit PC, Intel or AMD, with 8 GB and Windows 10 or 11, or a Linux as new as Ubuntu 22.04 or Debian 12; under 12 GB, Fren thinks with UFren's smaller 1.7B Mind. The models take about 8 GB of disk.
 
-The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time:
+The app isn't notarized by Apple or signed for Windows yet, so each warns you the first time; on Linux, one line avoids it:
 
 - **Mac:** drag Ukoo to Applications and open it from there. If your Mac says it can't check Ukoo, open System Settings > Privacy & Security and click Open Anyway. Or install it from Terminal, which skips that step: `curl -fsSL https://ukoo.network/install.sh | sh` downloads the latest release, checks it against its SHA-256 and puts it in Applications. Run it again to update.
 - **Windows:** if you see "Windows protected your PC", click More info, then Run anyway. Or install it from PowerShell, which skips that warning: `irm https://ukoo.network/install.ps1 | iex` downloads the latest release, checks it against its SHA-256 and installs it for you. Run it again to update.
+- **Linux:** `curl -fsSL https://ukoo.network/install.sh | sh` downloads the latest AppImage, checks it against its SHA-256 and puts it in `~/.local/share/ukoo` and your apps menu, with no admin password; Ukoo then updates itself. On Ubuntu, Debian or Mint you can install the .deb instead, with `sudo apt install ./Ukoo-linux.deb`; each update asks for your password. Where the desktop shows no tray icons, as on Fedora, closing the window quits Ukoo.
 
 On its first start, the app sets itself up in its window: it takes your name, a voice and a check of the microphone while the downloads come.
 
@@ -98,10 +99,11 @@ open target/app/release/bundle/macos/Ukoo.app
 - The app can't be used until someone signs in: it asks for an email, then the 6-digit code ukoo.network sends to it, and Fren stays muted until then; Settings → This Mac → Account signs out. The install's id and sign-in are kept in the app's config folder (`account.json`, readable only by your user). A debug build sends no daily beat; `UKOO_ACCOUNTS=<address>` points sign-in and the beat at another server, to try them.
 - Each home has its own memory, key, logs and downloads. To share the models, Minds included, instead of fetching them again, link its `models` folder to the first one's before its first start: `mkdir -p ~/ukoo-try/.ukoo && ln -s ~/.ukoo/models ~/ukoo-try/.ukoo/models`.
 
-### Windows and Linux
+### The app on Windows and Linux
 
 - On Windows, CI builds the installer: [windows.yml](.github/workflows/windows.yml) shows each step, from the libraries to the installer.
-- On Linux, `ukoo` builds on Ubuntu 22.04 or later, on Intel and AMD or 64-bit ARM processors, as CI checks on Ubuntu 24.04 and, on ARM, 22.04. Fren runs with 8 GB of memory or more, on Ubuntu 22.04 or later on Intel and AMD and on 24.04 or later on ARM, since llama.cpp's ARM build needs it: on a Jetson Orin that's JetPack 7.2, on a Raspberry Pi 5 Raspberry Pi OS Trixie, though nothing has run on either yet. Export the `SHERPA_ONNX_LIB_DIR` line `cargo xtask fetch` prints before building. `ukoo setup` gets llama.cpp's Linux build, which runs the Mind on the processor, and the same models as on a Mac. `ukoo talk` doesn't open the face page there: it's at the address it prints.
+- On Linux, `cargo xtask pack` makes the AppImage and the .deb, as [linux.yml](.github/workflows/linux.yml) does on Ubuntu 22.04: it needs the packages listed there, the Tauri CLI and the detector in `models/keywords`. `crates/app/linux/opens.sh` installs one in a container and opens it.
+- On Linux, `ukoo` builds on Ubuntu 22.04 or later, on Intel and AMD or 64-bit ARM processors, as CI checks on Ubuntu 24.04 and, on ARM, 22.04. Fren runs with 8 GB of memory or more, on Ubuntu 22.04 or later on Intel and AMD and on 24.04 or later on ARM, since llama.cpp's ARM build needs it: on a Jetson Orin that's JetPack 7.2, on a Raspberry Pi 5 Raspberry Pi OS Trixie, though nothing has run on either yet. Export the `SHERPA_ONNX_LIB_DIR` line `cargo xtask fetch` prints before building. `ukoo setup` gets llama.cpp's Linux build, which on Intel and AMD runs the Mind on the graphics card through Vulkan, or on the processor without one, and on ARM on the processor, and the same models as on a Mac. `ukoo talk` doesn't open the face page there: it's at the address it prints.
 
 ## Checks
 
@@ -122,7 +124,7 @@ On a Mac, the app too: `cargo clippy --release -p ukoo-app --all-targets -- -D w
 | `crates/engine/` | The `ukoo` program: conversation, memory, voice, the face page, setup, and the Guardian, which checks every move a robot body makes. A body over rosbridge needs it built in: `cargo build --release --features robot`. [Its README](crates/engine/README.md) lists the commands. |
 | `crates/core/` | Fren's decisions, with no I/O: what the Mind reads, the skills it may choose, and how its words come out. |
 | `crates/protocol/` | The messages between the engine and its clients, a crate of its own so any client can use it. |
-| `crates/app/` | The Ukoo app for Mac and Windows, on Tauri: a window on the face page, and an icon in the menu bar or the tray. |
+| `crates/app/` | The Ukoo app for Mac, Windows and Linux, on Tauri: a window on the face page, and an icon in the menu bar or the tray. |
 | `crates/xtask/` | `cargo xtask fetch` and `cargo xtask pack`, and the maintainer's `cargo xtask release`, which drafts a release and signs its updates, and `cargo xtask minds`, which signs and uploads the Minds list. |
 
 Releases are tagged by version, such as v0.0.1.

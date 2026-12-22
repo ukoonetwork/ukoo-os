@@ -29,6 +29,8 @@ pub struct Args {
 
 /// The memory's folder, inside the Ukoo folder (main.rs).
 const MEMORY: &str = "memory";
+/// The memory's key, on Linux (vault.rs): without it a memory that stays can't be read. The keychain holds it elsewhere.
+const KEYS: &str = "keys";
 /// What main.rs calls the Ukoo folder: one named anything else is never emptied.
 const FOLDER: &str = if cfg!(windows) { "Ukoo" } else { ".ukoo" };
 /// What says where the Ukoo folder is.
@@ -42,10 +44,11 @@ pub struct Entry {
     pub file: bool,
 }
 
-/// What goes from the top of the Ukoo folder: all of it but the memory, unless `everything`, and on Windows but the
-/// files the installer put there, which its own uninstaller removes once the app has quit.
+/// What goes from the top of the Ukoo folder: all of it but the memory and its key, unless `everything`, and on Windows
+/// but the files the installer put there, which its own uninstaller removes once the app has quit.
 pub fn to_remove(entries: &[Entry], everything: bool, windows: bool) -> Vec<&Entry> {
-    entries.iter().filter(|entry| (everything || entry.name.to_str() != Some(MEMORY)) && !(windows && installed(entry))).collect()
+    let kept = |entry: &Entry| !everything && matches!(entry.name.to_str(), Some(MEMORY | KEYS));
+    entries.iter().filter(|entry| !(kept(entry) || windows && installed(entry))).collect()
 }
 
 /// The installer's own files: the app, the engine, the libraries they run on, the uninstaller, the licences and the
@@ -209,10 +212,17 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_stays_unless_everything_goes() {
-        let entries = [entry("bin", false), entry("learn", false), entry("logs", false), entry("memory", false), entry("NOTICES.md", true)];
-        assert_eq!(names(&to_remove(&entries, false, false)), ["bin", "learn", "logs", "NOTICES.md"]);
-        assert_eq!(names(&to_remove(&entries, true, false)), ["bin", "learn", "logs", "memory", "NOTICES.md"]);
+    fn the_memory_and_its_key_stay_unless_everything_goes() {
+        let entries = [entry("bin", false), entry("keys", false), entry("logs", false), entry("memory", false), entry("NOTICES.md", true)];
+        assert_eq!(names(&to_remove(&entries, false, false)), ["bin", "logs", "NOTICES.md"]);
+        assert_eq!(names(&to_remove(&entries, true, false)), ["bin", "keys", "logs", "memory", "NOTICES.md"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_key_is_in_the_folder_uninstall_keeps() {
+        let folder = Path::new(KEY_STORE.strip_prefix("~/").unwrap());
+        assert_eq!(folder, Path::new(FOLDER).join(KEYS));
     }
 
     #[test]

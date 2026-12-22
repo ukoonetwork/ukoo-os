@@ -90,7 +90,7 @@
   /* The top bar: Ukoo, then the Library, Docs, Memory and Settings, and volume and Mute on their own. */
   .top { position: absolute; left: 0; right: 0; top: 0; height: var(--top); display: flex; align-items: center; gap: 10px;
     padding: 0 14px 0 18px; z-index: 7; }
-  /* In the Ukoo app the window's buttons sit where app/src/main.rs's traffic_light_position puts them: the title keeps their gap and line. */
+  /* In the Ukoo app on a Mac the window's buttons sit where app/src/main.rs's traffic_light_position puts them: the title keeps their gap and line. */
   body.in-app .top { padding-left: 91px; }
   body.in-app .title { position: relative; top: 5px; }
   .title { font-size: 15px; font-weight: 600; color: rgb(var(--fg-rgb) / .72); user-select: none; -webkit-user-select: none; }
@@ -1642,7 +1642,7 @@
       <button class="tb" id="mute" type="button" aria-pressed="false">
         <svg class="i on" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
         <svg class="i off" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16"/></svg>
-        <span class="mute-words"><span id="mute-word">Mute</span><span class="k"> ⇧⌘M</span></span>
+        <span class="mute-words"><span id="mute-word">Mute</span><span class="k" data-mute-keys> ⇧⌘M</span></span>
       </button>
     </div>
   </header>
@@ -1943,7 +1943,7 @@
           <div class="stats">
             <div><p class="mono">Wake</p><kbd>Hey Fren</kbd></div>
             <div><p class="mono">Talk</p><kbd>Hold Space</kbd></div>
-            <div><p class="mono">Mute</p><kbd>⇧⌘M</kbd></div>
+            <div><p class="mono">Mute</p><kbd data-mute-keys>⇧⌘M</kbd></div>
           </div>
         </div>
         <div class="gset" id="listen-controls">
@@ -2131,12 +2131,14 @@
   const PROTOCOL = 1;
   // The Ukoo app sets this before the page loads: "serve" when it runs Fren itself, "talk" when it shows `ukoo talk`'s.
   const app = window.ukooApp;
-  if (app) document.body.classList.add("in-app");
+  if (app && /Mac/.test(navigator.platform)) document.body.classList.add("in-app");
+  const MUTE_KEYS = /Mac/.test(navigator.platform) ? "⇧⌘M" : "Ctrl+Shift+M";
+  for (const keys of document.querySelectorAll("[data-mute-keys]")) keys.textContent = keys.textContent.replace("⇧⌘M", MUTE_KEYS);
   // `ukoo serve` gives its page a token after the #, and its socket lets in only that.
   const token = new URLSearchParams(location.hash.slice(1)).get("token");
   // While Fren starts, the field stays asleep and a line under it says about how long is left.
   const STEPS = { memory: "opening memory", voice: "loading voice and hearing", summaries: "summarizing earlier talks", mind: "loading the Mind" };
-  const OFFLINE = app === "serve" ? "Fren stopped. Open Ukoo from the menu bar to start it again." : "Fren isn't running. Start it with ukoo talk.";
+  const OFFLINE = app === "serve" ? "Fren stopped. Open Ukoo again to start it." : "Fren isn't running. Start it with ukoo talk.";
   let socket, reply = null, voiced = false, muted = false, micOff = false, starting = null, offline = true;
 
   function remember(key, value) {
@@ -2411,11 +2413,11 @@
       : offline ? OFFLINE : HINTS[state] ?? "";
     const speaking = state === "speaking";
     $("talk").setAttribute("aria-label", muted ? "Unmute" : speaking ? "Stop Fren talking" : micOff ? "Turn the microphone on and talk" : "Talk to Fren");
-    $("talk").title = muted ? "Unmute (⇧⌘M)" : speaking ? "Stop (Esc)" : micOff ? "Microphone off: Talk turns it on (Space)"
+    $("talk").title = muted ? `Unmute (${MUTE_KEYS})` : speaking ? "Stop (Esc)" : micOff ? "Microphone off: Talk turns it on (Space)"
       : voiced ? "Talk (Space)" : "Voice is off: start Fren with ukoo talk";
     $("talk").disabled = !!starting || (!muted && !speaking && !voiced);
     $("space-hint").hidden = !voiced;
-    $("space-hint").textContent = muted ? "⇧⌘M" : "Hold Space";
+    $("space-hint").textContent = muted ? MUTE_KEYS : "Hold Space";
     // Asleep, nothing is heard; stopped, Fren's words stay lit as far as it got.
     if (state === "asleep") talk.live = null;
     if (SPEAKING.includes(state) && talk.fren !== null) talk.spoke = true;
@@ -2434,7 +2436,7 @@
     document.body.classList.toggle("mic-off", mic);
     $("mute").setAttribute("aria-pressed", String(on));
     $("mute").setAttribute("aria-label", on ? "Unmute: Fren hears and speaks again, Shift-Command-M" : "Mute: Fren stops talking and hears nothing, Shift-Command-M");
-    $("mute").title = on ? "Unmute (⇧⌘M)" : "Mute (⇧⌘M)";
+    $("mute").title = `${on ? "Unmute" : "Mute"} (${MUTE_KEYS})`;
     $("mute-word").textContent = on ? "Unmute" : "Mute";
     $("mic-sw").setAttribute("aria-checked", String(!mic));
     $("mic-sw").disabled = on;
@@ -3563,7 +3565,7 @@
   let answered = false;
   // Setup, while `ukoo setup --serve` gets Fren onto this computer: the screens follow the person; the face, the bar and
   // the status line follow the download. A Windows PC is a "computer", with its own words for its settings.
-  const MAC = /Mac/.test(navigator.platform);
+  const MAC = /Mac/.test(navigator.platform), LINUX = /Linux/.test(navigator.platform);
   const PARTS = { voice: "Fren's voice", hearing: "Fren's hearing", mind: "Fren's mind", memory: "memory search" };
   const SCREENS = ["welcome", "name", "voice", "mic", "listening", "almost"];
   // A memory kept through an uninstall already has its name and voice, so those screens are skipped.
@@ -3580,7 +3582,10 @@
   if (!MAC) {
     for (const word of document.querySelectorAll("[data-device]")) word.textContent = "computer";
     $("set-mic-why").textContent = "What you say is heard on this computer, and it stays here.";
-    $("set-mic-steps").replaceChildren(...["Open Settings, then Privacy & security, then Microphone", "Let desktop apps use it", "Come back here"]
+    $("set-close-why").textContent = window.ukooTray === false ? "Keep this window open: Ukoo stops when it closes."
+      : "You can close this window. Ukoo keeps going in the tray and opens again when Fren is ready.";
+    $("set-mic-steps").replaceChildren(...(LINUX ? ["Open Settings, then Sound", "Under Input, pick your microphone and turn it up", "Come back here"]
+      : ["Open Settings, then Privacy & security, then Microphone", "Let desktop apps use it", "Come back here"])
       .map((text) => Object.assign(document.createElement("li"), { textContent: text })));
   }
   const partIn = (part) => !!setup.info?.parts.some((p) => p.part === part && p.done);
@@ -3630,7 +3635,8 @@
     $("set-ask").textContent = `${hi}. Can I hear you?`;
     $("set-almost").textContent = info.ready ? "Fren is ready" : now?.part === "mind" || now?.part === "memory" ? "Fren's mind is on its way" : "Fren is almost ready";
     $("set-left").textContent = info.ready ? "Waking Fren…" : now?.left_ms ? `${minutes(now.left_ms)} left` : "";
-    $("set-close").hidden = $("set-close-why").hidden = info.ready || !window.__TAURI_INTERNALS__;
+    $("set-close-why").hidden = info.ready || !window.__TAURI_INTERNALS__;
+    $("set-close").hidden = $("set-close-why").hidden || window.ukooTray === false;
   }
   function showSetup(event) {
     const first = !setup.info;

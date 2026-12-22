@@ -60,7 +60,7 @@ jobs:
         run: cargo clippy --release --all-targets -- -D warnings
       - name: tests
         run: cargo test --release
-      # The app builds only on the Mac so far, so it isn't one of the workspace's default members.
+      # The app isn't one of the workspace's default members; windows.yml and linux.yml check it there.
       - name: the app
         if: runner.os == 'macOS'
         run: |

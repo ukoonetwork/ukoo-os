@@ -188,9 +188,13 @@ fn remove_app(app: &AppHandle) -> Vec<String> {
     left
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn remove_app(_: &AppHandle) -> Vec<String> {
-    vec!["The app stays: remove it the way it was installed.".to_string()]
+#[cfg(target_os = "linux")]
+fn remove_app(app: &AppHandle) -> Vec<String> {
+    let identifier = &app.config().identifier;
+    let path = app.path();
+    // The window's data, in folders Tauri names after the app.
+    let kept = [path.app_local_data_dir(), path.app_config_dir(), path.app_cache_dir()].into_iter().flatten();
+    crate::linux::remove(&kept.filter(|folder| folder.ends_with(identifier)).collect::<Vec<_>>())
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -1,0 +1,118 @@
+name: linux
+
+on:
+  push:
+    # main and dev only check; `linux` and a tag pack the app too.
+    branches: [linux, main, dev]
+    # A release's packages, which `cargo xtask release` takes from the tag's run.
+    tags: ["v*"]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ci.yml checks the rest of the workspace on Linux.
+  app:
+    # The oldest Ubuntu the packages start on: a program built on a newer one asks for its newer glibc.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      GH_TOKEN: ${{ github.token }}
+      PACK: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/linux' || startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: What the build links and the packer runs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential pkg-config libssl-dev libasound2-dev libbsd-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils desktop-file-utils
+
+      - name: Rust as rust-toolchain.toml pins it
+        run: rustup component add rustfmt clippy
+
+      - name: sherpa-onnx's libraries
+        run: |
+          cargo xtask fetch
+          echo "SHERPA_ONNX_LIB_DIR=$(ls -d "$PWD"/models/sherpa-onnx/*/lib)" >> "$GITHUB_ENV"
+
+      # Restored and saved apart, so a run that fails still keeps what it compiled.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-tauri
+            target
+          key: linux-app-${{ github.run_id }}
+          restore-keys: linux-app-
+
+      - name: the app
+        run: |
+          cargo clippy --release -p ukoo-app --all-targets -- -D warnings
+          cargo test --release -p ukoo-app
+
+      - name: Tauri's command line
+        if: env.PACK == 'true'
+        run: cargo tauri --version 2>/dev/null | grep -q 2.12.6 || cargo install tauri-cli --version 2.12.6 --locked
+
+      # Only a release's build knows where to look for updates.
+      - name: The AppImage and the .deb
+        if: env.PACK == 'true'
+        run: |
+          mkdir -p models/keywords packages
+          gh release download windows-parts --pattern any-voice.onnx --dir models/keywords
+          release=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then release=(--release); fi
+          cargo xtask pack "${release[@]}"
+          cp target/app/release/bundle/appimage/*.AppImage packages/Ukoo-linux.AppImage
+          cp target/app/release/bundle/deb/*.deb packages/Ukoo-linux.deb
+          ls -la packages
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-tauri
+            target
+          key: linux-app-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: env.PACK == 'true'
+        with:
+          name: Ukoo-linux
+          path: packages/*
+          if-no-files-found: error
+
+  # Each package installed, opened and removed on systems that never built it, as a new person's would be.
+  opens:
+    needs: app
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/linux' || startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", package: deb }
+          - { image: "ubuntu:24.04", package: deb }
+          - { image: "debian:13", package: deb }
+          - { image: "ubuntu:22.04", package: AppImage }
+          - { image: "ubuntu:24.04", package: AppImage }
+          - { image: "fedora:43", package: AppImage }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Ukoo-linux
+          path: packages
+      - name: ${{ matrix.package }} on ${{ matrix.image }}
+        run: |
+          docker run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" "${{ matrix.image }}" sh /src/crates/app/linux/opens.sh "/src/packages/Ukoo-linux.${{ matrix.package }}"

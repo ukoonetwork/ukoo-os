@@ -78,7 +78,7 @@ pub async fn watch(app: AppHandle, menu: Menu<Wry>) {
     let updater = match updater(&app) {
         Ok(Some(updater)) if replaceable() => updater,
         Ok(Some(_)) => {
-            eprintln!("Ukoo: no updates while it runs from where it was downloaded; it gets them once it's in Applications");
+            eprintln!("Ukoo: no updates here. {MOVE_IT}");
             return;
         }
         Ok(None) => return,
@@ -102,6 +102,9 @@ pub async fn watch(app: AppHandle, menu: Menu<Wry>) {
 
 /// At start, before Fren: an update that's waiting goes in, and Ukoo starts again on it. True when it has.
 pub fn put_in_waiting(app: &AppHandle) -> bool {
+    if asks_first() {
+        return false;
+    }
     let updater = match updater(app) {
         Ok(Some(updater)) if replaceable() => updater,
         _ => return false,
@@ -124,10 +127,20 @@ pub fn restart(app: &AppHandle) {
         let done = updater(&app)
             .and_then(|updater| updater.context("this build has no updates"))
             .and_then(|updater| take(&app, &updater)?.context("the update isn't waiting any more"))
-            .and_then(|(update, package)| put_in(&app, &update, &package));
+            .and_then(|(update, package)| {
+                let done = put_in(&app, &update, &package);
+                // The password prompt was cancelled, say: the update waits for the next Restart to update.
+                if done.is_err() && asks_first() {
+                    keep(&app, &folder(&app)?, &update, &package)?;
+                }
+                done
+            });
         if let Err(e) = done {
             eprintln!("Ukoo: the update didn't go in: {e:#}");
-            set(&app, None);
+            let waits = folder(&app).is_ok_and(|folder| waiting_version(&folder).is_some());
+            if !waits {
+                set(&app, None);
+            }
         }
     });
 }
@@ -156,10 +169,29 @@ fn replaceable() -> bool {
     std::env::current_exe().ok().as_deref().and_then(crate::place::bundle_of).is_some_and(|bundle| !crate::place::translocated(bundle))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn replaceable() -> bool {
     true
 }
+
+#[cfg(target_os = "linux")]
+use crate::linux::replaceable;
+
+/// Whether putting an update in asks for a password, as the .deb's does: then it waits for Restart to update, since a
+/// prompt at start would come out of nowhere.
+fn asks_first() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::package() == Some(crate::linux::Package::Deb);
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// What to do where `replaceable` says no.
+const MOVE_IT: &str = if cfg!(target_os = "linux") {
+    "Ukoo can't replace itself where it is: put its file in a folder of yours."
+} else {
+    "Move Ukoo to Applications first: it gets updates there."
+};
 
 /// Looks for a release newer than this Ukoo: one already fetched is ready, and a new one is fetched only when
 /// updates download by themselves.
@@ -196,7 +228,12 @@ fn notes_in(body: Option<&str>) -> Option<String> {
 
 /// The package's size, which `cargo xtask release` writes beside each platform's address; none from an older feed.
 fn size_of(update: &Update) -> Option<u64> {
-    update.raw_json["platforms"].as_object()?.iter().find(|(target, _)| target.starts_with(&update.target))?.1["size"].as_u64()
+    size_in(&update.raw_json, update.download_url.as_str())
+}
+
+/// By the address, since Linux has a package for each way it's installed.
+fn size_in(feed: &Value, address: &str) -> Option<u64> {
+    feed["platforms"].as_object()?.values().find(|package| package["url"] == address)?["size"].as_u64()
 }
 
 /// Fetches the release last found, saying how far it's got, and offers Restart once it's whole.
@@ -289,12 +326,22 @@ fn take(app: &AppHandle, updater: &Updater) -> Result<Option<(Update, Vec<u8>)>>
     Ok(update.map(|update| (update, package)))
 }
 
+fn install(update: &Update, package: &[u8]) -> Result<()> {
+    // The updater's own way with a .deb goes on after a Cancel: to a password box of its own, then to `sudo`.
+    #[cfg(target_os = "linux")]
+    if asks_first() {
+        update.verify(package)?;
+        return crate::linux::install_deb(package);
+    }
+    Ok(update.install(package)?)
+}
+
 /// Puts `update` in and starts Ukoo again on it. On Windows its installer does both, and the app ends as it starts.
 fn put_in(app: &AppHandle, update: &Update, package: &[u8]) -> Result<()> {
     if let Ok(cache) = app.path().app_cache_dir() {
         fs::write(cache.join(PUT_IN), json!({ "version": update.version, "notes": update.body }).to_string()).ok();
     }
-    update.install(package)?;
+    install(update, package)?;
     reopen(app)?;
     app.exit(0);
     Ok(())
@@ -330,8 +377,13 @@ fn reopen(_: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Windows' installer starts Ukoo again by itself, so only other systems get here.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn reopen(_: &AppHandle) -> Result<()> {
+    crate::linux::reopen()
+}
+
+/// Windows' installer starts Ukoo again by itself, so it never gets here.
+#[cfg(windows)]
 fn reopen(app: &AppHandle) -> Result<()> {
     app.restart()
 }
@@ -480,7 +532,7 @@ pub async fn check_update(app: AppHandle, webview: Webview) -> Result<Value, Str
     asked_by_page(&app, &webview)?;
     let updater = updater(&app).map_err(|e| format!("{e:#}"))?.ok_or("This copy of Ukoo doesn't get updates.")?;
     if !replaceable() {
-        return Err("Move Ukoo to Applications first: it gets updates there.".into());
+        return Err(MOVE_IT.into());
     }
     look(&app, &updater).await.map_err(|e| {
         eprintln!("Ukoo: looking for an update: {e:#}");
@@ -570,6 +622,16 @@ mod tests {
         );
         assert_eq!(notes_in(Some(" \n ")), None, "a release with no notes shows none");
         assert_eq!(notes_in(None), None);
+    }
+
+    #[test]
+    fn a_package_s_size_is_its_own() {
+        let feed = json!({ "platforms": {
+            "linux-x86_64": { "url": "https://example.com/Ukoo-linux.AppImage", "size": 90 },
+            "linux-x86_64-deb": { "url": "https://example.com/Ukoo-linux.deb", "size": 40 },
+        } });
+        assert_eq!(size_in(&feed, "https://example.com/Ukoo-linux.deb"), Some(40));
+        assert_eq!(size_in(&feed, "https://example.com/Ukoo-mac.app.tar.gz"), None);
     }
 
     #[cfg(target_os = "macos")]
