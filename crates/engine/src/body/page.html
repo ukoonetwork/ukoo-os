@@ -1356,7 +1356,7 @@
   .mem .mold s { color: var(--text-soft); }
   .mem .mold span { display: block; margin-top: 2px; font-size: 11.5px; }
   .mem .macts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-  :is(.mem, .docs) .mbtn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12.5px; font-weight: 600;
+  :is(.mem, .docs) .mbtn { display: inline-flex; align-items: center; gap: 7px; width: auto; height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12.5px; font-weight: 600;
     white-space: nowrap; background: var(--fill); box-shadow: inset 0 0 0 1px var(--cardline); }
   :is(.mem, .docs) .mbtn:hover { background: var(--fill2); }
   .mem .mbtn .i { width: 14px; height: 14px; }
@@ -3452,11 +3452,12 @@
     { is: (name) => name.startsWith("ufren:0.1"), name: "UFren 0.1 · 4B", line: "The earlier one made for Fren", note: "The earlier one made for Fren. Your memory stays the same." },
     { is: (name) => tagged(name) === "qwen3:14b", name: "Larger Mind", line: "Slower, and needs more memory", note: "Slower, and it needs more of the Mac's memory. Your memory stays the same." },
   ];
-  const known = (name) => KNOWN.find((mind) => mind.is(name));
+  // A Mind from the signed list goes by its file, ufren-0.3-1.7b.
+  const asName = (file) => file.replace(/^ufren-/, "ufren:");
+  const known = (name) => KNOWN.find((mind) => mind.is(asName(name)));
   // The Minds here, then those this Ukoo can download but this computer doesn't have: picking one of those downloads it,
   // then offers the switch.
   const GET = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>';
-  const asName = (file) => file.replace(/^ufren-/, "ufren:");
   function showMindPick(mind, minds, offers) {
     const current = known(mind);
     const offered = minds.filter(known);
