@@ -57,8 +57,8 @@ pub fn idle(kind: Kind) -> Duration {
 
 /// The server's command line, after its program: listening on this computer only, behind `key`, with no web page and no
 /// downloads of its own. The Mind samples as UFren's Modelfile did under Ollama: top-k 20, top-p 0.8, no min-p, no
-/// repeat penalty.
-pub fn args(kind: Kind, files: &Files, port: u16, key: &str, budget: Budget) -> Vec<String> {
+/// repeat penalty. When `locked`, its weights are kept in memory.
+pub fn args(kind: Kind, files: &Files, port: u16, key: &str, budget: Budget, locked: bool) -> Vec<String> {
     let mut args: Vec<String> = vec!["-m".into(), files.model.display().to_string()];
     let ctx = match kind {
         Kind::Talk => NUM_CTX,
@@ -89,6 +89,9 @@ pub fn args(kind: Kind, files: &Files, port: u16, key: &str, budget: Budget) -> 
             args.extend(["--min-p", "0", "--repeat-penalty", "1"].map(String::from));
             if budget.mind_reads_weights_from_the_file() {
                 args.push("--no-repack".into());
+            }
+            if locked {
+                args.extend(["--load-mode", "mmap+mlock"].map(String::from));
             }
         }
         Kind::Embed => {
@@ -163,6 +166,8 @@ pub struct Counts {
     pub cache_n: u64,
     #[serde(default)]
     pub prompt_ms: f64,
+    #[serde(default)]
+    pub predicted_ms: f64,
 }
 
 impl Counts {
@@ -173,6 +178,10 @@ impl Counts {
 
     pub fn prefill(&self) -> Duration {
         Duration::from_secs_f64(self.prompt_ms.max(0.0) / 1000.0)
+    }
+
+    pub fn writing(&self) -> Duration {
+        Duration::from_secs_f64(self.predicted_ms.max(0.0) / 1000.0)
     }
 }
 
@@ -275,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_mind_listens_here_only_behind_a_key_with_its_cache_capped() {
-        let args = args(Kind::Talk, &files(), 4321, "k", Budget::for_memory(16 << 30));
+        let args = args(Kind::Talk, &files(), 4321, "k", Budget::for_memory(16 << 30), false);
         assert_eq!(after(&args, "-m"), Some("/m/ufren.gguf"));
         assert_eq!(after(&args, "--host"), Some("127.0.0.1"));
         assert_eq!(after(&args, "--port"), Some("4321"));
@@ -295,21 +304,29 @@ mod tests {
     #[test]
     fn on_a_small_computer_only_the_mind_skips_the_second_copy_of_its_weights_and_keeps_a_smaller_cache() {
         let lean = Budget::for_memory(8 << 30);
-        let talk = args(Kind::Talk, &files(), 1, "k", lean);
+        let talk = args(Kind::Talk, &files(), 1, "k", lean, false);
         assert!(talk.iter().any(|arg| arg == "--no-repack"));
         assert_eq!(after(&talk, "--cache-ram"), Some("256"));
         for kind in [Kind::Embed, Kind::Sight] {
-            assert!(!args(kind, &files(), 1, "k", lean).iter().any(|arg| arg == "--no-repack"), "{kind:?}");
+            assert!(!args(kind, &files(), 1, "k", lean, false).iter().any(|arg| arg == "--no-repack"), "{kind:?}");
         }
     }
 
     #[test]
+    fn only_the_mind_is_locked_in_memory() {
+        let load =
+            |kind, locked| after(&args(kind, &files(), 1, "k", Budget::for_memory(8 << 30), locked), "--load-mode").map(str::to_string);
+        assert_eq!(load(Kind::Talk, true).as_deref(), Some("mmap+mlock"));
+        assert_eq!([load(Kind::Talk, false), load(Kind::Embed, true), load(Kind::Sight, true)], [None, None, None]);
+    }
+
+    #[test]
     fn memory_search_embeds_and_sight_reads_pictures() {
-        let embed = args(Kind::Embed, &files(), 1, "k", Budget::for_memory(8 << 30));
+        let embed = args(Kind::Embed, &files(), 1, "k", Budget::for_memory(8 << 30), false);
         assert!(embed.iter().any(|arg| arg == "--embeddings"));
         assert_eq!(after(&embed, "--ubatch-size"), Some("2048"), "a piece is read in one pass");
         let sight = Files { model: "/m/eyes.gguf".into(), projector: Some("/m/eyes-projector.gguf".into()) };
-        let sight = args(Kind::Sight, &sight, 1, "k", Budget::for_memory(8 << 30));
+        let sight = args(Kind::Sight, &sight, 1, "k", Budget::for_memory(8 << 30), false);
         assert_eq!(after(&sight, "--mmproj"), Some("/m/eyes-projector.gguf"));
         assert_eq!((after(&sight, "--ctx-size"), after(&sight, "--sleep-idle-seconds")), (Some("2048"), Some("300")));
         assert!(!sight.iter().any(|arg| arg == "--cache-ram"));
@@ -350,10 +367,12 @@ mod tests {
     #[test]
     fn a_streamed_reply_is_read_piece_by_piece() {
         assert_eq!(line(r#"data: {"choices":[{"delta":{"content":"{\"say"}}]}"#), Line::Piece { text: "{\"say".into(), counts: None });
-        let last = line(r#"data: {"choices":[],"timings":{"prompt_n":26,"cache_n":2387,"prompt_ms":41.5,"predicted_n":30}}"#);
+        let last = line(
+            r#"data: {"choices":[],"timings":{"prompt_n":26,"cache_n":2387,"prompt_ms":41.5,"predicted_n":30,"predicted_ms":510.25}}"#,
+        );
         let Line::Piece { text, counts: Some(counts) } = last else { panic!("{last:?}") };
         assert_eq!((text.as_str(), counts.prompt_tokens()), ("", 2413), "counted as Ollama did: the whole prompt");
-        assert_eq!(counts.prefill(), Duration::from_micros(41_500));
+        assert_eq!((counts.prefill(), counts.writing()), (Duration::from_micros(41_500), Duration::from_micros(510_250)));
         assert_eq!(line("data: [DONE]"), Line::Done);
         assert_eq!((line(""), line(": keep-alive")), (Line::Nothing, Line::Nothing));
         assert_eq!(line(r#"data: {"error":{"code":500,"message":"it broke"}}"#), Line::Error("it broke".into()));

@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 /// Under this, Fren runs lean.
 const ROOMY: u64 = 12 << 30;
 
+/// A Mind bigger than this isn't locked in memory: on 8 GB it would leave too little for everything else.
+const SMALL_MIND: u64 = 3 << 29;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     lean: bool,
@@ -39,6 +42,12 @@ impl Budget {
     /// Whether the Mind's server reads its weights straight from the file, rather than keeping a second copy for the processor.
     pub fn mind_reads_weights_from_the_file(self) -> bool {
         self.lean
+    }
+
+    /// Whether a Mind of this many bytes is locked in memory. Idle between two replies, it's what Windows drops first when
+    /// another program needs room, and the next reply waits for the disk.
+    pub fn mind_locked(self, bytes: u64, windows: bool) -> bool {
+        self.lean && windows && bytes <= SMALL_MIND
     }
 
     /// The MiB of prompts the Mind's server keeps read beside the one in use. A long talk fills the cache to its cap, and
@@ -110,6 +119,14 @@ pub(crate) fn total_memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_small_mind_on_a_small_windows_pc_is_locked_in_memory() {
+        let (small, big) = (1_107_408_736, 2_497_278_944);
+        let (lean, roomy) = (Budget::for_memory(8 << 30), Budget::for_memory(16 << 30));
+        assert!(lean.mind_locked(small, true));
+        assert!(!lean.mind_locked(big, true) && !roomy.mind_locked(small, true) && !lean.mind_locked(small, false));
+    }
 
     #[test]
     fn a_lean_mind_keeps_a_smaller_prompt_cache() {

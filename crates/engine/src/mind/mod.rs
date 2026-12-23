@@ -97,6 +97,8 @@ pub struct Reply {
     pub prompt_tokens: Option<u64>,
     /// Time spent reading the prompt; short when the server reuses what it read last time.
     pub prefill: Option<Duration>,
+    /// Time spent writing the reply.
+    pub writing: Option<Duration>,
     /// The reply exactly as the Mind wrote it, for replaying in the history.
     pub raw: String,
 }
@@ -266,8 +268,8 @@ impl Mind {
             // A slip in the JSON loses only what can't be read: the words go as far as they're whole, and so do the skills.
             Err(e) => (say_so_far(&raw).map(|(say, _)| say).unwrap_or_default(), skills::salvage(&raw, &self.contract.places()), Some(e)),
         };
-        let (prompt_tokens, prefill) = (generated.prompt_tokens, generated.prefill);
-        Ok(Reply { say, actions, problem, first_word, done, prompt_tokens, prefill, raw })
+        let (prompt_tokens, prefill, writing) = (generated.prompt_tokens, generated.prefill, generated.writing);
+        Ok(Reply { say, actions, problem, first_word, done, prompt_tokens, prefill, writing, raw })
     }
 }
 

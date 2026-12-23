@@ -1149,6 +1149,28 @@ async fn a_reply_said_again_after_the_note_goes_out_again() {
 }
 
 #[tokio::test]
+async fn on_a_slow_computer_a_line_comes_back_only_once() {
+    let line = "Hey, what's on your mind?";
+    let same = format!(r#"{{"say": "{line}", "do": []}}"#);
+    let new = r#"{"say": "Still here, and glad you are too.", "do": []}"#;
+    let mut room = Room::new("slow-again", Abilities::default(), &[&same, &same, &same, new, &same]).await;
+    // An 8 GB laptop's Mind took this long over fifteen tokens.
+    room.script.lock().unwrap().writing = Some(Duration::from_millis(3300));
+    room.says("Hi.").await;
+    room.says("Hello there, how are you?").await;
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, line.to_string()));
+    assert_eq!(room.asked().len(), 2, "one request a turn");
+    // Its own line twice in front of it, the small Mind would go on saying it.
+    room.says("Are you there?").await;
+    assert_eq!(room.kept().last().unwrap().1, "Still here, and glad you are too.");
+    assert!(room.asked().last().unwrap().contains(contract::SAID_IT_ALREADY));
+    assert_eq!(room.asked().len(), 4);
+    room.says("Hello?").await;
+    assert_eq!(room.kept().last().unwrap(), &(Speaker::Ukoo, String::new()));
+    assert_eq!(room.asked().len(), 5, "a hello isn't worth a second wait");
+}
+
+#[tokio::test]
 async fn a_line_that_asks_nothing_gets_nothing_said_again() {
     let line = "That's a great way to make the experience more personal.";
     let again = format!(r#"{{"say": "{line}", "do": []}}"#);
