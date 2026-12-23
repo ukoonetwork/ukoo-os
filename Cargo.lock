@@ -5355,7 +5355,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ukoo-app"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -5377,7 +5377,7 @@ dependencies = [
 
 [[package]]
 name = "ukoo-core"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "jiff 0.2.38",
  "roxmltree",
@@ -5388,7 +5388,7 @@ dependencies = [
 
 [[package]]
 name = "ukoo-engine"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5420,7 +5420,7 @@ dependencies = [
 
 [[package]]
 name = "ukoo-protocol"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -6280,7 +6280,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
