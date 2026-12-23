@@ -1,7 +1,7 @@
 //! `cargo xtask release <tag>`: a draft on the releases page that release builds of Ukoo update from.
 //!
 //! On a Mac, in a clean checkout at a pushed tag, which names the app's version (`v0.0.1` is 0.0.1, `v0.1` 0.1.0);
-//! windows.yml builds the Windows installer on the tag and has SignPath sign it. The updater's key is TAURI_SIGNING_PRIVATE_KEY,
+//! windows.yml builds the Windows installer on the tag and has SignPath sign it, and linux.yml the Linux packages. The updater's key is TAURI_SIGNING_PRIVATE_KEY,
 //! TAURI_SIGNING_PRIVATE_KEY_PATH or ~/.tauri/ukoo-updates.key, its password asked unless
 //! TAURI_SIGNING_PRIVATE_KEY_PASSWORD holds it. APPLE_SIGNING_IDENTITY signs with a Developer ID, and APPLE_API_KEY,
 //! APPLE_API_ISSUER and APPLE_API_KEY_PATH notarize; without them it's signed ad hoc.
@@ -21,6 +21,8 @@ use crate::{Build, build_app, root, run};
 const MAC_DISK: &str = "Ukoo-mac.dmg";
 const MAC_UPDATE: &str = "Ukoo-mac.app.tar.gz";
 const WINDOWS: &str = "Ukoo-windows-setup.exe";
+const LINUX_APPIMAGE: &str = "Ukoo-linux.AppImage";
+const LINUX_DEB: &str = "Ukoo-linux.deb";
 const LATEST: &str = "latest.json";
 const MINDS: &str = "minds.json";
 const MINDS_TAG: &str = "minds";
@@ -43,6 +45,7 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // First, since it's quick to find it missing and the Mac's build is long.
     let windows = windows_installer(&root, &tag, &version, &out)?;
+    let [appimage, deb] = linux_packages(&root, &tag, &out)?;
     let bundles = build_mac(&root, &dist)?;
     let disk = bundles.join(format!("dmg/Ukoo_{version}_aarch64.dmg"));
     fs::copy(&disk, out.join(MAC_DISK)).map_err(|e| format!("{}: {e}", disk.display()))?;
@@ -57,13 +60,16 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
         .arg("Ukoo.app"))?;
     // The size lets the app say how big an update is; the SHA-256 is what the site's install.sh and winget check, having
     // no minisign to read the signature with.
+    let entry = |file: &Path, name: &str| -> Result<Value, String> {
+        let signature = sign(file, &version, &pubkey)?;
+        Ok(json!({ "url": download(&repo, &tag, name), "signature": signature, "size": size(file)?, "sha256": hash(file)? }))
+    };
     let platforms = json!({
-        "darwin-aarch64": {
-            "url": download(&repo, &tag, MAC_UPDATE), "signature": sign(&update, &version, &pubkey)?, "size": size(&update)?, "sha256": hash(&update)?,
-        },
-        "windows-x86_64": {
-            "url": download(&repo, &tag, WINDOWS), "signature": sign(&windows, &version, &pubkey)?, "size": size(&windows)?, "sha256": hash(&windows)?,
-        },
+        "darwin-aarch64": entry(&update, MAC_UPDATE)?,
+        "windows-x86_64": entry(&windows, WINDOWS)?,
+        // The updater looks for its own package's entry first, then for one without a package's name.
+        "linux-x86_64": entry(&appimage, LINUX_APPIMAGE)?,
+        "linux-x86_64-deb": entry(&deb, LINUX_DEB)?,
     });
     let notes = git(&root, &["tag", "-l", "--format=%(contents)", &tag])?;
     let published = output(Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]))?;
@@ -71,12 +77,13 @@ pub fn release(tag: Option<String>) -> Result<(), String> {
     fs::write(out.join(LATEST), format!("{latest:#}\n")).map_err(|e| e.to_string())?;
     let mut draft = Command::new("gh");
     draft.args(["release", "create", &tag, "--repo", &repo, "--draft", "--title", &tag, "--notes", &notes]);
-    for name in [MAC_DISK, MAC_UPDATE, &format!("{MAC_UPDATE}.sig"), WINDOWS, &format!("{WINDOWS}.sig"), LATEST] {
-        draft.arg(out.join(name));
+    draft.arg(out.join(MAC_DISK)).arg(out.join(LATEST));
+    for name in [MAC_UPDATE, WINDOWS, LINUX_APPIMAGE, LINUX_DEB] {
+        draft.arg(out.join(name)).arg(out.join(format!("{name}.sig")));
     }
     run(&mut draft)?;
     println!("\nA draft of {tag} is on https://github.com/{repo}/releases, its files in {}.", out.display());
-    println!("Install {MAC_DISK} on a new macOS account and {WINDOWS} on Windows, then publish it:");
+    println!("Install {MAC_DISK} on a new macOS account, {WINDOWS} on Windows and both Linux packages, then publish it:");
     println!("  gh release edit {tag} --repo {repo} --draft=false");
     Ok(())
 }
@@ -200,53 +207,78 @@ fn build_mac(root: &Path, dist: &Path) -> Result<PathBuf, String> {
     Ok(bundles)
 }
 
+/// A run of a workflow on a tag, finished and passed.
+struct Built {
+    id: String,
+    /// Where the tag was pushed. Named, since gh won't choose among several remotes itself when it could ask instead.
+    origin: String,
+}
+
+impl Built {
+    /// `workflow`'s run on `tag`.
+    fn by(root: &Path, workflow: &str, tag: &str) -> Result<Built, String> {
+        let commit = git(root, &["rev-parse", &format!("{tag}^{{commit}}")])?;
+        let origin = git(root, &["remote", "get-url", "origin"])?;
+        let fields = "databaseId,status,conclusion,headSha,url";
+        let runs = output(Command::new("gh").args([
+            "run",
+            "list",
+            "--repo",
+            &origin,
+            "--workflow",
+            workflow,
+            "--branch",
+            tag,
+            "--limit",
+            "1",
+            "--json",
+            fields,
+        ]))?;
+        let runs: Value = serde_json::from_str(&runs).map_err(|e| format!("gh run list: {e}"))?;
+        let last = &runs[0];
+        if last.is_null() || last["headSha"].as_str() != Some(commit.as_str()) {
+            return Err(format!("{workflow} hasn't built {tag}: git push origin {tag}"));
+        }
+        let id = last["databaseId"].to_string();
+        match (last["status"].as_str(), last["conclusion"].as_str()) {
+            (Some("completed"), Some("success")) => Ok(Built { id, origin }),
+            (Some("completed"), conclusion) => {
+                let url = last["url"].as_str().unwrap_or_default();
+                Err(format!("{workflow}'s build of {tag} ended {}: {url}", conclusion.unwrap_or("without a result")))
+            }
+            _ => Err(format!("{workflow} is still building {tag}: gh run watch {id} --repo {origin}")),
+        }
+    }
+
+    fn download(&self, name: &str, into: &Path) -> Result<(), String> {
+        output(Command::new("gh").args(["run", "download", &self.id, "--repo", &self.origin, "--name", name, "--dir"]).arg(into)).map(drop)
+    }
+}
+
 /// The installer windows.yml built from `tag`, in `out` under its release name.
 fn windows_installer(root: &Path, tag: &str, version: &str, out: &Path) -> Result<PathBuf, String> {
-    let commit = git(root, &["rev-parse", &format!("{tag}^{{commit}}")])?;
-    // Where the tag was pushed. Named, since gh won't choose among several remotes itself when it could ask instead.
-    let origin = git(root, &["remote", "get-url", "origin"])?;
-    let fields = "databaseId,status,conclusion,headSha,url";
-    let runs = output(Command::new("gh").args([
-        "run",
-        "list",
-        "--repo",
-        &origin,
-        "--workflow",
-        "windows.yml",
-        "--branch",
-        tag,
-        "--limit",
-        "1",
-        "--json",
-        fields,
-    ]))?;
-    let runs: Value = serde_json::from_str(&runs).map_err(|e| format!("gh run list: {e}"))?;
-    let last = &runs[0];
-    if last.is_null() || last["headSha"].as_str() != Some(commit.as_str()) {
-        return Err(format!("windows.yml hasn't built {tag}: git push origin {tag}"));
-    }
-    match (last["status"].as_str(), last["conclusion"].as_str()) {
-        (Some("completed"), Some("success")) => {}
-        (Some("completed"), conclusion) => {
-            let url = last["url"].as_str().unwrap_or_default();
-            return Err(format!("windows.yml's build of {tag} ended {}: {url}", conclusion.unwrap_or("without a result")));
-        }
-        _ => return Err(format!("windows.yml is still building {tag}: gh run watch {} --repo {origin}", last["databaseId"])),
-    }
+    let run = Built::by(root, "windows.yml", tag)?;
     let downloaded = out.join("windows");
-    let id = last["databaseId"].to_string();
-    let download =
-        |name: &str| output(Command::new("gh").args(["run", "download", &id, "--repo", &origin, "--name", name, "--dir"]).arg(&downloaded));
     // windows.yml signs only once SignPath is set up for the repository.
-    if let Err(e) = download("Ukoo-windows-installer-signed") {
+    if let Err(e) = run.download("Ukoo-windows-installer-signed", &downloaded) {
         println!("No signed Windows installer in {tag}'s build, so SmartScreen will warn ({e})");
-        download("Ukoo-windows-installer")?;
+        run.download("Ukoo-windows-installer", &downloaded)?;
     }
     let built = downloaded.join(format!("Ukoo_{version}_x64-setup.exe"));
     let installer = out.join(WINDOWS);
     fs::rename(&built, &installer).map_err(|e| format!("windows.yml's build has no {}: {e}", built.display()))?;
     fs::remove_dir_all(&downloaded).ok();
     Ok(installer)
+}
+
+/// The AppImage and the .deb linux.yml built from `tag`, in `out`, already under their release names.
+fn linux_packages(root: &Path, tag: &str, out: &Path) -> Result<[PathBuf; 2], String> {
+    Built::by(root, "linux.yml", tag)?.download("Ukoo-linux", out)?;
+    let packages = [LINUX_APPIMAGE, LINUX_DEB].map(|name| out.join(name));
+    match packages.iter().find(|package| !package.is_file()) {
+        Some(missing) => Err(format!("linux.yml's build has no {}", missing.display())),
+        None => Ok(packages),
+    }
 }
 
 fn hash(file: &Path) -> Result<String, String> {

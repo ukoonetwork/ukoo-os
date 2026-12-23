@@ -47,12 +47,16 @@ pub fn hold() -> Held {
     }
 }
 
+/// What asks an app for its window. On Linux the window's own engine, WebKitGTK, takes SIGUSR1 for itself.
+#[cfg(unix)]
+const WAKE: libc::c_int = if cfg!(target_os = "linux") { libc::SIGUSR2 } else { libc::SIGUSR1 };
+
 /// Asks the folder's app to show its window.
 #[cfg(unix)]
 pub fn wake(pid: Option<i32>) {
     if let Some(pid) = pid {
         // SAFETY: kill only sends a signal; the pid is the lock holder's, alive while the lock is held.
-        unsafe { libc::kill(pid, libc::SIGUSR1) };
+        unsafe { libc::kill(pid, WAKE) };
     }
 }
 
@@ -74,7 +78,7 @@ pub fn wake(_pid: Option<i32>) {
 #[cfg(unix)]
 pub fn ignore_wakes() {
     // SAFETY: setting a signal to be ignored runs no code in the handler's place.
-    unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) };
+    unsafe { libc::signal(WAKE, libc::SIG_IGN) };
 }
 
 #[cfg(not(unix))]
@@ -83,7 +87,7 @@ pub fn ignore_wakes() {}
 /// Calls `show` each time a second app asks.
 #[cfg(unix)]
 pub async fn woken(show: impl Fn()) {
-    let Ok(mut wakes) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) else { return };
+    let Ok(mut wakes) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(WAKE)) else { return };
     while wakes.recv().await.is_some() {
         show();
     }

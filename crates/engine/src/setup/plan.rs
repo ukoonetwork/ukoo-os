@@ -327,7 +327,8 @@ mod system {
     pub const FFMPEG_IN_ARCHIVE: &str = "ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe";
 }
 
-// On Linux, llama.cpp's build for the processor: a Jetson's graphics would need a CUDA build of its own.
+// On Linux, llama.cpp's Vulkan build on Intel and AMD, as on Windows, and its build for the processor on ARM: a Jetson's
+// graphics would need a CUDA build of its own.
 #[cfg(target_os = "linux")]
 mod system {
     use super::{Download, Part};
@@ -401,9 +402,9 @@ mod system {
     pub const LLAMA: Download = Download {
         what: "llama.cpp b12887, which runs the Minds",
         part: Part::Mind,
-        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-x64.tar.gz",
-        bytes: 23_611_552,
-        sha256: "f4c45856f2afe0505333cd04893526c506ba76b90a98a32ce56319cfb517b620",
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12887/llama-b12887-bin-ubuntu-vulkan-x64.tar.gz",
+        bytes: 38_168_758,
+        sha256: "e8016eeb45998af2df5bbc9cbdce58a01593c30f369426b6588c7d6dd20af77b",
         licence: "MIT",
         to: crate::mind::server::FOLDER,
         inside: &[
@@ -414,6 +415,7 @@ mod system {
             ("libllama.so.1", "f946ac725cc37205377a0fd8b8103e18bb087be51029a35c80a3ca8e351940aa"),
             ("libggml.so.1", "cfe565e41d23150d9ca766e40f915d1d6e0d8c45bce154ca53a2028dd39c8583"),
             ("libggml-base.so.1", "13465eab350ca965d50d102ee888b7c9c8251f12b87eca14c307d252dc1d6e1b"),
+            ("libggml-vulkan.so", "3b41e2767757ec57f144feb3dbe61e1cfaa19a63f6571ff43caab07e1e7a1e5d"),
             ("libggml-rpc.so", "9919c86895645dbb7c31c99b3a8ee147ca9433f4c9210809940459bef9c05681"),
             ("libggml-cpu-x64.so", "228b9676c12d4b32d6a85f50aba7b9fc81ca64f48c58f8a495cbcf28277cd666"),
         ],

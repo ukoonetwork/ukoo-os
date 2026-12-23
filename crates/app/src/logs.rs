@@ -87,8 +87,8 @@ fn reveal(file: &Path) {
         // Explorer reads `/select,` and the path as one argument, so it's passed as written.
         std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn()
     };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let shown = std::process::Command::new("xdg-open").arg(file.parent().unwrap_or(file)).spawn();
+    #[cfg(target_os = "linux")]
+    let shown = crate::linux::open(file.parent().unwrap_or(file));
     if let Err(e) = shown {
         eprintln!("Ukoo: couldn't show the logs' zip: {e}");
     }

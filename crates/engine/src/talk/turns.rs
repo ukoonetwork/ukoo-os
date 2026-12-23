@@ -256,7 +256,11 @@ const CHATTY_ON: &str = "Chatty mode: staying awake and keeping the conversation
 const CHATTY_MUTED: &str = "Muted, so no chatty mode: keeping you company needs its voice.";
 const CHATTY_UNHEARD: &str = "No microphone, so no chatty mode: keeping you company needs its hearing.";
 const CHATTY_OFF: &str = "Chatty mode off.";
-const STILL_MUTED: &str = "Still muted: Unmute in the window or the menu bar, or ⇧⌘M, lets it hear and speak again.";
+const STILL_MUTED: &str = if cfg!(target_os = "macos") {
+    "Still muted: Unmute in the window or the menu bar, or ⇧⌘M, lets it hear and speak again."
+} else {
+    "Still muted: Unmute in the window or the tray, or Ctrl+Shift+M, lets it hear and speak again."
+};
 const MIC_IS_OFF: &str = "Only the microphone is off: Talk, or Microphone On in Settings or the menu bar, turns it on.";
 const CHATTY_MIC_OFF: &str = "The microphone is off, so no chatty mode: keeping you company needs its hearing.";
 

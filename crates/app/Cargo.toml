@@ -1,6 +1,6 @@
 [package]
 name = "ukoo-app"
-description = "Ukoo for Mac: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them"
+description = "Ukoo's app: a window on Fren's face page, a menu-bar icon, and `ukoo serve` kept running beside them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,11 @@ repository.workspace = true
 [[bin]]
 name = "ukoo-app"
 path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asks the desktop whether it shows tray icons; the version Tauri's window already builds.
+gio = "0.18"
+tauri = { version = "2.12.7", default-features = false, features = ["dbus", "x11"] }
 
 [build-dependencies]
 tauri-build = { version = "2.7.6", default-features = false, features = [] }

@@ -210,6 +210,8 @@ impl Engine {
         if !self.looks.load(Ordering::SeqCst) {
             command.env("UKOO_LOOK", "off");
         }
+        #[cfg(target_os = "linux")]
+        crate::linux::outside(command.as_std_mut());
         // Its own process group, so Quit reaches whatever it started too.
         #[cfg(unix)]
         command.process_group(0);
@@ -370,6 +372,8 @@ impl Engine {
         let mut command = Command::new(&self.program);
         command.args(args).args(shared(&self.args)).stdout(Stdio::null()).stderr(Stdio::piped());
         command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+        #[cfg(target_os = "linux")]
+        crate::linux::outside(command.as_std_mut());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().with_context(|| format!("can't run {}", self.program.display()))?;
@@ -379,12 +383,17 @@ impl Engine {
         }
         let output = child.wait_with_output().await?;
         let said = String::from_utf8_lossy(&output.stderr);
-        let lines: Vec<String> = said.lines().map(str::trim).filter(|line| !line.is_empty()).map(String::from).collect();
+        let lines = said_by_ukoo(&said);
         // A command that fails says why after "Error: ".
         let why = lines.iter().find_map(|line| line.strip_prefix("Error: ")).or_else(|| lines.first().map(String::as_str));
         ensure!(output.status.success(), "{}", why.unwrap_or("it stopped without saying why"));
         Ok(lines)
     }
+}
+
+/// The lines a command said itself. ONNX Runtime warns of a processor it doesn't know as it loads, before any command runs.
+fn said_by_ukoo(said: &str) -> Vec<String> {
+    said.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("onnxruntime ")).map(String::from).collect()
 }
 
 /// What every `ukoo` command takes of the arguments given to the app, such as `--db`: the commands the app runs need
@@ -440,14 +449,20 @@ fn log_for<'a>(log: &'a mut Log, what: &'a str) -> impl FnOnce() + 'a {
     move || log.line(&format!("{what} stopped three times in ten minutes; it starts again from Open Ukoo."))
 }
 
-/// The "Hey Fren" detector the app carries (in Contents/Resources on the Mac, beside the app on Windows), put where Fren
+/// Where the app carries it, from the folder its program is in.
+const CARRIED: &str = if cfg!(windows) {
+    "any-voice.onnx"
+} else if cfg!(target_os = "macos") {
+    "../Resources/any-voice.onnx"
+} else {
+    "../lib/Ukoo/any-voice.onnx"
+};
+
+/// The "Hey Fren" detector the app carries, put where Fren
 /// looks for it when it isn't there yet: without it a new person can't wake Fren by voice. Carried apart from models, so
 /// an app installed in another folder, a `--home`, or a setup after `ukoo uninstall` still gets it.
 fn place_detector(log: &mut Log) {
-    let carried = std::env::current_exe().ok().and_then(|exe| {
-        let beside = exe.parent()?;
-        Some(if cfg!(windows) { beside.join("any-voice.onnx") } else { beside.parent()?.join("Resources/any-voice.onnx") })
-    });
+    let carried = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(CARRIED)));
     let Some(carried) = carried else { return };
     match place(&carried, &crate::home::ukoo_folder().join("models/keywords/any-voice.onnx")) {
         Ok(true) => log.line("Put the \"Hey Fren\" detector in place"),
@@ -514,6 +529,12 @@ fn forget_old(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_commands_own_lines_are_what_a_command_said() {
+        let said = "onnxruntime cpuid_info warning: Unknown CPU vendor. cpuinfo_vendor value: 0\n\ncan't remove /a: denied\n";
+        assert_eq!(said_by_ukoo(said), ["can't remove /a: denied"]);
+    }
 
     #[test]
     fn the_detector_goes_in_place_once_and_never_over_one_there() {

@@ -224,8 +224,11 @@ fn open_settings(pane: Pane) {
         .spawn();
     #[cfg(windows)]
     let opened = std::process::Command::new("explorer.exe").arg("ms-settings:privacy-microphone").spawn();
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let opened: std::io::Result<()> = Ok(());
+    #[cfg(target_os = "linux")]
+    let opened = std::process::Command::new("gnome-control-center")
+        .arg("sound")
+        .spawn()
+        .or_else(|_| std::process::Command::new("systemsettings").arg("kcm_pulseaudio").spawn());
     if let Err(e) = opened {
         eprintln!("Couldn't open the microphone's settings: {e}");
     }
