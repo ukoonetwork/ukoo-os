@@ -263,6 +263,12 @@ pub enum ToClient {
         /// The voice a kept memory already speaks in, so setup doesn't ask again; left out for a new one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         voice: Option<String>,
+        /// The Minds to pick from before anything downloads; left out once one is picked or is on this computer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        minds: Vec<MindChoice>,
+        /// The file of the one picked unless the person picks another; `parts` and the sizes are with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mind: Option<String>,
     },
     /// How setup's download stands, about twice a second while it runs: the part coming down, and all of them.
     Downloading {
@@ -324,6 +330,18 @@ pub struct MindFile {
     pub file: String,
     pub name: String,
     pub bytes: u64,
+}
+
+/// A Mind setup can get, with what setup downloads and the disk it needs if it's picked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MindChoice {
+    pub file: String,
+    pub name: String,
+    pub bytes: u64,
+    pub download_bytes: u64,
+    pub disk_bytes: u64,
+    /// The one that suits this computer's memory.
+    pub suggested: bool,
 }
 
 /// A part of what setup downloads, as the page names it.
@@ -798,8 +816,11 @@ pub enum FromClient {
     ForgetReminder {
         reminder: i64,
     },
-    /// Setup may download what Fren needs: the person agreed.
-    Download,
+    /// Setup may download what Fren needs: the person agreed. `mind` is the file of the Mind picked from `setup`'s.
+    Download {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mind: Option<String>,
+    },
     /// What Fren calls the person, typed during setup.
     Name {
         name: String,
@@ -1921,6 +1942,8 @@ mod tests {
                     ready: false,
                     name: None,
                     voice: None,
+                    minds: Vec::new(),
+                    mind: None,
                 },
                 r#"{"type":"setup","parts":[{"part":"voice","bytes":362651235,"done":true},{"part":"hearing","bytes":717000000,"done":false},{"part":"mind","bytes":2517000000,"done":false},{"part":"memory","bytes":333600000,"done":false}],"download_bytes":3930000000,"disk_bytes":4940000000,"free_bytes":87480000000,"stops":[],"ready":false}"#,
             ),
@@ -1934,8 +1957,17 @@ mod tests {
                     ready: false,
                     name: Some("Amara".into()),
                     voice: Some("woman".into()),
+                    minds: vec![MindChoice {
+                        file: "ufren-0.3-1.7b".into(),
+                        name: "UFren 0.3 · 1.7B".into(),
+                        bytes: 1_107_408_736,
+                        download_bytes: 2_540_000_000,
+                        disk_bytes: 3_550_000_000,
+                        suggested: true,
+                    }],
+                    mind: Some("ufren-0.3-1.7b".into()),
                 },
-                r#"{"type":"setup","parts":[],"download_bytes":0,"disk_bytes":0,"free_bytes":0,"stops":[],"ready":false,"name":"Amara","voice":"woman"}"#,
+                r#"{"type":"setup","parts":[],"download_bytes":0,"disk_bytes":0,"free_bytes":0,"stops":[],"ready":false,"name":"Amara","voice":"woman","minds":[{"file":"ufren-0.3-1.7b","name":"UFren 0.3 · 1.7B","bytes":1107408736,"download_bytes":2540000000,"disk_bytes":3550000000,"suggested":true}],"mind":"ufren-0.3-1.7b"}"#,
             ),
             (
                 ToClient::Downloading {
@@ -2075,7 +2107,8 @@ mod tests {
             (r#"{"type":"forget_fact","fact":41}"#, FromClient::ForgetFact { fact: 41 }),
             (r#"{"type":"forget_conversation","conversation":12}"#, FromClient::ForgetConversation { conversation: 12 }),
             (r#"{"type":"forget_reminder","reminder":7}"#, FromClient::ForgetReminder { reminder: 7 }),
-            (r#"{"type":"download"}"#, FromClient::Download),
+            (r#"{"type":"download"}"#, FromClient::Download { mind: None }),
+            (r#"{"type":"download","mind":"ufren-0.3-1.7b"}"#, FromClient::Download { mind: Some("ufren-0.3-1.7b".into()) }),
             (r#"{"type":"name","name":"Amara"}"#, FromClient::Name { name: "Amara".into() }),
             (r#"{"type":"open_settings","for":"microphone"}"#, FromClient::OpenSettings { pane: Pane::Microphone }),
             (r#"{"type":"finish"}"#, FromClient::Finish),

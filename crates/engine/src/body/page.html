@@ -1570,6 +1570,9 @@
   .setup .voices button[aria-pressed="true"] { background: var(--raised); box-shadow: inset 0 0 0 1.5px var(--bone); }
   .setup .voices b { display: flex; align-items: center; gap: 8px; font-size: 18px; }
   .setup .voices span, .setup .parts span { font-size: 13px; line-height: 1.45; color: var(--text2); }
+  .setup .voices.minds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .setup .voices.minds .mono { margin-top: 4px; font-size: 10.5px; color: var(--bone); }
+  .setup .voices.minds button:disabled { opacity: .55; cursor: default; }
   .setup .bubble { margin: 0; padding: 12px 20px; border-radius: 22px 22px 22px 6px; background: var(--raised); font-size: 22px; line-height: 1.35; }
   .setup .heard { display: flex; align-items: center; gap: 10px; margin: 0; padding: 11px 16px; border-radius: 14px; background: var(--card);
     box-shadow: inset 0 0 0 1px var(--cardline); font-size: 14px; }
@@ -1601,7 +1604,7 @@
   .welcome .knows .mono { font-size: 10px; color: var(--accent); }
   .welcome .knows .fact { margin: 8px 0 10px; font-size: 20px; line-height: 1.4; }
   .welcome .knows .lock { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); }
-  @media (max-width: 640px) { .setup .voices, .setup .asks { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { .setup .voices, .setup .voices.minds, .setup .asks { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body class="offline" data-face="asleep">
@@ -1704,6 +1707,13 @@
         <li><div><b>Memory search</b><span>How Fren finds what it remembers about you.</span></div><span class="mono" data-bytes="memory"></span></li>
       </ul>
       <div class="acts"><button class="alt" id="set-back" type="button">Back</button></div>
+    </div>
+    <div class="scr" data-screen="mind" hidden>
+      <h1>Pick Fren's mind</h1>
+      <p class="lead">It's how Fren thinks. A bigger one answers better, and a smaller one answers sooner.</p>
+      <div class="voices minds" id="set-minds" role="group" aria-label="Fren's mind"></div>
+      <p class="small" id="set-mind-note"></p>
+      <div class="acts"><button class="go" id="set-mind-go" type="button">Download</button></div>
     </div>
     <div class="scr" data-screen="name" hidden>
       <p class="mono eyebrow">Fren is waking up</p>
@@ -3567,11 +3577,11 @@
   // the status line follow the download. A Windows PC is a "computer", with its own words for its settings.
   const MAC = /Mac/.test(navigator.platform), LINUX = /Linux/.test(navigator.platform);
   const PARTS = { voice: "Fren's voice", hearing: "Fren's hearing", mind: "Fren's mind", memory: "memory search" };
-  const SCREENS = ["welcome", "name", "voice", "mic", "listening", "almost"];
-  // A memory kept through an uninstall already has its name and voice, so those screens are skipped.
+  const SCREENS = ["welcome", "mind", "name", "voice", "mic", "listening", "almost"];
+  // A memory kept through an uninstall already has its name and voice, and a repair its Mind, so those screens are skipped.
   let screens = SCREENS;
   const next = (screen) => screens[screens.indexOf(screen) + 1];
-  const setup = { info: null, now: null, trouble: null, screen: null, back: "welcome", name: "", voice: "robot", told: null, heard: false,
+  const setup = { info: null, now: null, trouble: null, screen: null, back: "welcome", name: "", voice: "robot", told: null, mind: null, heard: false,
     finished: false, speaking: 0 };
   const sized = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   const sizedOf = (done, total) => {
@@ -3603,9 +3613,34 @@
     }
     drawSetup();
   }
+  const mindPicked = () => setup.info?.minds?.find((mind) => mind.file === setup.mind);
+  function drawMinds({ minds = [], free_bytes }) {
+    const suggested = minds.find((mind) => mind.suggested), picked = mindPicked();
+    if (!picked) return;
+    if ($("set-minds").children.length !== minds.length) {
+      $("set-minds").replaceChildren(...minds.map((mind) => {
+        const small = mind.bytes < Math.max(...minds.map((other) => other.bytes));
+        const card = make("button", { type: "button", onclick: () => { setup.mind = mind.file; drawSetup(); } },
+          make("b", { textContent: mind.name }),
+          make("span", { textContent: small ? "Smaller and quicker, with simpler answers." : "Better answers. Best with 12 GB of memory or more." }),
+          make("span", { className: "mono", textContent: [sized(mind.bytes), mind.suggested && `Suggested for this ${MAC ? "Mac" : "computer"}`].filter(Boolean).join(" · ") }));
+        card.disabled = mind.disk_bytes > free_bytes;
+        if (card.disabled) card.lastChild.textContent = `Free ${sized(mind.disk_bytes - free_bytes)} more to pick this`;
+        card.dataset.mind = mind.file;
+        return card;
+      }));
+    }
+    for (const card of $("set-minds").children) card.setAttribute("aria-pressed", String(card.dataset.mind === setup.mind));
+    $("set-mind-note").textContent = suggested && picked.bytes > suggested.bytes
+      ? `This one may be slow here: this ${MAC ? "Mac" : "computer"} has less memory than it's best with. You can change it any time in Settings.`
+      : "You can change it any time in Settings.";
+    $("set-mind-go").textContent = `Download ${sized(picked.download_bytes)}`;
+  }
   function drawSetup() {
     const { info, now, trouble } = setup;
     if (!info) return;
+    drawMinds(info);
+    const download = mindPicked()?.download_bytes ?? info.download_bytes;
     const all = info.parts.reduce((sum, part) => sum + part.bytes, 0);
     const done = info.parts.reduce((sum, part) => sum + (part.done ? part.bytes : 0), 0);
     const share = info.ready ? 1 : now ? now.all_done_bytes / Math.max(1, now.all_bytes) : done / Math.max(1, all);
@@ -3619,8 +3654,8 @@
     $("set-bar").setAttribute("aria-valuenow", String(Math.floor(100 * share)));
     $("set-status").textContent = info.stops.length ? "" : info.ready ? "Everything downloaded" : trouble ? "Download paused"
       : now ? `Getting ${PARTS[now.part]} · ${Math.floor(100 * share)}% · ${sizedOf(now.all_done_bytes, now.all_bytes)}${now.left_ms ? ` · ${minutes(now.left_ms)} left` : ""}`
-      : `${sized(info.download_bytes)} · works offline after`;
-    $("set-size").textContent = `about ${sized(info.download_bytes)}`;
+      : `${sized(download)} · works offline after`;
+    $("set-size").textContent = `about ${sized(download)}`;
     for (const el of document.querySelectorAll("#setup [data-bytes]")) {
       const part = info.parts.find((p) => p.part === el.dataset.bytes);
       el.textContent = part ? (part.done ? "In place" : sized(part.bytes)) : "";
@@ -3653,10 +3688,11 @@
       setupShow("welcome");
     } else drawSetup();
   }
-  function welcomeBack({ name, voice }) {
+  function welcomeBack({ name, voice, mind, minds = [] }) {
+    setup.mind = mind;
     if (name) setup.name = name;
     if (voice) setup.voice = setup.told = voice;
-    screens = SCREENS.filter((screen) => !(screen === "name" && name) && !(screen === "voice" && voice));
+    screens = SCREENS.filter((screen) => !(screen === "mind" && minds.length < 2) && !(screen === "name" && name) && !(screen === "voice" && voice));
     $("set-dots").replaceChildren(...screens.map(() => document.createElement("i")));
     if (!name && !voice) return;
     $("set-hello").textContent = name ? `Welcome back, ${name}` : "Welcome back";
@@ -3674,7 +3710,8 @@
     $("set-heard").classList.toggle("yes", setup.heard);
     $("set-heard-words").textContent = event.microphone ? `${setup.heard ? "Hearing you" : "Listening"} on ${event.microphone}` : "Listening…";
   }
-  $("set-wake").addEventListener("click", () => { send({ type: "download" }); setupShow(next("welcome")); });
+  $("set-wake").addEventListener("click", () => { if (next("welcome") !== "mind") send({ type: "download" }); setupShow(next("welcome")); });
+  $("set-mind-go").addEventListener("click", () => { send({ type: "download", mind: setup.mind }); setupShow(next("mind")); });
   $("set-details").addEventListener("click", () => { setup.back = setup.screen; setupShow("details"); });
   $("set-back").addEventListener("click", () => setupShow(setup.back));
   function named() {

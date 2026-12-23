@@ -642,7 +642,7 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                     }
                 },
                 // Setup's, from a page left open since setup: Fren has everything already.
-                FromPage::Download | FromPage::Name(_) | FromPage::OpenSettings(_) | FromPage::Finish => None,
+                FromPage::Download(_) | FromPage::Name(_) | FromPage::OpenSettings(_) | FromPage::Finish => None,
             }
             // Anything else done on the page is nothing to the floor, but says someone is there.
             .or(Some(Event::Touched)),

@@ -216,11 +216,12 @@ pub(super) async fn start(store: &Store, llama: &Client, embedder: &str, db: &Pa
     status.minds = llama.minds();
     status.mind_files = minds::here(&crate::ukoo_folder());
     status.show(&screen, store)?;
-    if let Some(offer) = minds::offer(&crate::ukoo_folder(), &mind.contract.model) {
+    let picked = store.setting(minds::PICKED)?;
+    if let Some(offer) = minds::offer(&crate::ukoo_folder(), &mind.contract.model, picked.as_deref()) {
         screen.to_page(offer);
     }
     if let Some(page) = screen.page.clone() {
-        tokio::spawn(minds::look_and_offer(page, mind.contract.model.clone()));
+        tokio::spawn(minds::look_and_offer(page, mind.contract.model.clone(), picked));
     }
     let voices = audio.voices(store, &screen).await?;
     loading.finish(&screen, store)?;

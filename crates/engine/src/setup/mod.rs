@@ -104,7 +104,7 @@ pub async fn get_parts(with: With, yes: bool) -> Result<bool> {
     minds::look(&root).await;
     let found = {
         let root = root.clone();
-        let downloads = plan::downloads(minds::newest_mind(&root));
+        let downloads = plan::downloads(minds::for_setup(&root));
         tokio::task::spawn_blocking(move || downloads.map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>()).await??
     };
     let any_voice = crate::models_folder().join(keywords::ANY_VOICE);
@@ -317,7 +317,7 @@ fn free_disk(path: &Path) -> Result<u64> {
 /// ffmpeg, whose download setup deletes once it's unpacked.
 pub fn missing(part: Part) -> bool {
     let root = crate::ukoo_folder();
-    plan::downloads(minds::newest_mind(&root)).filter(|d| d.part == part).any(|d| !root.join(d.to).exists())
+    plan::downloads(minds::for_setup(&root)).filter(|d| d.part == part).any(|d| !root.join(d.to).exists())
 }
 
 /// Whether ffmpeg, which sight's photo needs, is neither where setup puts it nor on the PATH.

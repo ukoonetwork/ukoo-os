@@ -31,7 +31,7 @@ On its first start, the app sets itself up in its window: it takes your name, a 
 
 ## How it works
 
-Fren listens for its name, turns what it hears into words, and thinks with a Mind: a language model on your computer, by default UFren, Ukoo's own small one: the 4B, or on a computer with under 12 GB of memory the 1.7B. It answers in its own voice and keeps what matters in its memory. One program, `ukoo`, does all of this. It runs the Mind and memory search each in a `llama-server` of its own, started when first needed, on localhost behind a key made fresh at each start, and stopped to free the memory. Fren's face is a page `ukoo` serves, where you can also type; the Ukoo app is a window on that page, with an icon in the menu bar, or the tray on Windows.
+Fren listens for its name, turns what it hears into words, and thinks with a Mind: a language model on your computer, by default UFren, Ukoo's own small one, in two sizes: setup asks which, and suggests the 4B, or on a computer with under 12 GB of memory the 1.7B. It answers in its own voice and keeps what matters in its memory. One program, `ukoo`, does all of this. It runs the Mind and memory search each in a `llama-server` of its own, started when first needed, on localhost behind a key made fresh at each start, and stopped to free the memory. Fren's face is a page `ukoo` serves, where you can also type; the Ukoo app is a window on that page, with an icon in the menu bar, or the tray on Windows.
 
 ## What stays on your computer
 
