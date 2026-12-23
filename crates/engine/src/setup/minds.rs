@@ -24,7 +24,7 @@ pub fn newest() -> String {
     file_of(newest_mind(&crate::ukoo_folder()))
 }
 
-fn file_of(mind: &Download) -> String {
+pub fn file_of(mind: &Download) -> String {
     Path::new(mind.to).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -41,6 +41,24 @@ fn listed(root: &Path) -> Vec<&'static Download> {
         Some(kept) => list::meant_for(&kept, env!("CARGO_PKG_VERSION")).map(list::download).collect(),
         None => plan::built_in_minds().to_vec(),
     }
+}
+
+/// The Mind setup gets when nobody's asked: the newest, unless another this Ukoo can download is here to think with, as
+/// after picking it in setup.
+pub fn for_setup(root: &Path) -> &'static Download {
+    let newest = newest_mind(root);
+    let is_here = |mind: &&'static Download| root.join(mind.to).is_file();
+    if is_here(&newest) { newest } else { listed(root).into_iter().find(is_here).unwrap_or(newest) }
+}
+
+/// The Minds setup asks the person to pick from, the one that suits this computer first: none while a Mind is here.
+pub fn choices(root: &Path) -> Vec<&'static Download> {
+    if !here(root).is_empty() {
+        return Vec::new();
+    }
+    let newest = newest_mind(root);
+    let others = listed(root).into_iter().filter(|mind| mind.to != newest.to);
+    std::iter::once(newest).chain(others).collect()
 }
 
 /// The Mind `file` names among those this Ukoo can download.
@@ -134,9 +152,14 @@ fn version(file: &str) -> Vec<u32> {
     rest.split('-').next().unwrap_or(rest).split('.').filter_map(|n| n.parse().ok()).collect()
 }
 
-/// What the page is offered while the newest Mind isn't here: none once it is.
-pub fn offer(root: &Path, using: &str) -> Option<ToClient> {
-    offer_of(root, newest_mind(root), using)
+/// What the page is offered while the newest Mind isn't here: none once it is, or while it's only another size of the
+/// one `picked`.
+pub fn offer(root: &Path, using: &str, picked: Option<&str>) -> Option<ToClient> {
+    let newest = newest_mind(root);
+    if picked.is_some_and(|picked| version(&file_of(newest)) <= version(picked)) {
+        return None;
+    }
+    offer_of(root, newest, using)
 }
 
 fn offer_of(root: &Path, mind: &Download, using: &str) -> Option<ToClient> {
@@ -148,10 +171,10 @@ fn offer_of(root: &Path, mind: &Download, using: &str) -> Option<ToClient> {
 }
 
 /// Looks for the Minds list after start, and offers the Mind it picks if it isn't here.
-pub async fn look_and_offer(page: Page, using: String) {
+pub async fn look_and_offer(page: Page, using: String, picked: Option<String>) {
     let root = crate::ukoo_folder();
     if look(&root).await
-        && let Some(offer) = offer(&root, &using)
+        && let Some(offer) = offer(&root, &using, picked.as_deref())
     {
         page.send(offer);
     }
@@ -252,20 +275,39 @@ mod tests {
     }
 
     #[test]
+    fn a_mind_picked_in_setup_is_the_one_kept() {
+        let root = std::env::temp_dir().join(format!("ukoo-minds-picked-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(MINDS_FOLDER)).unwrap();
+        let newest = newest_mind(&root);
+        let choices = choices(&root);
+        assert_eq!((choices.len(), choices[0].to), (2, newest.to), "the one that suits this computer first");
+        assert_eq!(for_setup(&root).to, newest.to);
+
+        let other = choices[1];
+        std::fs::write(root.join(other.to), b"here").unwrap();
+        assert!(super::choices(&root).is_empty(), "nothing to pick once a Mind is here");
+        assert_eq!(for_setup(&root).to, other.to, "a repair doesn't bring the other size");
+        assert_eq!(offer(&root, &file_of(other), Some(&file_of(other))), None, "the other size isn't newer");
+        assert!(offer(&root, &file_of(other), None).is_some(), "never asked, they're offered the one that suits");
+        assert!(offer(&root, "ufren-0.2-4b", Some("ufren-0.2-4b")).is_some(), "a newer one than they picked");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_newest_mind_is_offered_only_while_it_isnt_here_and_never_deleted_while_in_use() {
         let root = std::env::temp_dir().join(format!("ukoo-minds-test-{}", std::process::id()));
         let minds = root.join(MINDS_FOLDER);
         std::fs::create_dir_all(&minds).unwrap();
         std::fs::write(minds.join("ufren-0.1-4b.gguf"), b"old").unwrap();
         let (newest, file) = (newest_mind(&root), file_of(newest_mind(&root)));
-        let offered = offer(&root, "ufren:0.1-4b");
+        let offered = offer(&root, "ufren:0.1-4b", None);
         assert_eq!(
             offered,
             Some(ToClient::MindNew { name: shown(&file), file: file.clone(), bytes: newest.bytes, using: "ufren-0.1-4b".into() })
         );
         assert!(delete(&root, "ufren-0.1-4b", "ufren:0.1-4b").is_err());
         std::fs::write(root.join(newest.to), b"new").unwrap();
-        assert_eq!(offer(&root, "ufren:0.1-4b"), None);
+        assert_eq!(offer(&root, "ufren:0.1-4b", None), None);
         assert_eq!(here(&root).iter().map(|mind| mind.file.as_str()).collect::<Vec<_>>(), ["ufren-0.1-4b", file.as_str()]);
         delete(&root, "ufren-0.1-4b", &file).unwrap();
         assert_eq!(here(&root).len(), 1);

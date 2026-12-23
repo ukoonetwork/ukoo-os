@@ -13,7 +13,7 @@ use anyhow::Result;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use ukoo_core::contract::NAME;
-use ukoo_protocol::{Need, Needed, Pane, ToClient};
+use ukoo_protocol::{MindChoice, Need, Needed, Pane, ToClient};
 
 use crate::audio::microphone::{Input, Microphone};
 use crate::audio::mouth::Mouth;
@@ -22,7 +22,8 @@ use crate::body::page::{self, FromPage, Page};
 use crate::memory::store::Store;
 use crate::memory::vault;
 use crate::setup::fetch::{self, Refused};
-use crate::setup::plan::{self, Download, Found, Have, Part, With};
+use crate::setup::minds;
+use crate::setup::plan::{self, Download, Found, Have, Part, Plan, With};
 use crate::talk::{chatty, onboarding};
 
 /// How often the page hears how the download goes, at most.
@@ -48,31 +49,39 @@ pub async fn serve(db: &Path) -> Result<()> {
     println!("{}", page.address());
 
     let mut stops = super::machine_check()?;
-    crate::setup::minds::look(&root).await;
-    let found = {
+    minds::look(&root).await;
+    let mut choices = minds::choices(&root);
+    let suits = minds::for_setup(&root);
+    let states = {
         let root = root.clone();
-        let downloads = plan::downloads(crate::setup::minds::newest_mind(&root));
+        let others = choices.clone().into_iter().filter(|mind| mind.to != suits.to);
+        let downloads = plan::downloads(suits).chain(others);
         tokio::task::spawn_blocking(move || downloads.map(|d| Ok((d, fetch::found(&root, d)?))).collect::<Result<Vec<_>>>()).await??
     };
-    let plan = plan::plan(&found, Have::default(), With::default());
-    let (disk, free) = (plan.disk_needed(), super::free_disk(&root)?);
-    if !plan.is_empty() && free < disk {
-        stops.push(format!("There isn't room on this computer: free {} more.", plan::size(disk - free)));
+    let free = super::free_disk(&root)?;
+    // Picked in a setup that didn't finish, it's still the pick.
+    let picked = store.setting(minds::PICKED)?;
+    let mut mind = starting_pick(&states, &choices, suits, picked.as_deref(), free);
+    let (mut found, mut plan) = with_mind(&states, mind);
+    if !plan.is_empty() && free < plan.disk_needed() {
+        stops.push(no_room(plan.disk_needed() - free));
     }
     let mut board = Board::new(&found);
     // A memory kept through an uninstall already has these, so the page skips asking.
     let (name, voice) = (store.setting(chatty::OWNER_NAME)?, Voice::kept(&store)?.map(|voice| voice.name().to_string()));
-    let setup = |board: &Board| ToClient::Setup {
+    let setup = |board: &Board, plan: &Plan, choices: &[&'static Download], mind: &'static Download| ToClient::Setup {
         parts: board.parts(),
         download_bytes: plan.to_download(),
-        disk_bytes: disk,
+        disk_bytes: plan.disk_needed(),
         free_bytes: free,
         stops: stops.clone(),
         ready: board.ready,
         name: name.clone(),
         voice: voice.clone(),
+        minds: choices.iter().map(|&choice| offered(&states, choice, suits)).collect(),
+        mind: (!choices.is_empty()).then(|| minds::file_of(mind)),
     };
-    page.send(setup(&board));
+    page.send(setup(&board, &plan, &choices, mind));
 
     let (news_in, mut news) = mpsc::unbounded_channel();
     if plan.is_empty() && stops.is_empty() {
@@ -94,7 +103,19 @@ pub async fn serve(db: &Path) -> Result<()> {
         tokio::select! {
             () = &mut closed => return Ok(()),
             Some(event) = from_page.recv() => match event {
-                FromPage::Download if !downloading && stops.is_empty() && !board.ready => {
+                FromPage::Download(file) if !downloading && stops.is_empty() && !board.ready => {
+                    if let Some(pick) = choices.iter().find(|choice| file.as_ref() == Some(&minds::file_of(choice))) {
+                        let (pick_found, pick_plan) = with_mind(&states, pick);
+                        if free < pick_plan.disk_needed() {
+                            page.send(ToClient::SetupTrouble { text: no_room(pick_plan.disk_needed() - free), retry_ms: None });
+                            continue;
+                        }
+                        store.set_setting(minds::PICKED, &minds::file_of(pick))?;
+                        (mind, found, plan) = (*pick, pick_found, pick_plan);
+                        board = Board::new(&found);
+                    }
+                    choices.clear();
+                    page.send(setup(&board, &plan, &choices, mind));
                     downloading = true;
                     tokio::spawn(download_all(root.clone(), plan.downloads.clone(), news_in.clone()));
                 }
@@ -145,7 +166,7 @@ pub async fn serve(db: &Path) -> Result<()> {
                     let part_in = board.got(download);
                     show_progress(&page, &board);
                     if part_in {
-                        page.send(setup(&board));
+                        page.send(setup(&board, &plan, &choices, mind));
                     }
                 }
                 News::Trouble { text, retry_ms } => page.send(ToClient::SetupTrouble { text, retry_ms }),
@@ -154,7 +175,7 @@ pub async fn serve(db: &Path) -> Result<()> {
                     match tokio::task::spawn_blocking(|| crate::audio::turn::Turn::load(&crate::models_folder())).await? {
                         Ok(_) => {
                             board.ready = true;
-                            page.send(setup(&board));
+                            page.send(setup(&board, &plan, &choices, mind));
                             println!("downloaded 100");
                             if finished {
                                 return through(&store);
@@ -177,6 +198,47 @@ pub async fn serve(db: &Path) -> Result<()> {
             }
         }
     }
+}
+
+type Findings = Vec<(&'static Download, Found)>;
+
+/// What's here and what's left to get when Fren thinks with `mind`.
+fn with_mind(states: &Findings, mind: &Download) -> (Findings, Plan<'static>) {
+    let is_mind = |download: &Download| download.part == Part::Mind && !download.is_archive();
+    let found: Findings = states.iter().copied().filter(|(download, _)| !is_mind(download) || download.to == mind.to).collect();
+    let plan = plan::plan(&found, Have::default(), With::default());
+    (found, plan)
+}
+
+/// The Mind picked until the person says otherwise: the one `picked` before, else the one that `suits` this computer, or
+/// another of the `choices` when only that has room in `free` bytes.
+fn starting_pick(
+    states: &Findings,
+    choices: &[&'static Download],
+    suits: &'static Download,
+    picked: Option<&str>,
+    free: u64,
+) -> &'static Download {
+    let before = choices.iter().copied().find(|choice| picked == Some(minds::file_of(choice).as_str()));
+    let first = before.unwrap_or(suits);
+    let has_room = |mind: &&'static Download| with_mind(states, mind).1.disk_needed() <= free;
+    std::iter::once(first).chain(choices.iter().copied()).find(has_room).unwrap_or(first)
+}
+
+fn offered(states: &Findings, mind: &Download, suits: &Download) -> MindChoice {
+    let (file, plan) = (minds::file_of(mind), with_mind(states, mind).1);
+    MindChoice {
+        name: minds::shown(&file),
+        file,
+        bytes: mind.bytes,
+        download_bytes: plan.to_download(),
+        disk_bytes: plan.disk_needed(),
+        suggested: mind.to == suits.to,
+    }
+}
+
+fn no_room(short: u64) -> String {
+    format!("There isn't room on this computer: free {} more.", plan::size(short))
 }
 
 /// The page told how the download goes, and the app the share done, for its menu.
@@ -534,6 +596,29 @@ mod tests {
         assert_eq!(board.percent(), 30);
         board.ready = true;
         assert_eq!(board.percent(), 100);
+    }
+
+    #[test]
+    fn setup_gets_only_the_mind_picked_and_starts_on_one_there_is_room_for() {
+        let [big, small] = plan::built_in_minds();
+        let states: Findings = plan::downloads(big).chain([small]).map(|d| (d, Found::Missing { have: 0 })).collect();
+        let minds_of = |mind| -> Vec<&str> {
+            with_mind(&states, mind).1.downloads.iter().filter(|d| d.to.starts_with("models/minds/")).map(|d| d.to).collect()
+        };
+        assert_eq!((minds_of(big), minds_of(small)), (vec![big.to], vec![small.to]));
+
+        let need = |mind| with_mind(&states, mind).1.disk_needed();
+        assert_eq!(need(big) - need(small), big.bytes - small.bytes);
+        let choices = [big, small];
+        let pick = |picked, free| starting_pick(&states, &choices, big, picked, free).to;
+        assert_eq!(pick(None, u64::MAX), big.to, "the one that suits");
+        assert_eq!(pick(Some("ufren-0.3-1.7b"), u64::MAX), small.to, "picked before");
+        assert_eq!(pick(None, need(small)), small.to, "room for the smaller alone");
+        assert_eq!(pick(None, 0), big.to, "room for neither: setup says how much it needs");
+
+        let (suggested, other) = (offered(&states, big, big), offered(&states, small, big));
+        assert!(suggested.suggested && !other.suggested);
+        assert_eq!((other.file.as_str(), other.name.as_str()), ("ufren-0.3-1.7b", "UFren 0.3 · 1.7B"));
     }
 
     #[test]

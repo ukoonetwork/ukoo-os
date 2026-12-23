@@ -139,8 +139,8 @@ pub enum FromPage {
         name: String,
         bytes: Vec<u8>,
     },
-    /// Setup's: download what Fren needs, as the person agreed.
-    Download,
+    /// Setup's: download what Fren needs, as the person agreed, with the Mind they picked, by its file's name.
+    Download(Option<String>),
     /// Setup's: what Fren calls the person.
     Name(String),
     /// Setup's: the system's privacy settings, opened at a pane.
@@ -634,7 +634,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         | FromClient::ForgetFact { .. }
                         | FromClient::ForgetConversation { .. }
                         | FromClient::ForgetReminder { .. } => FromPage::Memory(message),
-                        FromClient::Download => FromPage::Download,
+                        FromClient::Download { mind } => FromPage::Download(mind),
                         FromClient::Name { name } => FromPage::Name(name),
                         FromClient::OpenSettings { pane } => FromPage::OpenSettings(pane),
                         FromClient::Finish => FromPage::Finish,
@@ -898,6 +898,8 @@ mod tests {
                 ready: false,
                 name: None,
                 voice: None,
+                minds: Vec::new(),
+                mind: None,
             },
             ToClient::Downloading {
                 part: Need::Mind,
@@ -1019,6 +1021,8 @@ mod tests {
             ready,
             name: None,
             voice: None,
+            minds: Vec::new(),
+            mind: None,
         };
         let downloading = |done_bytes| ToClient::Downloading {
             part: Need::Voice,
