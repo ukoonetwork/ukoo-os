@@ -166,6 +166,8 @@ pub struct Counts {
     pub cache_n: u64,
     #[serde(default)]
     pub prompt_ms: f64,
+    #[serde(default)]
+    pub predicted_ms: f64,
 }
 
 impl Counts {
@@ -176,6 +178,10 @@ impl Counts {
 
     pub fn prefill(&self) -> Duration {
         Duration::from_secs_f64(self.prompt_ms.max(0.0) / 1000.0)
+    }
+
+    pub fn writing(&self) -> Duration {
+        Duration::from_secs_f64(self.predicted_ms.max(0.0) / 1000.0)
     }
 }
 
@@ -361,10 +367,12 @@ mod tests {
     #[test]
     fn a_streamed_reply_is_read_piece_by_piece() {
         assert_eq!(line(r#"data: {"choices":[{"delta":{"content":"{\"say"}}]}"#), Line::Piece { text: "{\"say".into(), counts: None });
-        let last = line(r#"data: {"choices":[],"timings":{"prompt_n":26,"cache_n":2387,"prompt_ms":41.5,"predicted_n":30}}"#);
+        let last = line(
+            r#"data: {"choices":[],"timings":{"prompt_n":26,"cache_n":2387,"prompt_ms":41.5,"predicted_n":30,"predicted_ms":510.25}}"#,
+        );
         let Line::Piece { text, counts: Some(counts) } = last else { panic!("{last:?}") };
         assert_eq!((text.as_str(), counts.prompt_tokens()), ("", 2413), "counted as Ollama did: the whole prompt");
-        assert_eq!(counts.prefill(), Duration::from_micros(41_500));
+        assert_eq!((counts.prefill(), counts.writing()), (Duration::from_micros(41_500), Duration::from_micros(510_250)));
         assert_eq!(line("data: [DONE]"), Line::Done);
         assert_eq!((line(""), line(": keep-alive")), (Line::Nothing, Line::Nothing));
         assert_eq!(line(r#"data: {"error":{"code":500,"message":"it broke"}}"#), Line::Error("it broke".into()));

@@ -48,12 +48,15 @@ pub struct Script {
     pub replies: std::collections::VecDeque<String>,
     /// Each request's messages, as (role, content); an unload is kept among them as ("unload", the Mind's name).
     pub sent: Vec<Vec<(&'static str, String)>>,
+    /// How long it says each reply took to write.
+    pub writing: Option<Duration>,
 }
 
 pub struct Generated {
     pub text: String,
     pub prompt_tokens: Option<u64>,
     pub prefill: Option<Duration>,
+    pub writing: Option<Duration>,
 }
 
 /// The name as its file's: without ":latest", and with the colon Windows refuses made a dash.
@@ -104,7 +107,7 @@ impl Client {
     #[cfg(test)]
     pub fn scripted(replies: &[&str]) -> (Client, Arc<std::sync::Mutex<Script>>) {
         let script =
-            Arc::new(std::sync::Mutex::new(Script { replies: replies.iter().map(ToString::to_string).collect(), sent: Vec::new() }));
+            Arc::new(std::sync::Mutex::new(Script { replies: replies.iter().map(ToString::to_string).collect(), ..Script::default() }));
         let mut client = Client::new(&std::env::temp_dir().join("ukoo-scripted")).unwrap();
         client.script = Some(script.clone());
         (client, script)
@@ -222,7 +225,7 @@ impl Client {
             if !text.is_empty() {
                 on_text(&text);
             }
-            return Ok(Generated { text, prompt_tokens: None, prefill: None });
+            return Ok(Generated { text, prompt_tokens: None, prefill: None, writing: script.writing });
         }
         #[cfg(test)]
         if let Some(guard) = &self.guard {
@@ -257,7 +260,7 @@ impl Client {
         if sent.len() < messages.len() {
             eprintln!("{model}'s context was full: {} earlier messages were left out.", messages.len() - sent.len());
         }
-        let mut generated = Generated { text: String::new(), prompt_tokens: None, prefill: None };
+        let mut generated = Generated { text: String::new(), prompt_tokens: None, prefill: None, writing: None };
         let mut pending = Vec::new();
         while let Some(bytes) = resp.chunk().await? {
             pending.extend_from_slice(&bytes);
@@ -272,6 +275,7 @@ impl Client {
                         if let Some(counts) = counts {
                             generated.prompt_tokens = Some(counts.prompt_tokens());
                             generated.prefill = Some(counts.prefill());
+                            generated.writing = Some(counts.writing());
                         }
                     }
                     Line::Done => return Ok(generated),

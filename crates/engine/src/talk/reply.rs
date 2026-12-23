@@ -14,8 +14,8 @@ use ukoo_core::guarded;
 use ukoo_core::layout;
 use ukoo_core::lookup;
 use ukoo_core::manners::{
-    JUMPED_IN_WITHIN, LeadsWith, NoCopy, NoEcho, NoRepeat, NoSecondQuestion, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short, jumped_in,
-    last_said, own_name, quiet_after, said_in, sentences, unanswered,
+    JUMPED_IN_WITHIN, LeadsWith, NoCopy, NoEcho, NoRepeat, NoSecondQuestion, OnRepeat, OwnName, REPEAT_WITHIN, asked_in_a_row, cut_short,
+    jumped_in, last_said, on_repeat, own_name, quiet_after, said_in, sentences, unanswered,
 };
 use ukoo_core::notice;
 use ukoo_core::numbers::{self, Given, NoMadeUpNumber};
@@ -381,9 +381,18 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
     // A laugh or a sigh that didn't play is taken out of what the Mind sees next, so it isn't copied.
     let unplayed = played.is_none() && flourish::words(&reply.say).trim() != reply.say.trim();
     as_spoken(&mut reply, &asking, &repeating, played, screen);
-    // Everything it wrote it had said before, so nothing went out: their words go to the Mind again, with a note under
-    // them and without the reply, which the small Mind would copy.
-    if repeating.dropped && reply.say.trim().is_empty() {
+    // Everything it wrote it had said before, so nothing went out. Asked again, their words go to the Mind with a note
+    // under them and without the reply, which the small Mind would copy.
+    let took = reply.prefill.unwrap_or_default() + reply.writing.unwrap_or_default();
+    let repeat = (repeating.dropped && reply.say.trim().is_empty()).then(|| on_repeat(took, repeating.times, said));
+    if repeat == Some(OnRepeat::SayAgain) {
+        screen.note("It was about to say that again, and another would keep you waiting as long: it said it again.");
+        caught.push("said_again".into());
+        say_left_out(parts, &mut reply, &repeating);
+    } else if repeat == Some(OnRepeat::SayNothing) {
+        screen.note("It was about to say that a third time, and the line asked for nothing: it said nothing.");
+        caught.push("said_nothing".into());
+    } else if repeat == Some(OnRepeat::AskAgain) {
         screen.note("It was about to say that again: asked for something new.");
         caught.push("repeat".into());
         let noted = [notes.as_slice(), &[contract::SAID_IT_ALREADY.to_string()]].concat().join("\n");
@@ -407,8 +416,7 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
                 screen.note("It had only what it had said before, and the line asked for nothing: it said nothing.");
             } else {
                 screen.note("It had only what it had said before: it said that again.");
-                reply.say = flourish::kept(&repeating.left_out, None);
-                say_after(parts, &reply.say);
+                say_left_out(parts, &mut reply, &repeating);
             }
         }
     }
@@ -737,8 +745,9 @@ pub(super) async fn take_turn(parts: Parts<'_>, seen: &mut Seen, said: &Said, li
         "silent": reply.say.trim().is_empty(),
     }));
     // To the log, for support: how the turn went on this computer, never what was said.
+    let caught = if caught.is_empty() { String::new() } else { format!(" · caught {}", caught.join(", ")) };
     eprintln!(
-        "turn: {} · prompt {} tokens read in {} ms · first word {} ms · first sound {} ms · done {} ms · memory {}% free · hearing {} ms · began {} ms · lines {}",
+        "turn: {} · prompt {} tokens read in {} ms · first word {} ms · first sound {} ms · done {} ms · memory {}% free · hearing {} ms · began {} ms · lines {}{caught}",
         mind.contract.model,
         reply.prompt_tokens.unwrap_or(0),
         ms(reply.prefill).unwrap_or(0),
@@ -1103,6 +1112,12 @@ pub(super) fn say_after(parts: Parts<'_>, text: &str) {
     if let Some(mouth) = mouth {
         mouth.say_shown(text, screen.shown(text.chars().count()), false);
     }
+}
+
+/// Says what was left out of a reply for having been said before.
+fn say_left_out(parts: Parts<'_>, reply: &mut Reply, repeating: &NoRepeat) {
+    reply.say = flourish::kept(&repeating.left_out, None);
+    say_after(parts, &reply.say);
 }
 
 /// Memory keeps a reply as it was spoken: without a closing question or a sentence said before that were left off,

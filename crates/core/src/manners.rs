@@ -1,6 +1,8 @@
 //! How a reply's words come out: not opening with their words said back, no second question in a row, nothing said
 //! twice, a cut reply ending in "…".
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::Message;
@@ -329,6 +331,38 @@ fn copies(sentence: &str, before: &str) -> bool {
     mine.len() >= LIKE_BEFORE && mine == lower(before)
 }
 
+/// Whether `sentence` says `before` again. Most words the same isn't enough: once, a reminder for a new time was left out
+/// as said before.
+fn repeats(sentence: &str, before: &str) -> bool {
+    (text::same(sentence, before) && text::adds_nothing(sentence, before)) || copies(sentence, before)
+}
+
+// A reply that took the Mind this long isn't worth waiting for twice.
+const TOO_SLOW_TO_ASK_AGAIN: Duration = Duration::from_secs(3);
+
+/// What Fren does with a reply that was all said before.
+#[derive(Debug, PartialEq)]
+pub enum OnRepeat {
+    AskAgain,
+    SayAgain,
+    SayNothing,
+}
+
+/// On a slow computer another reply takes about as long as this one did, so the line comes back instead. Not a third
+/// time, since the small Mind copies what it sees itself repeat: a bare "hello" then gets nothing, as it mostly does when
+/// asked for again.
+pub fn on_repeat(took: Duration, times: usize, said: &str) -> OnRepeat {
+    if took < TOO_SLOW_TO_ASK_AGAIN {
+        OnRepeat::AskAgain
+    } else if times < 2 {
+        OnRepeat::SayAgain
+    } else if only_pleasantries(said) {
+        OnRepeat::SayNothing
+    } else {
+        OnRepeat::AskAgain
+    }
+}
+
 /// Leaves out a sentence Fren already said in this conversation: live, one came back four times in three minutes. A
 /// sentence that starts the way one said before did waits until it's whole and goes only if it says something new; the
 /// rest go as they come. The first sentence of a reply too: let through so the first sound wasn't held up, the same line
@@ -344,11 +378,22 @@ pub struct NoRepeat {
     /// The sentences left out, as written.
     pub left_out: String,
     pub dropped: bool,
+    /// How often a sentence left out had been said before; the most, of several.
+    pub times: usize,
 }
 
 impl NoRepeat {
     pub fn new(before: Vec<String>) -> Self {
-        Self { before, sentence: String::new(), sent: 0, holding: None, said: String::new(), left_out: String::new(), dropped: false }
+        Self {
+            before,
+            sentence: String::new(),
+            sent: 0,
+            holding: None,
+            said: String::new(),
+            left_out: String::new(),
+            dropped: false,
+            times: 0,
+        }
     }
 
     /// What of the reply can go out now.
@@ -382,11 +427,10 @@ impl NoRepeat {
     fn ended(&mut self, whole: String) -> String {
         let holding = self.holding.take().unwrap_or_else(|| self.starts_like_before(&whole));
         let sent = std::mem::take(&mut self.sent);
-        // Most words the same isn't enough: Once, a reminder for a new time was left out as said before.
-        if holding
-            && self.before.iter().any(|before| (text::same(&whole, before) && text::adds_nothing(&whole, before)) || copies(&whole, before))
-        {
+        let times = if holding { self.before.iter().filter(|before| repeats(&whole, before)).count() } else { 0 };
+        if times > 0 {
             self.dropped = true;
+            self.times = self.times.max(times);
             self.left_out.push_str(&whole);
             return String::new();
         }
@@ -1042,6 +1086,21 @@ mod tests {
         let mut guard = NoRepeat::new(vec![said.to_string()]);
         let out = guard.push(&format!("{said} Wild, right?")) + &guard.finish().unwrap_or_default();
         assert_eq!((out.as_str(), guard.left_out.trim()), ("Wild, right?", said));
+    }
+
+    #[test]
+    fn a_slow_computer_lets_a_line_come_back_once() {
+        let line = "Hey, what's on your mind?";
+        let times = |said: usize| {
+            let mut guard = NoRepeat::new(vec![line.to_string(); said]);
+            assert_eq!(guard.push(line) + &guard.finish().unwrap_or_default(), if said == 0 { line } else { "" });
+            guard.times
+        };
+        assert_eq!([0, 1, 2].map(times), [0, 1, 2]);
+        let (quick, slow) = (Duration::from_millis(900), Duration::from_millis(6400));
+        assert_eq!([1, 2].map(|times| on_repeat(quick, times, "Hello?")), [OnRepeat::AskAgain, OnRepeat::AskAgain]);
+        assert_eq!(["Hello?", "Who are you?"].map(|said| on_repeat(slow, 1, said)), [OnRepeat::SayAgain, OnRepeat::SayAgain]);
+        assert_eq!(["Hello?", "Who are you?"].map(|said| on_repeat(slow, 2, said)), [OnRepeat::SayNothing, OnRepeat::AskAgain]);
     }
 
     #[test]
