@@ -147,6 +147,8 @@ impl Servers {
             }
         }
         std::fs::write(&log_path, found)?;
+        let budget = super::budget::Budget::here();
+        let locked = budget.mind_locked(files.model.metadata()?.len(), cfg!(windows));
         // A port is free when it's chosen, but another program can take it before the server does: once more then.
         let mut tries = 2;
         loop {
@@ -156,7 +158,7 @@ impl Servers {
             let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
             let mut command = Command::new(&self.program);
             command
-                .args(wire::args(kind, files, port, &key, super::budget::Budget::here()))
+                .args(wire::args(kind, files, port, &key, budget, locked))
                 .stdin(std::process::Stdio::null())
                 .stdout(log.try_clone()?)
                 .stderr(log)
