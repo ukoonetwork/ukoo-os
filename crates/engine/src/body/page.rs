@@ -763,6 +763,14 @@ mod tests {
         assert!(PAGE.contains(&format!("const PROTOCOL = {VERSION};")), "page.html and protocol::VERSION differ");
     }
 
+    #[test]
+    fn every_id_on_the_page_is_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for id in PAGE.split(" id=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+            assert!(seen.insert(id), "two elements have the id {id}, so a click meant for one goes to the other");
+        }
+    }
+
     /// How the page knows each message; one added to the protocol doesn't compile here until it's named.
     fn kind(event: &ToClient) -> &'static str {
         match event {

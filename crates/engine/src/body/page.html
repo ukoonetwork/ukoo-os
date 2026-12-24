@@ -1611,7 +1611,7 @@
 <div class="win">
   <!-- The Ukoo app drags its window by the bar, all but its buttons; a browser ignores the attribute. -->
   <header class="top" data-tauri-drag-region="deep">
-    <b class="title disp" id="title" title="⌥-click for the developer panel">Ukoo</b>
+    <b class="title disp" id="title" title="⌥-click for the developer panel">Ukoo OS</b>
     <span class="spacer"></span>
     <span class="mono setstatus" id="set-status" role="status" hidden></span>
     <div class="news glass" id="upd" role="status" hidden><i class="dot" aria-hidden="true"></i><button class="what" id="upd-what" type="button"></button>
@@ -1706,7 +1706,7 @@
         <li><div><b>Fren's mind</b><span>How Fren thinks. It never leaves this <span data-device>Mac</span>.</span></div><span class="mono" data-bytes="mind"></span></li>
         <li><div><b>Memory search</b><span>How Fren finds what it remembers about you.</span></div><span class="mono" data-bytes="memory"></span></li>
       </ul>
-      <div class="acts"><button class="alt" id="set-back" type="button">Back</button></div>
+      <div class="acts"><button class="alt" id="set-details-back" type="button">Back</button></div>
     </div>
     <div class="scr" data-screen="mind" hidden>
       <h1>Pick Fren's mind</h1>
@@ -3713,7 +3713,7 @@
   $("set-wake").addEventListener("click", () => { if (next("welcome") !== "mind") send({ type: "download" }); setupShow(next("welcome")); });
   $("set-mind-go").addEventListener("click", () => { send({ type: "download", mind: setup.mind }); setupShow(next("mind")); });
   $("set-details").addEventListener("click", () => { setup.back = setup.screen; setupShow("details"); });
-  $("set-back").addEventListener("click", () => setupShow(setup.back));
+  $("set-details-back").addEventListener("click", () => setupShow(setup.back));
   function named() {
     const name = $("set-name").value.trim();
     if (name) {
