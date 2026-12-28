@@ -11,6 +11,7 @@ use reqwest::header::{ACCEPT, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use ukoo_core::lookup::{Sources, WEB_CHARS, WebPage};
 use ukoo_core::research;
+use ukoo_protocol::{KeyResult, Secret, WebSearch};
 
 use crate::memory::store::Store;
 use crate::memory::vault;
@@ -28,6 +29,8 @@ const EXA_KIND: &str = "lite";
 const MOST_PAGES: usize = 3;
 // How far back something recent is looked for: a month let explainers back in.
 const RECENT_DAYS: i64 = 7;
+// Longer than any key; Exa's are 36.
+const MOST_KEY: usize = 200;
 // Brave's word for the same week.
 const BRAVE_WEEK: &str = "pw";
 
@@ -80,6 +83,59 @@ pub fn forget_keys() -> Result<()> {
     Ok(())
 }
 
+/// A pasted key without the space around it; none when it can't be one, which keeps anything that means something to
+/// `security` out of its command.
+fn plausible(key: &str) -> Option<&str> {
+    let key = key.trim();
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (!key.is_empty() && key.len() <= MOST_KEY && key.chars().all(fits)).then_some(key)
+}
+
+/// Tries a key on Exa with the smallest search there is, and gives it back to be kept.
+pub async fn check(key: Secret) -> (KeyResult, Secret) {
+    let result = match plausible(&key.0) {
+        Some(key) => try_key(key).await.unwrap_or(KeyResult::Unreachable),
+        None => KeyResult::Refused,
+    };
+    (result, key)
+}
+
+async fn try_key(key: &str) -> Result<KeyResult> {
+    let search = Search::new(Service::Exa, key)?;
+    let asked = exa_asked("Wikipedia", Sources::General, 1, Timestamp::now());
+    Ok(tried(search.http.post(EXA).json(&asked).send().await?.status().as_u16()))
+}
+
+/// What Exa's answer says of the key; one asked too often is a real one.
+fn tried(status: u16) -> KeyResult {
+    match status {
+        200..=299 | 429 => KeyResult::Saved,
+        402 => KeyResult::NoCredit,
+        401 | 403 => KeyResult::Refused,
+        _ => KeyResult::Unreachable,
+    }
+}
+
+/// Keeps a key that passed `check`, and has lookups ask Exa first.
+pub fn keep_key(store: &Store, key: &Secret) -> Result<()> {
+    let key = plausible(&key.0).context("it isn't a key")?;
+    own_keys()?.keep(KEYCHAIN, Service::Exa.account(), "Ukoo's web search asks Exa with this key.", key)?;
+    store.set_setting(FIRST, Service::Exa.word())
+}
+
+pub fn forget_key() -> Result<()> {
+    own_keys()?.forget(KEYCHAIN, Service::Exa.account())
+}
+
+/// The keychain, unless changing it from here would change the person's real keys.
+fn own_keys() -> Result<vault::Keychain> {
+    let keychain = vault::Keychain::new();
+    if keychain.shared() {
+        bail!("a Ukoo in a home of its own doesn't change the keys in {}", vault::KEY_STORE);
+    }
+    Ok(keychain)
+}
+
 /// Which service a lookup asks first: Exa, which answered in a third of Brave's time, unless `ukoo web brave` switched
 /// it.
 pub fn first(store: &Store) -> Result<Service> {
@@ -92,9 +148,10 @@ pub fn command(store: &Store, first: Option<Service>) -> Result<()> {
         store.set_setting(FIRST, first.word())?;
     }
     let order = Service::order(self::first(store)?);
+    let keychain = vault::Keychain::new();
     let mut keyed = Vec::new();
     for service in order {
-        if vault::secret(KEYCHAIN, service.account())?.is_some() {
+        if keychain.secret(KEYCHAIN, service.account())?.is_some() {
             keyed.push(service);
         }
     }
@@ -122,13 +179,23 @@ impl Web {
     /// The services in `order` whose keys this Mac's keychain holds; none when it holds none, and lookups read
     /// Wikipedia.
     pub fn from_keychain(order: &[Service]) -> Result<Option<Web>> {
+        let keychain = vault::Keychain::new();
         let mut searches = Vec::new();
         for &service in order {
-            if let Some(key) = vault::secret(KEYCHAIN, service.account())? {
+            if let Some(key) = keychain.secret(KEYCHAIN, service.account())? {
                 searches.push(Search::new(service, &key)?);
             }
         }
         Ok((!searches.is_empty()).then_some(Web { searches }))
+    }
+
+    /// The service asked first.
+    pub fn first(&self) -> WebSearch {
+        match self.searches.first().map(|search| search.service) {
+            Some(Service::Exa) => WebSearch::Exa,
+            Some(Service::Brave) => WebSearch::Brave,
+            None => WebSearch::None,
+        }
     }
 
     /// Searches that fail at once, as `Lookups::unreachable` does, so a turn whose web search fails runs in tests.
@@ -442,5 +509,26 @@ mod tests {
     async fn a_search_that_fails_passes_to_the_next() {
         let failed = Web::unreachable().unwrap().search("bees", Sources::General).await.unwrap_err().to_string();
         assert!(failed.contains("; then "), "both were tried: {failed}");
+    }
+
+    #[test]
+    fn a_pasted_key_is_only_ever_a_key() {
+        assert_eq!(plausible(" 1b2c3d4e-0000-4a5b_X \n"), Some("1b2c3d4e-0000-4a5b_X"));
+        for wrong in ["", "  ", "two words", "a'b", "a\nb", "clé", &"a".repeat(MOST_KEY + 1)] {
+            assert_eq!(plausible(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn exa_s_answer_says_how_the_key_did() {
+        for (status, result) in [
+            (200, KeyResult::Saved),
+            (429, KeyResult::Saved),
+            (402, KeyResult::NoCredit),
+            (401, KeyResult::Refused),
+            (500, KeyResult::Unreachable),
+        ] {
+            assert_eq!(tried(status), result, "{status}");
+        }
     }
 }

@@ -3,10 +3,11 @@
 
 use anyhow::Result;
 use ukoo_core::keeping::Keep;
-use ukoo_protocol::{KeepFor, Setting, TaughtWord, ToClient};
+use ukoo_protocol::{KeepFor, Setting, TaughtWord, ToClient, WebSearch};
 
 use crate::audio::mouth::Mouth;
 use crate::body::eyes;
+use crate::body::show::Lookups;
 use crate::memory::speech;
 use crate::memory::store::Store;
 use crate::memory::words as taught_words;
@@ -17,7 +18,7 @@ use crate::talk::sarcasm;
 use crate::talk::screen::Screen;
 
 /// The settings as they are now, for the page.
-pub(super) fn shown(store: &Store) -> Result<ToClient> {
+pub(super) fn shown(store: &Store, lookups: &Lookups) -> Result<ToClient> {
     // The protocol's own copy of `Keep`, since the protocol crate uses nothing else of Ukoo OS.
     let keep_speech_for = match speech::keeps(store)? {
         Keep::Month => KeepFor::Month,
@@ -33,6 +34,7 @@ pub(super) fn shown(store: &Store) -> Result<ToClient> {
         sight: eyes::is_on(store)?,
         teach_turns_pages: library::turns_pages(store)?,
         sarcasm: sarcasm::is_on(store, jiff::Timestamp::now().as_second())?,
+        web_search: lookups.web().map_or(WebSearch::None, |web| web.first()),
     })
 }
 
@@ -70,12 +72,14 @@ pub(super) fn set(store: &Store, setting: Setting) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::web::Web;
 
     #[test]
     fn a_change_is_kept_in_the_memory_and_shown_back() {
         let dir = std::env::temp_dir().join(format!("ukoo-settings-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let store = Store::open(&dir.join("memory.sqlite")).unwrap();
+        let lookups = Lookups::unreachable().unwrap();
         let fresh = ToClient::Settings {
             keep_speech: false,
             keep_speech_for: KeepFor::Month,
@@ -86,14 +90,17 @@ mod tests {
             sight: false,
             teach_turns_pages: false,
             sarcasm: false,
+            web_search: WebSearch::None,
         };
-        assert_eq!(shown(&store).unwrap(), fresh);
+        assert_eq!(shown(&store, &lookups).unwrap(), fresh);
         set(&store, Setting::KeepSpeech(true)).unwrap();
         set(&store, Setting::KeepSpeechFor(KeepFor::MyVoice)).unwrap();
         speech::keep(&store, 1, 1, &[0.1; 16_000]).unwrap();
         drop(store);
         let store = Store::open(&dir.join("memory.sqlite")).unwrap();
-        let ToClient::Settings { keep_speech, keep_speech_for, kept_speech_bytes, .. } = shown(&store).unwrap() else { unreachable!() };
+        let ToClient::Settings { keep_speech, keep_speech_for, kept_speech_bytes, .. } = shown(&store, &lookups).unwrap() else {
+            unreachable!()
+        };
         assert_eq!((keep_speech, keep_speech_for), (true, KeepFor::MyVoice), "after a restart");
         assert!(kept_speech_bytes > 32_000, "a second of sound");
         speech::forget_all(&store).unwrap();
@@ -102,7 +109,7 @@ mod tests {
         set(&store, Setting::OnlyMe(true)).unwrap();
         set(&store, Setting::TeachTurnsPages(true)).unwrap();
         assert_eq!(
-            shown(&store).unwrap(),
+            shown(&store, &lookups).unwrap(),
             ToClient::Settings {
                 keep_speech: true,
                 keep_speech_for: KeepFor::MyVoice,
@@ -113,11 +120,28 @@ mod tests {
                 sight: false,
                 teach_turns_pages: true,
                 sarcasm: false,
+                web_search: WebSearch::None,
             }
         );
         set(&store, Setting::KeepSpeechFor(KeepFor::Month)).unwrap();
         assert_eq!(speech::keeps(&store).unwrap(), Keep::Month, "what upkeep goes by");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_web_search_added_or_removed_shows_at_once() {
+        let (store, lookups) = (Store::in_memory().unwrap(), Lookups::unreachable().unwrap());
+        let search = || match shown(&store, &lookups).unwrap() {
+            ToClient::Settings { web_search, .. } => web_search,
+            _ => unreachable!(),
+        };
+        assert_eq!(search(), WebSearch::None);
+        lookups.set_web(Some(Web::unreachable().unwrap()));
+        let held = lookups.web();
+        assert_eq!(search(), WebSearch::Exa);
+        lookups.set_web(None);
+        assert_eq!(search(), WebSearch::None);
+        assert!(held.is_some(), "a search under way keeps the one it began with");
     }
 
     #[test]

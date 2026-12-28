@@ -265,6 +265,50 @@ impl Keychain {
         command
     }
 
+    /// Adds or replaces an entry, and gives what `security` said against it: it exits 0 when a command it was given fails,
+    /// so the caller reads the entry back.
+    #[cfg(target_os = "macos")]
+    fn add(&self, service: &str, account: &str, comment: &str, secret: &str) -> Result<String> {
+        let file = self.file.as_ref().map(|file| file.to_string_lossy().into_owned());
+        ensure!(
+            [service, account, comment, secret].into_iter().chain(file.as_deref()).all(|word| !word.contains(['\'', '\n'])),
+            "a keychain entry can't hold a quotation mark or a line break"
+        );
+        let file = file.map_or(String::new(), |file| format!(" '{file}'"));
+        // security reads the command from its input rather than its arguments, so the secret never shows in the list of
+        // running processes.
+        let line = Zeroizing::new(format!("add-generic-password -U -s '{service}' -a '{account}' -j '{comment}' -w '{secret}'{file}\n"));
+        let mut child = Command::new(SECURITY)
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("running security")?;
+        child.stdin.take().context("security's input")?.write_all(line.as_bytes())?;
+        Ok(String::from_utf8_lossy(&child.wait_with_output()?.stderr).trim().to_string())
+    }
+
+    /// Keeps another secret where the memory's key is, such as the web search's key, replacing what was there.
+    pub fn keep(&self, service: &str, account: &str, comment: &str, secret: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        self.add(service, account, comment, secret)?;
+        #[cfg(windows)]
+        crate::windows::keep_credential(&self.target_for(service, account), account, comment, secret.as_bytes())?;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = comment;
+            self.write(account, secret)?;
+        }
+        ensure!(self.secret(service, account)?.is_some_and(|kept| *kept == secret), "{KEY_STORE} didn't keep \"{service}\"");
+        Ok(())
+    }
+
+    /// Whether a Ukoo in a home of its own would change the person's real secrets here: only Linux gives each home its own.
+    pub fn shared(&self) -> bool {
+        !cfg!(target_os = "linux") && self.file.is_none() && crate::own_home().is_some()
+    }
+
     /// Deletes another secret Ukoo OS keeps where the memory's key is, such as the web search's key; one that isn't there
     /// isn't an error. `UKOO_KEYCHAIN` keeps it off the real ones, as it does the memory's key.
     #[cfg(target_os = "macos")]
@@ -278,6 +322,32 @@ impl Keychain {
             Some(0 | NOT_FOUND) => Ok(()),
             _ => bail!("the keychain didn't delete \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
         }
+    }
+
+    /// Another secret Ukoo OS keeps where the memory's key is; none when there's no such entry.
+    #[cfg(target_os = "macos")]
+    pub fn secret(&self, service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+        let output = Command::new(SECURITY)
+            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+            .args(&self.file)
+            .output()
+            .context("running security")?;
+        match output.status.code() {
+            Some(0) => {
+                let text =
+                    Zeroizing::new(String::from_utf8(output.stdout).with_context(|| format!("\"{service}\" in the keychain isn't text"))?);
+                Ok(Some(Zeroizing::new(text.trim().to_string())))
+            }
+            Some(NOT_FOUND) => Ok(None),
+            _ => bail!("the keychain didn't give \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn secret(&self, service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+        let Some(secret) = crate::windows::credential(&self.target_for(service, account))? else { return Ok(None) };
+        let text = String::from_utf8(secret.to_vec()).with_context(|| format!("\"{service}\" in the Credential Manager isn't text"))?;
+        Ok(Some(Zeroizing::new(text.trim().to_string())))
     }
 
     #[cfg(windows)]
@@ -301,33 +371,11 @@ impl Keys for Keychain {
     }
 
     fn put(&self, key: &MemoryKey) -> Result<()> {
-        let file = self.file.as_ref().map(|file| file.to_string_lossy().into_owned());
         let comment = format!("Encrypts the memory of {}. Without it, the memory cannot be read.", contract::NAME);
-        ensure!(
-            [SERVICE, self.account.as_str(), comment.as_str()].into_iter().chain(file.as_deref()).all(|word| !word.contains('\'')),
-            "a keychain name can't hold a quotation mark"
-        );
-        let file = file.map_or(String::new(), |file| format!(" '{file}'"));
-        // security reads the command from its input rather than its arguments, so the key never shows in the list of
-        // running processes.
-        let line = Zeroizing::new(format!(
-            "add-generic-password -U -s '{SERVICE}' -a '{}' -j '{comment}' -w '{}'{file}\n",
-            self.account,
-            key.hex().as_str()
-        ));
-        let mut child = Command::new(SECURITY)
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("running security")?;
-        child.stdin.take().context("security's input")?.write_all(line.as_bytes())?;
-        let output = child.wait_with_output()?;
-        // It exits 0 when a command it was given fails, so the key is read back.
+        let trouble = self.add(SERVICE, &self.account, &comment, &key.hex())?;
         match self.get()? {
             Some(kept) if kept.same(key) => Ok(()),
-            _ => bail!("the keychain didn't keep the memory's key: {}", String::from_utf8_lossy(&output.stderr).trim()),
+            _ => bail!("the keychain didn't keep the memory's key: {trouble}"),
         }
     }
 
@@ -376,31 +424,6 @@ impl Keys for Keychain {
     }
 }
 
-/// Another secret the Credential Manager keeps for Ukoo OS, under "<service>:<account>"; none when there's no such entry.
-#[cfg(windows)]
-pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
-    let Some(secret) = crate::windows::credential(&format!("{service}:{account}"))? else { return Ok(None) };
-    let text = String::from_utf8(secret.to_vec()).with_context(|| format!("\"{service}\" in the Credential Manager isn't text"))?;
-    Ok(Some(Zeroizing::new(text.trim().to_string())))
-}
-
-/// Another secret the keychain keeps for Ukoo OS, such as the web search's key (README.md, Looking things up); none when it has no such
-/// entry. Read through `security` as the memory's key is.
-#[cfg(target_os = "macos")]
-pub(crate) fn secret(service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
-    let output =
-        Command::new(SECURITY).args(["find-generic-password", "-s", service, "-a", account, "-w"]).output().context("running security")?;
-    match output.status.code() {
-        Some(0) => {
-            let text =
-                Zeroizing::new(String::from_utf8(output.stdout).with_context(|| format!("\"{service}\" in the keychain isn't text"))?);
-            Ok(Some(Zeroizing::new(text.trim().to_string())))
-        }
-        Some(NOT_FOUND) => Ok(None),
-        _ => bail!("the keychain didn't give \"{service}\": {}", String::from_utf8_lossy(&output.stderr).trim()),
-    }
-}
-
 /// A desktop's keyring needs someone logged in, which a robot that starts at boot hasn't, so on Linux each key is a file
 /// only its user can read, named after its account, as an SSH key is kept. It guards against the computer's other users,
 /// not against someone who takes its disk.
@@ -410,8 +433,19 @@ impl Keychain {
         self.file.clone().unwrap_or_else(|| crate::ukoo_folder().join("keys"))
     }
 
+    pub fn secret(&self, _service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
+        read_secret(&self.folder().join(account))
+    }
+
     pub fn forget(&self, _service: &str, account: &str) -> Result<()> {
         remove_file(&self.folder().join(account))
+    }
+
+    fn write(&self, account: &str, secret: &str) -> Result<()> {
+        let folder = self.folder();
+        fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
+        set_mode(&folder, 0o700)?;
+        write_whole(&folder.join(account), secret.as_bytes(), true)
     }
 }
 
@@ -423,25 +457,16 @@ impl Keys for Keychain {
     }
 
     fn put(&self, key: &MemoryKey) -> Result<()> {
-        let folder = self.folder();
-        fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
-        set_mode(&folder, 0o700)?;
-        write_whole(&folder.join(&self.account), key.hex().as_bytes(), true)?;
+        self.write(&self.account, &key.hex())?;
         match self.get()? {
             Some(kept) if kept.same(key) => Ok(()),
-            _ => bail!("{} didn't keep the memory's key", folder.display()),
+            _ => bail!("{} didn't keep the memory's key", self.folder().display()),
         }
     }
 
     fn delete(&self) -> Result<()> {
         remove_file(&self.folder().join(&self.account))
     }
-}
-
-/// Another secret Ukoo OS keeps, such as the web search's key: the file in ~/.ukoo/keys named after its account.
-#[cfg(target_os = "linux")]
-pub(crate) fn secret(_service: &str, account: &str) -> Result<Option<Zeroizing<String>>> {
-    read_secret(&crate::ukoo_folder().join("keys").join(account))
 }
 
 #[cfg(target_os = "linux")]
@@ -927,6 +952,9 @@ mod tests {
         keychain.delete().unwrap();
         assert!(keychain.get().unwrap().is_none());
         keychain.delete().unwrap();
+        keeps_another_secret(&keychain);
+        let ends_the_quote = keychain.keep("Ukoo trial", "web", "A trial.", "a' -A");
+        assert!(ends_the_quote.is_err(), "a key can't end the command's quotes");
     }
 
     #[test]
@@ -949,6 +977,19 @@ mod tests {
         keychain.delete().unwrap();
         assert!(keychain.get().unwrap().is_none());
         keychain.delete().unwrap();
+        keeps_another_secret(&keychain);
         fs::remove_dir_all(folder).ok();
+    }
+
+    /// Another secret beside the memory's key: kept, replaced, and forgotten.
+    #[cfg(unix)]
+    fn keeps_another_secret(keychain: &Keychain) {
+        assert!(keychain.secret("Ukoo trial", "web").unwrap().is_none());
+        for key in ["first-key", "second_key"] {
+            keychain.keep("Ukoo trial", "web", "A trial.", key).unwrap();
+            assert_eq!(*keychain.secret("Ukoo trial", "web").unwrap().unwrap(), key);
+        }
+        keychain.forget("Ukoo trial", "web").unwrap();
+        assert!(keychain.secret("Ukoo trial", "web").unwrap().is_none());
     }
 }

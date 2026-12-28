@@ -12,7 +12,7 @@ use ukoo_core::lookup::{self, Earlier, Found, Lookup, Outcome, Site, Sources};
 use ukoo_core::research::Raised;
 use ukoo_core::skills::Skill;
 use ukoo_core::words;
-use ukoo_protocol::ToClient;
+use ukoo_protocol::{KeyResult, Secret, ToClient};
 
 use crate::body::guardian::{self, Claim};
 use crate::body::show::Lookups;
@@ -63,14 +63,46 @@ pub fn people(store: &Store, said: &str) -> Result<Vec<String>> {
     Ok(people)
 }
 
-/// What a running Fren looks things up with: the web searches as well, in the order `ukoo web` set, when this Mac's
-/// keychain holds their keys. A keychain that won't answer is said on the screen, and lookups go on without the web.
+/// What a running Fren looks things up with: the web searches as well, when this Mac's keychain holds their keys.
 pub(super) fn lookups(store: &Store, screen: &Screen) -> Result<Lookups> {
-    let web = web::first(store).and_then(|first| Web::from_keychain(&Service::order(first))).unwrap_or_else(|e| {
+    Ok(Lookups::new()?.with_web(web(store, screen)))
+}
+
+/// The web searches with keys, in the order `ukoo web` set. A keychain that won't answer is said on the screen, and
+/// lookups go on without the web.
+fn web(store: &Store, screen: &Screen) -> Option<Web> {
+    web::first(store).and_then(|first| Web::from_keychain(&Service::order(first))).unwrap_or_else(|e| {
         screen.note(&format!("No web search for lookups: {e:#}"));
         None
-    });
-    Ok(Lookups::new()?.with_web(web))
+    })
+}
+
+/// A key from Settings, once it's been tried: kept if it works, and asked from the next lookup on.
+pub(super) fn key_checked(store: &Store, lookups: &Lookups, screen: &Screen, result: KeyResult, key: &Secret) {
+    let result = match result {
+        KeyResult::Saved | KeyResult::NoCredit => match web::keep_key(store, key) {
+            Ok(()) => {
+                lookups.set_web(web(store, screen));
+                result
+            }
+            Err(e) => {
+                screen.note(&format!("The web search's key wasn't saved: {e:#}"));
+                KeyResult::Failed
+            }
+        },
+        _ => result,
+    };
+    screen.to_page(ToClient::WebKey { result });
+}
+
+pub(super) fn forget_key(store: &Store, lookups: &Lookups, screen: &Screen) {
+    match web::forget_key() {
+        Ok(()) => lookups.set_web(web(store, screen)),
+        Err(e) => {
+            screen.note(&format!("The web search's key wasn't removed: {e:#}"));
+            screen.to_page(ToClient::WebKey { result: KeyResult::Failed });
+        }
+    }
 }
 
 /// Looks up what they asked for. "Look it up" looks up what the turns before it named last; with nothing named, the note

@@ -4,6 +4,7 @@
 //! opening here too, and asks the web search (`web`) when there is one.
 
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -31,7 +32,8 @@ const INTRO_CHARS: &str = "800";
 pub struct Lookups {
     http: reqwest::Client,
     pages: reqwest::Client,
-    web: Option<Web>,
+    /// Swapped as a key is added or removed in Settings, while work under way holds the lookups.
+    web: Mutex<Option<Arc<Web>>>,
     /// What every lookup finds, in evals that replay saved ones.
     canned: Option<Found>,
 }
@@ -45,17 +47,22 @@ impl Lookups {
             _ => attempt.stop(),
         });
         let pages = reqwest::Client::builder().user_agent(PLAIN_AGENT).timeout(Duration::from_secs(6)).redirect(stays_out).build()?;
-        Ok(Self { http, pages, web: None, canned: None })
+        Ok(Self { http, pages, web: Mutex::default(), canned: None })
     }
 
     /// The same, asking the web as well when there's a web search.
     pub fn with_web(self, web: Option<Web>) -> Self {
-        Self { web, ..self }
+        self.set_web(web);
+        self
     }
 
     /// The web search, when this Mac has one.
-    pub fn web(&self) -> Option<&Web> {
-        self.web.as_ref()
+    pub fn web(&self) -> Option<Arc<Web>> {
+        self.web.lock().unwrap().clone()
+    }
+
+    pub fn set_web(&self, web: Option<Web>) {
+        *self.web.lock().unwrap() = web.map(Arc::new);
     }
 
     /// Lookups that fail at once, so whole turns that look something up run in tests with no network.
@@ -65,7 +72,7 @@ impl Lookups {
         let client = || -> Result<reqwest::Client> {
             Ok(reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9")?).timeout(Duration::from_secs(1)).build()?)
         };
-        Ok(Self { http: client()?, pages: client()?, web: None, canned: None })
+        Ok(Self { http: client()?, pages: client()?, web: Mutex::default(), canned: None })
     }
 
     /// Lookups that all find `found`, so evals replay a saved lookup with no network.

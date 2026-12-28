@@ -127,6 +127,13 @@ pub enum ToClient {
         /// Whether Fren keeps a rule to be sarcastic, from Settings or asked for.
         #[serde(default)]
         sarcasm: bool,
+        /// Whose web search lookups ask first.
+        #[serde(default)]
+        web_search: WebSearch,
+    },
+    /// How the key sent in `web_key` did, or a removal that failed.
+    WebKey {
+        result: KeyResult,
     },
     /// The words Fren was taught, newest first: the answer to the client's `words`, and sent again when one is learned
     /// or forgotten.
@@ -699,6 +706,10 @@ pub enum FromClient {
     Settings,
     /// One setting changed, by its name in `settings`; `settings` answers.
     Set(Setting),
+    /// A key of the person's own for Exa's web search: tried, then kept if it works. `web_key` answers, then `settings`.
+    WebKey {
+        key: Secret,
+    },
     /// Deletes what's named for good; `settings` answers.
     Forget {
         what: Forgets,
@@ -890,6 +901,43 @@ pub enum Setting {
 pub enum Forgets {
     /// The kept sound of what was said; the words stay.
     Speech,
+    /// The key for Exa's web search.
+    WebKey,
+}
+
+/// Whose web search lookups ask first; with none, they read Wikipedia.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearch {
+    #[default]
+    None,
+    Exa,
+    Brave,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyResult {
+    Saved,
+    /// Saved, though its credit is spent.
+    NoCredit,
+    /// The search turned the key down.
+    Refused,
+    /// The search didn't answer.
+    Unreachable,
+    /// This computer didn't keep or remove it.
+    Failed,
+}
+
+/// Something never to print: its Debug leaves it out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 /// Where the first conversation is: not started, under way, left for later, or through.
@@ -1684,9 +1732,11 @@ mod tests {
                     sight: false,
                     teach_turns_pages: true,
                     sarcasm: true,
+                    web_search: WebSearch::Exa,
                 },
-                r#"{"type":"settings","keep_speech":true,"keep_speech_for":"month","kept_speech_bytes":133169152,"voice_guard":true,"only_me":false,"look_up_unasked":false,"sight":false,"teach_turns_pages":true,"sarcasm":true}"#,
+                r#"{"type":"settings","keep_speech":true,"keep_speech_for":"month","kept_speech_bytes":133169152,"voice_guard":true,"only_me":false,"look_up_unasked":false,"sight":false,"teach_turns_pages":true,"sarcasm":true,"web_search":"exa"}"#,
             ),
+            (ToClient::WebKey { result: KeyResult::NoCredit }, r#"{"type":"web_key","result":"no_credit"}"#),
             (
                 ToClient::Words {
                     words: vec![
@@ -2059,6 +2109,8 @@ mod tests {
             (r#"{"type":"set","name":"sight","value":true}"#, FromClient::Set(Setting::Sight(true))),
             (r#"{"type":"set","name":"teach_turns_pages","value":true}"#, FromClient::Set(Setting::TeachTurnsPages(true))),
             (r#"{"type":"forget","what":"speech"}"#, FromClient::Forget { what: Forgets::Speech }),
+            (r#"{"type":"forget","what":"web_key"}"#, FromClient::Forget { what: Forgets::WebKey }),
+            (r#"{"type":"web_key","key":"a-1"}"#, FromClient::WebKey { key: Secret("a-1".into()) }),
             (r#"{"type":"words"}"#, FromClient::Words),
             (r#"{"type":"forget_word","word":"Zuri"}"#, FromClient::ForgetWord { word: "Zuri".into() }),
             (r#"{"type":"library"}"#, FromClient::Library),
@@ -2134,5 +2186,11 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<FromClient>(unknown).is_err(), "{unknown}");
         }
+    }
+
+    #[test]
+    fn a_key_never_prints() {
+        let message = FromClient::WebKey { key: Secret("abc-123".into()) };
+        assert!(!format!("{message:?}").contains("abc-123"));
     }
 }

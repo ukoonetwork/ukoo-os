@@ -45,7 +45,9 @@ Fren listens for its name, turns what it hears into words, and thinks with a Min
 
 ## Looking things up
 
-Without a key, a lookup reads the opening of Wikipedia's best page. With a key for [Exa](https://exa.ai) or [Brave Search](https://brave.com/search/api/), lookups read the web, what's new reads the last week's news, and research mode can follow topics. Put the key in the Mac's keychain, with `-a brave` for Brave's:
+Without a key, a lookup reads the opening of Wikipedia's best page. With a key for [Exa](https://exa.ai) or [Brave Search](https://brave.com/search/api/), lookups read the web, what's new reads the last week's news, and research mode can follow topics.
+
+For Exa, paste your key in Settings, Memory and privacy, Web search: Ukoo tries it, keeps it, and searches with it from then on. Brave's key, or either one for the `ukoo` program, goes in from a terminal and works from Fren's next start. Put the key in the Mac's keychain, with `-a brave` for Brave's:
 
 ```bash
 security add-generic-password -s "Ukoo OS web search" -a web -w

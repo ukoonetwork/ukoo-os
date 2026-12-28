@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use ukoo_protocol::{Face, Forgets, FromClient, OldMind, Pane, Setting, Shows, ToClient, VERSION};
+use ukoo_protocol::{Face, Forgets, FromClient, OldMind, Pane, Secret, Setting, Shows, ToClient, VERSION};
 
 use crate::body::rover::Brake;
 use crate::memory::library::MOST_UPLOAD;
@@ -125,6 +125,9 @@ pub enum FromPage {
     Settings,
     Set(Setting),
     ForgetSpeech,
+    /// A key for Exa's web search, to try and keep.
+    WebKey(Secret),
+    ForgetWebKey,
     /// The words Fren was taught, for Settings' list.
     Words,
     /// One of them forgotten.
@@ -262,6 +265,7 @@ impl Replay {
             | ToClient::Docs { .. }
             | ToClient::Studied { .. }
             | ToClient::Settings { .. }
+            | ToClient::WebKey { .. }
             | ToClient::Words { .. }
             | ToClient::Library { .. }
             | ToClient::Book { .. }
@@ -608,6 +612,8 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
                         FromClient::Settings => FromPage::Settings,
                         FromClient::Set(setting) => FromPage::Set(setting),
                         FromClient::Forget { what: Forgets::Speech } => FromPage::ForgetSpeech,
+                        FromClient::Forget { what: Forgets::WebKey } => FromPage::ForgetWebKey,
+                        FromClient::WebKey { key } => FromPage::WebKey(key),
                         FromClient::Words => FromPage::Words,
                         FromClient::ForgetWord { word } => FromPage::ForgetWord(word),
                         FromClient::GetMind { file } => FromPage::GetMind(file),
@@ -656,7 +662,7 @@ async fn visit(mut stream: TcpStream, page: Page, to_chat: mpsc::UnboundedSender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ukoo_protocol::{Card, FirstTalk, KeepFor, Need, Needed, Pose, Step};
+    use ukoo_protocol::{Card, FirstTalk, KeepFor, KeyResult, Need, Needed, Pose, Step, WebSearch};
 
     #[tokio::test]
     async fn a_browser_gets_the_whole_page_and_a_clean_close() {
@@ -793,6 +799,7 @@ mod tests {
             ToClient::Studied { .. } => "studied",
             ToClient::Docs { .. } => "docs",
             ToClient::Settings { .. } => "settings",
+            ToClient::WebKey { .. } => "web_key",
             ToClient::Words { .. } => "words",
             ToClient::Library { .. } => "library",
             ToClient::Book { .. } => "book",
@@ -868,7 +875,9 @@ mod tests {
                 sight: false,
                 teach_turns_pages: false,
                 sarcasm: false,
+                web_search: WebSearch::None,
             },
+            ToClient::WebKey { result: KeyResult::Saved },
             ToClient::Words { words: Vec::new() },
             ToClient::Library { books: Vec::new(), folders: Vec::new(), tags: Vec::new() },
             ToClient::Book {

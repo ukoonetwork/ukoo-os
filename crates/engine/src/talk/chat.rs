@@ -29,6 +29,7 @@ use crate::body::eyes::{self, Eyes, Look};
 use crate::body::page::FromPage;
 use crate::body::rover::Rover;
 use crate::body::show::Lookups;
+use crate::body::web;
 use crate::memory::aloud as place;
 use crate::memory::speech;
 use crate::memory::store::Store;
@@ -327,6 +328,8 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
     // The Library's quiet-time work, one batch or one scanned page at a time; after a failure it waits a while.
     let mut shelving: Option<Pin<Box<_>>> = None;
     let mut shelve_after = Instant::now();
+    // A web search key from Settings, being tried.
+    let mut checking: Option<Pin<Box<_>>> = None;
     // What a gathering of lines heard stopped at, taken before anything newer.
     let mut held = VecDeque::new();
     screen.prompt();
@@ -452,6 +455,13 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                 screen.prompt();
                 None
             }
+            tried = worked(&mut checking), if checking.is_some() => {
+                checking = None;
+                let (result, key) = tried?;
+                lookup::key_checked(store, &lookups, &screen, result, &key);
+                screen.to_page(settings::shown(store, &lookups)?);
+                None
+            }
             Some(from) = next(&mut from_page) => match from {
                 FromPage::Said(text) => {
                     screen.clear_prompt();
@@ -492,11 +502,11 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                     if let Err(e) = sarcasm::switch(store, llama, embedder, on).await {
                         screen.note(&format!("Sarcasm wasn't switched {}: {e:#}", if on { "on" } else { "off" }));
                     }
-                    screen.to_page(settings::shown(store)?);
+                    screen.to_page(settings::shown(store, &lookups)?);
                     None
                 }
                 FromPage::Settings => {
-                    screen.to_page(settings::shown(store)?);
+                    screen.to_page(settings::shown(store, &lookups)?);
                     None
                 }
                 FromPage::Set(setting) => {
@@ -504,13 +514,24 @@ pub async fn run(store: &Store, llama: &Client, embedder: &str, db: &Path, args:
                         turns.answer_only_me(on);
                     }
                     settings::set(store, setting)?;
-                    screen.to_page(settings::shown(store)?);
+                    screen.to_page(settings::shown(store, &lookups)?);
                     None
                 }
                 FromPage::ForgetSpeech => {
                     speech::forget_all(store)?;
                     screen.note("Deleted the kept speech.");
-                    screen.to_page(settings::shown(store)?);
+                    screen.to_page(settings::shown(store, &lookups)?);
+                    None
+                }
+                FromPage::WebKey(key) => {
+                    // Spawned, so a long reply doesn't use up its time.
+                    checking = Some(Box::pin(tokio::spawn(web::check(key))));
+                    None
+                }
+                FromPage::ForgetWebKey => {
+                    checking = None;
+                    lookup::forget_key(store, &lookups, &screen);
+                    screen.to_page(settings::shown(store, &lookups)?);
                     None
                 }
                 FromPage::Words => {
