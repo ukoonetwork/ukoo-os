@@ -118,9 +118,13 @@ fn tried(status: u16) -> KeyResult {
 
 /// Keeps a key that passed `check`, and has lookups ask Exa first.
 pub fn keep_key(store: &Store, key: &Secret) -> Result<()> {
-    let key = plausible(&key.0).context("it isn't a key")?;
-    own_keys()?.keep(KEYCHAIN, Service::Exa.account(), "Ukoo's web search asks Exa with this key.", key)?;
+    save(&own_keys()?, key)?;
     store.set_setting(FIRST, Service::Exa.word())
+}
+
+pub(crate) fn save(keychain: &vault::Keychain, key: &Secret) -> Result<()> {
+    let key = plausible(&key.0).context("it isn't a key")?;
+    keychain.keep(KEYCHAIN, Service::Exa.account(), "The key Ukoo searches the web with, on Exa.", key)
 }
 
 pub fn forget_key() -> Result<()> {

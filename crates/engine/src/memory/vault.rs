@@ -925,10 +925,9 @@ mod tests {
         fs::remove_dir_all(folder).ok();
     }
 
-    /// cargo test --release -- --ignored keeps_a_key_in_a_keychain_file: puts, reads, replaces and deletes a key with
-    /// Apple's `security`, in a throwaway keychain file, never the login keychain.
+    /// Puts, reads, replaces and deletes a key with Apple's `security`, in a throwaway keychain file, never the login
+    /// keychain.
     #[test]
-    #[ignore]
     #[cfg(target_os = "macos")]
     fn keeps_a_key_in_a_keychain_file() {
         /// Deleted however the test ends.
@@ -991,5 +990,9 @@ mod tests {
         }
         keychain.forget("Ukoo trial", "web").unwrap();
         assert!(keychain.secret("Ukoo trial", "web").unwrap().is_none());
+        // As Settings saves one, note and all: an apostrophe in the note once kept every key out of the Mac's keychain.
+        crate::body::web::save(keychain, &ukoo_protocol::Secret("1b2c3d4e-0000".into())).unwrap();
+        assert_eq!(*keychain.secret("Ukoo OS web search", "web").unwrap().unwrap(), "1b2c3d4e-0000");
+        keychain.forget("Ukoo OS web search", "web").unwrap();
     }
 }
